@@ -335,7 +335,9 @@ _do_custom_set() {
 # only the "inet" group. It cannot open anything under /data/adb, so it works
 # in a folder of its own in run/, handed to it as fd 3 (/proc/self/fd/3/...),
 # where it may also replace the anchor file; root reads the result back with
-# that user's rights (a regular file, no links) before installing it.
+# that user's rights (a regular file, no links) before installing it. Root
+# never walks that folder by path: something of that user's may still be in
+# it, so it is removed with remove_owned.
 cmd_anchor_update() {
     unbound_running || die "Unbound is not running"
     lock anchor || die "busy: a trust anchor update is running"
@@ -345,7 +347,8 @@ cmd_anchor_update() {
 }
 
 _anchor_fail() {
-    rm -rf "$RUN/anchor" "$RUN/anchor.key"
+    remove_owned "$RUN/anchor" "$DL_UID"
+    rm -f "$RUN/anchor.key"
     log "trust anchor: update failed: $1"
     printf '{"ok":false,"error":"%s"}\n' "$(json_esc "Update failed: $1")"
     return 1
@@ -353,7 +356,12 @@ _anchor_fail() {
 
 _anchor_update() {
     _aw="$RUN/anchor"
-    rm -rf "$_aw" "$RUN/anchor.conf"
+    rm -f "$RUN/anchor.conf"
+    if ! remove_owned "$_aw" "$DL_UID"; then
+        log "trust anchor: update failed: the folder of an earlier check could not be removed"
+        printf '{"ok":false,"error":"%s"}\n' "Update failed: the folder of an earlier check could not be removed. Restart the phone and try again."
+        return 1
+    fi
     mkdir -m 0700 "$_aw" || _anchor_fail "cannot create $_aw" || return 1
     ub_read root.key > "$_aw/anchor.key" 2>/dev/null && [ -s "$_aw/anchor.key" ] \
         || cp -f "$MODDIR/conf/root.key" "$_aw/anchor.key"
@@ -365,7 +373,7 @@ _anchor_update() {
         -a /proc/self/fd/3/anchor.key -C /proc/self/fd/3/anchor.conf 3< "$_aw" 2>&1)"
     case "$_out" in
         *"success: the anchor is ok"*)
-            rm -rf "$_aw"
+            remove_owned "$_aw" "$DL_UID"
             log "trust anchor: up to date"
             printf '{"ok":true,"changed":false}\n'
             return 0 ;;
@@ -377,7 +385,7 @@ _anchor_update() {
     esac
     "$BIN/dropexec" read "$DL_UID" "$DL_UID" "$_aw" anchor.key 1048576 > "$RUN/anchor.key" 2>/dev/null \
         && [ -s "$RUN/anchor.key" ] || { _anchor_fail "the new anchor could not be read"; return 1; }
-    rm -rf "$_aw"
+    remove_owned "$_aw" "$DL_UID"
     run_locked apply 120 _do_anchor_install "$RUN/anchor.key" "trust anchor updated"
 }
 

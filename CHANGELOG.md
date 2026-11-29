@@ -5,6 +5,14 @@ these notes.
 
 ## Unreleased
 
+- Security: root no longer removes folders another user can write with
+  `rm -rf`: the trust anchor check's work folder (the download user's) and
+  anything left in `var/` (Unbound's user), also at uninstall. `rm -rf`
+  checks an entry and then opens it again by path, so a process of that
+  user could swap a folder for a link in between and make root delete files
+  elsewhere, such as other modules. Such folders are now emptied with that
+  user's rights through file descriptors, never following links (`dropexec
+  clear`), and root only removes the empty folder.
 - WebUI: no more freezing while a setting is applied. The page ran every
   command through the root manager's `ksu.exec`, which holds the page until
   the command ends, so applying settings (which restarts Unbound) froze it

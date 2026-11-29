@@ -141,6 +141,21 @@ ubctl() { "$BIN/unbound-control" -c "$CTRL_CONF" "$@"; }
 # links, folders, pipes, devices and files over 1 MB are refused.
 ub_read() { "$BIN/dropexec" read "$UB_UID" "$UB_UID" "$VAR" "$1" 1048576; }
 
+# remove_owned PATH UID: remove PATH from a folder that UID can write (var/
+# for the Unbound user, run/anchor for downloads), or such a folder itself,
+# without root walking into it. rm -rf checks an entry and then opens it
+# again by path, so a process of that user could swap a folder for a link in
+# between and steer root's deletes anywhere. A file or link is unlinked
+# (never followed); a folder is emptied with UID's rights through file
+# descriptors (dropexec clear), then removed with rmdir, which no link can
+# redirect. Fails if anything is left.
+remove_owned() {
+    rm -f "$1" 2>/dev/null
+    [ -e "$1" ] || [ -L "$1" ] || return 0
+    "$BIN/dropexec" clear "$2" "$2" "$1" >/dev/null 2>&1
+    rmdir "$1" 2>/dev/null
+}
+
 # lock NAME / unlock NAME: mkdir-based, stale locks (dead owner) are broken.
 # Locks are held by ctl.sh processes; a holder that was killed leaves its lock,
 # and its pid may be reused, so the holder must still be a ctl.sh.

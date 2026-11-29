@@ -14,10 +14,20 @@
  *       MAX bytes: symbolic links, folders, pipes and devices are refused, so
  *       a file the user may have replaced cannot make root read anything else.
  *
- * Exit status: 0 done, 125 file refused, 126 bad use or setup error,
- * 127 PROG could not be run.
+ *   dropexec clear UID GID DIR
+ *       Empty DIR, a folder the user can write, with UID:GID's rights. DIR is
+ *       opened as root (a symbolic link is refused); everything in it is then
+ *       removed through file descriptors, never by path, and symbolic links
+ *       are removed, not followed. Root then removes the empty DIR itself
+ *       with rmdir. Unlike rm -rf, which checks an entry and then opens it
+ *       again by path, nothing the user swaps in meanwhile can lead the
+ *       removal outside DIR, and the user's rights limit it anyway.
+ *
+ * Exit status: 0 done, 125 file refused (read) or not everything removed
+ * (clear), 126 bad use or setup error, 127 PROG could not be run.
  */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -171,14 +181,86 @@ static int do_read(char **a)   /* UID GID DIR NAME MAX */
     return 0;
 }
 
+/* Remove everything in the folder open as dfd (closed here). Returns 0 when
+ * it is empty. Entries are unlinked by name relative to dfd; a folder is
+ * opened with O_NOFOLLOW relative to dfd, emptied the same way and removed.
+ * Several passes, since entries may come and go while it runs; a user who
+ * keeps adding them only makes it fail. */
+static int clear_fd(int dfd, int depth)
+{
+    DIR *d;
+    int pass, rc = -1;
+
+    if (depth > 64) {
+        close(dfd);
+        return -1;
+    }
+    d = fdopendir(dfd);
+    if (!d) {
+        close(dfd);
+        return -1;
+    }
+    for (pass = 0; pass < 16; pass++) {
+        struct dirent *e;
+        int seen = 0, left = 0;
+
+        rewinddir(d);
+        while ((e = readdir(d)) != NULL) {
+            const char *n = e->d_name;
+            int sub;
+
+            if (!strcmp(n, ".") || !strcmp(n, ".."))
+                continue;
+            seen++;
+            if (unlinkat(dirfd(d), n, 0) == 0)
+                continue;
+            if (errno != EISDIR && errno != EPERM) {
+                left++;
+                continue;
+            }
+            sub = openat(dirfd(d), n, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            if (sub < 0 && errno == EACCES) {
+                /* A folder the user made unreadable: the user owns it. */
+                if (fchmodat(dirfd(d), n, 0700, 0) == 0)
+                    sub = openat(dirfd(d), n, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            }
+            if (sub < 0 || clear_fd(sub, depth + 1) != 0 || unlinkat(dirfd(d), n, AT_REMOVEDIR) != 0)
+                left++;
+        }
+        if (seen == 0) {
+            rc = 0;
+            break;
+        }
+        if (left == seen)
+            break;              /* nothing could be removed this pass */
+    }
+    closedir(d);
+    return rc;
+}
+
+static int do_clear(char **a)  /* UID GID DIR */
+{
+    int dir = open(a[2], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+
+    if (dir < 0)
+        die(125, a[2]);
+    drop(a[0], a[1], "-");
+    if (clear_fd(dir, 0) != 0)
+        fail(125, "could not remove everything");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 6 && strcmp(argv[1], "run") == 0)
         return do_run(argv + 2);
     if (argc == 7 && strcmp(argv[1], "read") == 0)
         return do_read(argv + 2);
+    if (argc == 5 && strcmp(argv[1], "clear") == 0)
+        return do_clear(argv + 2);
     fprintf(stderr,
             "usage: dropexec run UID GID GROUPS PROG [ARG...]\n"
-            "       dropexec read UID GID DIR NAME MAX\n");
+            "       dropexec read UID GID DIR NAME MAX\n"
+            "       dropexec clear UID GID DIR\n");
     return 126;
 }

@@ -390,12 +390,17 @@ assert_contains "refusal names the options" "may not set username, chroot:" \
     username: ""
     chroot: ""')" 2>&1)"
 assert_eq "custom.conf unchanged after refusals" "$(cat "$TMP/custom.txt")" "$(cat "$D/custom.conf")"
-_ok='# username: "" here is only a comment
+# A quoted heredoc keeps the text exactly as written.
+cat > "$TMP/custom-ok.txt" <<'EOF'
+# username: "" here is only a comment
 server:
-    local-data: "x.example. TXT '"'include: y'"'"'
-    local-data: '"'y.example. TXT \"chroot: z\"'"'
-    private-address: 10.0.0.0/8   # pidfile: in a comment'
-assert_contains "comments and quoted text are fine" '"applied":true' "$(ctl custom-set "$(b64 "$_ok")")"
+    local-data: "x.example. TXT 'include: y'"
+    local-data: 'y.example. TXT "chroot: z"'
+    private-address: 10.0.0.0/8   # pidfile: in a comment
+EOF
+assert_contains "comments and quoted text are fine" '"applied":true' \
+    "$(ctl custom-set "$(base64 < "$TMP/custom-ok.txt" | tr -d '\n')")"
+assert_eq "all of it saved, all five lines checked" "$(cat "$TMP/custom-ok.txt")" "$(cat "$D/custom.conf")"
 # The module's own settings come after custom.conf in unbound.conf.
 assert_eq "custom.conf read before where Unbound runs" \
     'include: "/data/adb/unbound/custom.conf"' \
@@ -431,6 +436,15 @@ assert_contains "unbound-anchor runs unprivileged" \
 assert_contains "new anchor read with that user's rights" "dropexec read 9999 9999 $D/run/anchor anchor.key" \
     "$(grep "^dropexec read" "$STUB_STATE/calls.log")"
 [ ! -e "$D/run/anchor" ] && pass || fail "anchor work folder left behind"
+assert_contains "work folder emptied as that user, not walked by root" "dropexec clear 9999 9999 $D/run/anchor" \
+    "$(grep "^dropexec clear" "$STUB_STATE/calls.log")"
+# A folder left by an earlier check, with a link swapped in: removed before
+# the next check without following the link.
+mkdir -p "$TMP/anchor-victim" "$D/run/anchor/sub"; echo keep > "$TMP/anchor-victim/file"
+ln -s "$TMP/anchor-victim" "$D/run/anchor/sub/link"; ln -s "$TMP/anchor-victim" "$D/run/anchor/link"
+assert_contains "check runs after a folder left behind" '"ok":true' "$(ctl anchor-update)"
+assert_eq "links in the old folder not followed" "keep" "$(cat "$TMP/anchor-victim/file")"
+[ ! -e "$D/run/anchor" ] && pass || fail "old anchor folder not removed"
 # What it leaves is not trusted: a link instead of the anchor is refused.
 echo "not an anchor" > "$STUB_STATE/anchor.victim"; touch "$STUB_STATE/anchor.link"
 _before="$(cat "$D/var/root.key")"
@@ -478,6 +492,15 @@ plant() {
     ln -s "$victim/dir" "$D/var/unbound.log.1"; ln -s "$victim/dir" "$D/var/module.log.1"
 }
 plain_root_key() { [ -f "$D/var/root.key" ] && [ ! -L "$D/var/root.key" ]; }
+# root.key turned into a folder holding links: emptied as the Unbound user
+# (never walked by root), then replaced by the anchor.
+rm -rf "$D/var/root.key"; mkdir -p "$D/var/root.key/sub"
+ln -s "$victim/dir" "$D/var/root.key/sub/link"; ln -s "$victim/file" "$D/var/root.key/file"
+assert_contains "anchor reset over a planted folder" '"ok":true' "$(ctl anchor-reset)"
+victim_intact && pass || fail "anchor reset followed a link in a planted folder"
+plain_root_key && pass || fail "planted folder not replaced by root.key"
+assert_contains "planted folder emptied as the Unbound user" "dropexec clear 3003 3003 $D/var/root.key" \
+    "$(grep "^dropexec clear" "$STUB_STATE/calls.log")"
 plant
 ctl setup
 victim_intact && pass || fail "setup left the planted links alone"

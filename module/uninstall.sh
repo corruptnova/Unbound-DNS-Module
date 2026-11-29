@@ -2,13 +2,21 @@
 # Run by the root manager when the module is removed (usually during boot).
 MODDIR="${0%/*}"
 DATA=/data/adb/unbound
+UNBOUND_MODDIR="$MODDIR"; UNBOUND_DATA="$DATA"
+. "$MODDIR/lib/common.sh"
 
 sh "$MODDIR/ctl.sh" stop >/dev/null 2>&1
 
 # Private DNS can only be restored once Android has started.
 mode="$(sed -n 's/^PRIVATE_DNS_SAVED=//p' "$DATA/settings.conf" 2>/dev/null | tail -n 1)"
 spec="$(sed -n 's/^PRIVATE_DNS_SAVED_SPEC=//p' "$DATA/settings.conf" 2>/dev/null | tail -n 1)"
-rm -rf "$DATA"
+# var/ belongs to Unbound's user, and run/anchor (if a trust anchor check
+# left it) to the download user: they are emptied with those users' rights
+# first, so root's rm -rf only walks folders nobody else can change. If one
+# cannot be emptied, the data stays rather than risk it.
+if remove_owned "$VAR" "$UB_UID" && remove_owned "$RUN/anchor" "$DL_UID"; then
+    rm -rf "$DATA"
+fi
 
 if [ -n "$mode" ]; then
     (

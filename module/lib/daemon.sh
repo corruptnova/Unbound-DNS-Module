@@ -106,7 +106,8 @@ setup_data() {
 
 # install_root_key SRC: make SRC (a root-only file) the trust anchor that
 # Unbound keeps up to date. Prepared in run/ and renamed over var/root.key,
-# so a link or folder left there is replaced, never followed.
+# so a link left there is replaced, never followed; a folder left there is
+# removed with remove_owned first.
 install_root_key() {
     _new="$RUN/root.key.new"
     rm -f "$_new"
@@ -114,8 +115,8 @@ install_root_key() {
     chown "$UB_UID:$UB_UID" "$_new" 2>/dev/null
     chmod 0644 "$_new"
     if ! mv -f -T "$_new" "$VAR/root.key" 2>/dev/null; then
-        rm -rf "$VAR/root.key"
-        mv -f "$_new" "$VAR/root.key"
+        remove_owned "$VAR/root.key" "$UB_UID"
+        mv -f -T "$_new" "$VAR/root.key" 2>/dev/null || { rm -f "$_new"; return 1; }
     fi
 }
 

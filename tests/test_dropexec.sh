@@ -56,4 +56,33 @@ assert_fails "reads with the user's rights" rd rootonly
 assert_fails "refuses a path" rd ../secret
 assert_fails "refuses .." rd ..
 
+# clear: a folder owned by the user (run/anchor for downloads, var/ for
+# Unbound), emptied with the user's rights and without following links.
+V="$TMP/victim"; mkdir -p "$V/inner"; echo keep > "$V/file"; echo keep > "$V/inner/file"
+W="$P/work"
+fill() {
+    rm -rf "$W"; mkdir -p "$W/a/b/c" "$W/locked/deep"
+    echo x > "$W/f"; echo x > "$W/a/b/c/f"; echo x > "$W/locked/deep/f"
+    ln -s "$V" "$W/link"; ln -s "$V" "$W/a/link"; ln -s "$V/file" "$W/a/b/filelink"
+    : > "$W/rootfile"                       # root's, like anchor.conf
+    chown -R 9999:9999 "$W"; chown 0:0 "$W/rootfile"
+    chmod 000 "$W/locked"                   # the user may make its own folders unreadable
+}
+victim_ok() { [ "$(cat "$V/file" "$V/inner/file" 2>/dev/null)" = "keep
+keep" ]; }
+fill
+assert_ok "empties a folder" "$DX" clear 9999 9999 "$W"
+assert_eq "nothing left" "" "$(ls -A "$W")"
+victim_ok && pass || fail "links inside were followed"
+assert_ok "the empty folder is root's to remove" rmdir "$W"
+fill; ln -s "$W" "$P/worklink"
+assert_fails "refuses a link as the folder" "$DX" clear 9999 9999 "$P/worklink"
+[ -f "$W/f" ] && pass || fail "a link given as the folder was followed"
+# The user's rights: what the user may not remove stays (a root folder in it).
+mkdir "$W/rootdir"; echo x > "$W/rootdir/f"; chmod 0755 "$W/rootdir"
+assert_fails "reports what it could not remove" "$DX" clear 9999 9999 "$W"
+[ -f "$W/rootdir/f" ] && pass || fail "removed a file with root's rights"
+assert_fails "bad use" "$DX" clear 9999 9999
+assert_fails "refuses uid 0" "$DX" clear 0 9999 "$W"
+
 done_testing

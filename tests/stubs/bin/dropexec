@@ -11,5 +11,10 @@ case "$mode" in
         if [ ! -f "$f" ] || [ -L "$f" ]; then echo "dropexec: $4: refused" >&2; exit 125; fi
         if [ "$(wc -c < "$f")" -gt "$5" ]; then echo "dropexec: file too large" >&2; exit 125; fi
         cat "$f" ;;
+    clear)
+        d="$3"
+        if [ -L "$d" ] || [ ! -d "$d" ]; then echo "dropexec: $d: refused" >&2; exit 125; fi
+        find "$d" -mindepth 1 -depth -delete 2>/dev/null   # removes links, never follows them
+        [ -z "$(ls -A "$d")" ] || exit 125 ;;
     *) exit 126 ;;
 esac

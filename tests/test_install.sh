@@ -91,11 +91,23 @@ ARCH=arm64 API=34
 ( . "$MODPATH/customize.sh" ) && fail "missing binary must abort" || pass
 assert_contains "missing binary named" "no curl binary for arm64-v8a" "$(cat "$TMP/ui.log")"
 
-# uninstall.sh removes the data directory.
+# uninstall.sh removes the data directory. var/ (Unbound's user) and
+# run/anchor (the download user) are emptied with those users' rights
+# (dropexec clear) before root removes the rest, so a link left in them is
+# removed, never followed.
 stage
+export STUB_STATE="$TMP/state"; mkdir -p "$STUB_STATE"; : > "$STUB_STATE/calls.log"
+cp "$TESTS_DIR/stubs/bin/dropexec" "$MODPATH/bin/dropexec"; chmod 0755 "$MODPATH/bin/dropexec"
+mkdir -p "$TMP/victim" "$UNBOUND_DATA/var/sub" "$UNBOUND_DATA/run/anchor"
+echo keep > "$TMP/victim/file"
+echo key > "$UNBOUND_DATA/var/root.key"
+ln -s "$TMP/victim" "$UNBOUND_DATA/var/sub/link"; ln -s "$TMP/victim" "$UNBOUND_DATA/run/anchor/link"
 echo "PRIVATE_DNS_SAVED=off" > "$UNBOUND_DATA/settings.conf"
 sed -i "s|^DATA=.*|DATA=$UNBOUND_DATA|" "$MODPATH/uninstall.sh"
 UNBOUND_MODDIR="$MODPATH" sh "$MODPATH/uninstall.sh"
 [ -d "$UNBOUND_DATA" ] && fail "uninstall removes data dir" || pass
+assert_eq "links in var/ and run/anchor not followed" "keep" "$(cat "$TMP/victim/file")"
+assert_contains "var/ emptied as the Unbound user" "dropexec clear 3003 3003 $UNBOUND_DATA/var" "$(cat "$STUB_STATE/calls.log")"
+assert_contains "run/anchor emptied as the download user" "dropexec clear 9999 9999 $UNBOUND_DATA/run/anchor" "$(cat "$STUB_STATE/calls.log")"
 
 done_testing
