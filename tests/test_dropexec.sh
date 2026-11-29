@@ -84,5 +84,23 @@ assert_fails "reports what it could not remove" "$DX" clear 9999 9999 "$W"
 [ -f "$W/rootdir/f" ] && pass || fail "removed a file with root's rights"
 assert_fails "bad use" "$DX" clear 9999 9999
 assert_fails "refuses uid 0" "$DX" clear 0 9999 "$W"
+# What the user may do to its own folders cannot make it fail: a process of
+# that user may leave them unreadable, read-only or nested very deep.
+empty_ok() { assert_ok "$1" "$DX" clear 9999 9999 "$W" && assert_eq "$1: nothing left" "" "$(ls -A "$W")"; }
+rm -rf "$W"; mkdir -p "$W/sub"; echo x > "$W/f"; echo x > "$W/sub/f"
+chown -R 9999:9999 "$W"; chmod 000 "$W"
+empty_ok "empties a folder its owner made unreadable"
+rm -rf "$W"; mkdir -p "$W/ro/inner"; echo x > "$W/ro/f"; echo x > "$W/ro/inner/f"
+chown -R 9999:9999 "$W"; chmod 0500 "$W/ro" "$W/ro/inner"
+empty_ok "empties folders its owner made read-only"
+deep="$(i=0; while [ $i -lt 300 ]; do printf 'd/'; i=$((i + 1)); done)"
+rm -rf "$W"; mkdir -p "$W/$deep"; echo x > "$W/${deep}f"; ln -s "$V" "$W/${deep}link"
+chown -R 9999:9999 "$W"
+empty_ok "empties folders nested 300 deep"
+victim_ok && pass || fail "a link at the bottom of a deep folder was followed"
+# Any depth with a few descriptors, not one per level.
+rm -rf "$W"; mkdir -p "$W/$deep"; echo x > "$W/${deep}f"; chown -R 9999:9999 "$W"
+assert_ok "nested 300 deep with 16 descriptors" sh -c 'ulimit -n 16 && exec "$0" clear 9999 9999 "$1"' "$DX" "$W"
+assert_eq "with 16 descriptors: nothing left" "" "$(ls -A "$W")"
 
 done_testing

@@ -3,6 +3,19 @@
 Notes for module revisions. Releases list the bundled versions on top of
 these notes.
 
+## Unreleased
+
+- Fix: removing a folder another user can write (`dropexec clear`) could
+  be made to fail for good by that user, which left "Update trust anchor"
+  failing until the folder was deleted by hand and kept
+  `/data/adb/unbound` after uninstalling. It gave up on a folder the user
+  had made unreadable or read-only, and on folders nested more than 64
+  deep. Such folders now get their owner's rights back first, and folders
+  are emptied by moving what they hold up instead of walking into them,
+  so any depth works with a few file descriptors. Only a process that
+  keeps adding entries while it runs can still make it fail, and a
+  restart ends that.
+
 ## v1.26.2-r10
 
 - Security: root no longer removes folders another user can write with
