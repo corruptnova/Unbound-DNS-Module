@@ -3,7 +3,7 @@
 Notes for module revisions. Releases list the bundled versions on top of
 these notes.
 
-## Unreleased
+## v1.26.2-r10
 
 - Security: root no longer removes folders another user can write with
   `rm -rf`: the trust anchor check's work folder (the download user's) and
