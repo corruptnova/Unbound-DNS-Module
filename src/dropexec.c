@@ -21,7 +21,12 @@
  *       are removed, not followed. Root then removes the empty DIR itself
  *       with rmdir. Unlike rm -rf, which checks an entry and then opens it
  *       again by path, nothing the user swaps in meanwhile can lead the
- *       removal outside DIR, and the user's rights limit it anyway.
+ *       removal outside DIR, and the user's rights limit it anyway. Folders
+ *       are emptied by moving what they hold up into DIR, so any depth needs
+ *       only a few descriptors, and folders the user made unreadable or
+ *       read-only get their owner's rights back first: nothing the user can
+ *       do to its own folders makes it fail, short of adding entries while
+ *       it runs.
  *
  * Exit status: 0 done, 125 file refused (read) or not everything removed
  * (clear), 126 bad use or setup error, 127 PROG could not be run.
@@ -181,58 +186,155 @@ static int do_read(char **a)   /* UID GID DIR NAME MAX */
     return 0;
 }
 
-/* Remove everything in the folder open as dfd (closed here). Returns 0 when
- * it is empty. Entries are unlinked by name relative to dfd; a folder is
- * opened with O_NOFOLLOW relative to dfd, emptied the same way and removed.
- * Several passes, since entries may come and go while it runs; a user who
+/* clear gives up after looking at this many entries in all: a user who
  * keeps adding them only makes it fail. */
-static int clear_fd(int dfd, int depth)
-{
-    DIR *d;
-    int pass, rc = -1;
+#define CLEAR_BUDGET 1000000UL
 
-    if (depth > 64) {
-        close(dfd);
-        return -1;
+static int dots(const char *n)
+{
+    return !strcmp(n, ".") || !strcmp(n, "..");
+}
+
+/* Give the folder open as fd (perhaps with O_PATH) its owner's full rights
+ * if the user took them away, so that it can be emptied. An O_PATH
+ * descriptor is changed through its /proc/self/fd entry, which is that very
+ * folder, not a path that could be swapped meanwhile. Fails, harmlessly,
+ * for a folder the user does not own. */
+static void owner_rwx(int fd)
+{
+    struct stat st;
+    char p[40];
+    mode_t m;
+
+    if (fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode) || (st.st_mode & S_IRWXU) == S_IRWXU)
+        return;
+    m = (st.st_mode & 07777) | S_IRWXU;
+    if (fchmod(fd, m) != 0 && errno == EBADF) {
+        snprintf(p, sizeof p, "/proc/self/fd/%d", fd);
+        (void)chmod(p, m);
     }
-    d = fdopendir(dfd);
+}
+
+/* Give the folder NAME in dfd its owner's full rights, without following a
+ * link (O_PATH needs no rights; a link is not a folder). */
+static void owner_rwx_at(int dfd, const char *name)
+{
+    int p = openat(dfd, name, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+
+    if (p >= 0) {
+        owner_rwx(p);
+        close(p);
+    }
+}
+
+/* Open the folder NAME in dfd for reading, never through a link. One its
+ * owner made unreadable gets its rights back first, and is then reopened
+ * through that same descriptor, not by name. */
+static int open_dir_at(int dfd, const char *name)
+{
+    int fd = openat(dfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+
+    if (fd < 0 && errno == EACCES) {
+        int p = openat(dfd, name, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+
+        if (p >= 0) {
+            owner_rwx(p);
+            fd = openat(p, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            close(p);
+        }
+    }
+    return fd;
+}
+
+/* Move NAME from the folder open as from up into top, under a new name.
+ * renameat works on names: a link is moved, not followed. */
+static int move_up(int from, const char *name, int top, unsigned long *seq)
+{
+    int tries;
+
+    for (tries = 0; tries < 4; tries++) {
+        char nn[40];
+
+        snprintf(nn, sizeof nn, ".dropexec-clear.%lu", (*seq)++);
+        if (renameat(from, name, top, nn) == 0)
+            return 1;
+        if (errno == EACCES)
+            /* A folder moved to another parent must be writable, as its
+             * ".." changes; the user owns it. */
+            owner_rwx_at(from, name);
+        else if (errno != EEXIST && errno != ENOTEMPTY && errno != ENOTDIR && errno != EISDIR)
+            break;              /* EEXIST etc.: that name is taken, try the next */
+    }
+    return 0;
+}
+
+/* Lift what the folder NAME in top holds up into top, and remove NAME once
+ * it is empty. Returns how many entries it moved or removed. */
+static unsigned long lift(int top, const char *name, unsigned long *seq)
+{
+    unsigned long done = 0;
+    struct dirent *e;
+    DIR *d;
+    int sub = open_dir_at(top, name);
+
+    if (sub < 0)
+        return 0;
+    owner_rwx(sub);
+    d = fdopendir(sub);
     if (!d) {
-        close(dfd);
+        close(sub);
+        return 0;
+    }
+    while ((e = readdir(d)) != NULL)
+        if (!dots(e->d_name))
+            done += (unsigned long)move_up(dirfd(d), e->d_name, top, seq);
+    closedir(d);
+    if (unlinkat(top, name, AT_REMOVEDIR) == 0)
+        done++;
+    return done;
+}
+
+/* Remove everything in the folder open as top (closed here). Returns 0 when
+ * it is empty. Entries are unlinked by name relative to top. A folder is
+ * not walked into: what it holds is moved up into top and the emptied
+ * folder removed, so any depth takes the same few descriptors and nothing
+ * is ever reached by a path. Passes repeat until top is empty; a pass that
+ * removes or moves nothing, or the budget running out, makes it fail. */
+static int clear_fd(int top)
+{
+    unsigned long looked = 0, seq = 0;
+    int rc = -1;
+    DIR *d;
+
+    owner_rwx(top);
+    d = fdopendir(top);
+    if (!d) {
+        close(top);
         return -1;
     }
-    for (pass = 0; pass < 16; pass++) {
+    for (;;) {
+        unsigned long seen = 0, done = 0;
         struct dirent *e;
-        int seen = 0, left = 0;
 
         rewinddir(d);
         while ((e = readdir(d)) != NULL) {
             const char *n = e->d_name;
-            int sub;
 
-            if (!strcmp(n, ".") || !strcmp(n, ".."))
+            if (dots(n))
                 continue;
             seen++;
             if (unlinkat(dirfd(d), n, 0) == 0)
-                continue;
-            if (errno != EISDIR && errno != EPERM) {
-                left++;
-                continue;
-            }
-            sub = openat(dirfd(d), n, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-            if (sub < 0 && errno == EACCES) {
-                /* A folder the user made unreadable: the user owns it. */
-                if (fchmodat(dirfd(d), n, 0700, 0) == 0)
-                    sub = openat(dirfd(d), n, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-            }
-            if (sub < 0 || clear_fd(sub, depth + 1) != 0 || unlinkat(dirfd(d), n, AT_REMOVEDIR) != 0)
-                left++;
+                done++;
+            else if (errno == EISDIR || errno == EPERM)
+                done += lift(dirfd(d), n, &seq);
         }
         if (seen == 0) {
             rc = 0;
             break;
         }
-        if (left == seen)
-            break;              /* nothing could be removed this pass */
+        looked += seen;
+        if (done == 0 || looked > CLEAR_BUDGET)
+            break;
     }
     closedir(d);
     return rc;
@@ -245,7 +347,7 @@ static int do_clear(char **a)  /* UID GID DIR */
     if (dir < 0)
         die(125, a[2]);
     drop(a[0], a[1], "-");
-    if (clear_fd(dir, 0) != 0)
+    if (clear_fd(dir) != 0)
         fail(125, "could not remove everything");
     return 0;
 }
