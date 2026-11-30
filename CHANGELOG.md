@@ -3,7 +3,7 @@
 Notes for module revisions. Releases list the bundled versions on top of
 these notes.
 
-## Unreleased
+## v1.26.2-r11
 
 - Fix: removing a folder another user can write (`dropexec clear`) could
   be made to fail for good by that user, which left "Update trust anchor"
