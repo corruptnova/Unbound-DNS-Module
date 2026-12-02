@@ -22,5 +22,8 @@ if [ -n "${STUB_UNBOUND_FAIL_IF:-}" ] && grep -q "$STUB_UNBOUND_FAIL_IF" "$UNBOU
 fi
 echo $$ > "$STUB_STATE/unbound.pid"
 for k in queries hits miss servfail; do echo 0 > "$STUB_STATE/ub.$k"; done   # a fresh start counts from zero
+if [ -f "$STUB_STATE/ub.health" ]; then
+    echo '0 0' > "$STUB_STATE/ub.health.new" && mv -f "$STUB_STATE/ub.health.new" "$STUB_STATE/ub.health"
+fi
 trap 'rm -f "$STUB_STATE/unbound.pid"; exit 0' TERM INT
 while :; do sleep 1; done

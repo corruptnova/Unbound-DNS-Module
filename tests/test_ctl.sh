@@ -472,11 +472,15 @@ ctl rebuild >/dev/null 2>&1
 assert_eq "rebuilt blocklist kept" "$full_conf" "$(cat "$D/blocklist.conf")"
 
 # --- daemon: Unbound running but unable to resolve ---------------------------------
-# Counters are read every second here. ub.miss / ub.servfail are Unbound's
+# Counters are read every second here. counts MISS SERVFAIL sets Unbound's
 # (cumulative) counts of lookups that needed the network and of SERVFAIL
-# answers; the probe's answer is in $STUB_STATE/probe ("none": no answer).
+# answers, both at once; the probe's answer is in $STUB_STATE/probe
+# ("none": no answer).
 export UNBOUND_HEALTH=1 UNBOUND_HEALTH_RETRY=1
-counts() { echo "$1" > "$STUB_STATE/ub.miss"; echo "$2" > "$STUB_STATE/ub.servfail"; }
+counts() {
+    printf '%s %s\n' "$1" "$2" > "$STUB_STATE/ub.health.new"
+    mv -f "$STUB_STATE/ub.health.new" "$STUB_STATE/ub.health"
+}
 probes() { grep -c '^dropexec probe ' "$STUB_STATE/calls.log"; }
 bypassed() { ctl status | grep -q '"bypassed":true'; }
 not_bypassed() { ctl status | grep -q '"bypassed":false,"health_error":""'; }
