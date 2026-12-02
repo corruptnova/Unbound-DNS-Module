@@ -54,6 +54,11 @@ unresolvable() { sh_dev "ping -c 1 -W 2 $1 2>&1; true" | grep -qiE "unknown host
 status_has() { ctl status | grep -q "$1"; }
 redirect_active() { sh_dev "iptables -w -t nat -C OUTPUT -j UNBOUND_DNS && echo yes" | grep -q yes; }
 redirect_inactive() { ! redirect_active; }
+# What the root manager's module list shows: the supervisor puts the status
+# in front of module.prop's description.
+prop_desc() { sh_dev "sed -n 's/^description=//p' $MOD/module.prop"; }
+desc_has() { prop_desc | grep -qF -- "$1"; }
+desc_plain() { prop_desc | grep -q '^Private, DNSSEC-validating'; }
 
 dump_logs() {
     say "logs"
@@ -96,6 +101,10 @@ sh_dev "ASH_STANDALONE=1 /data/adb/ksu/bin/busybox sh $MOD/service.sh"
 wait_until 90 "unbound running" status_has '"running":true' || fatal
 wait_until 20 "redirect active" redirect_active
 wait_until 20 "private dns switched off" sh -c "[ \"\$(adb shell settings get global private_dns_mode | tr -d '\r')\" = off ]"
+wait_until 20 "module list shows the status" desc_has "[Running · Recursive (on this phone) · "
+desc_has "] Private, DNSSEC-validating" && ok "the description follows the status" || bad "description: $(prop_desc)"
+[ "$(sh_dev "grep -c -e '^id=unbound-dns\$' -e '^versionCode=[0-9]*\$' -e '^updateJson=https://' $MOD/module.prop")" = 3 ] \
+    && ok "module.prop keeps id, versionCode and updateJson" || bad "module.prop: $(sh_dev "cat $MOD/module.prop")"
 
 say "privileges"
 pid="$(ctl status | sed -n 's/.*"pid":\([0-9]*\).*/\1/p')"
@@ -261,6 +270,7 @@ failing_lookups() {
 wait_until 180 "redirect held off while Unbound cannot resolve" failing_lookups
 redirect_inactive && ok "redirect rules removed meanwhile" || bad "redirect still in place"
 ctl status | grep -q '"health_error":"Unbound cannot resolve' && ok "status says why" || bad "status: $(ctl status)"
+wait_until 10 "module list says Unbound cannot resolve" desc_has "[Using the network's DNS · Unbound cannot resolve on this network] "
 wait_until 30 "apps resolve through the network's DNS meanwhile" resolves www.debian.org
 cut_unbound -D
 wait_until 180 "redirect back once Unbound resolves again" redirect_active
@@ -270,7 +280,27 @@ wait_until 30 "resolves through Unbound again" resolves www.kernel.org
 say "redirect toggle (Action button)"
 sh_dev "ASH_STANDALONE=1 /data/adb/ksu/bin/busybox sh $MOD/action.sh" | grep -q "redirect: off" && ok "action turns redirect off" || bad "action off"
 redirect_inactive && ok "rules removed" || bad "rules still there"
+wait_until 10 "module list says the redirect is off" desc_has "[Redirect off · "
 sh_dev "ASH_STANDALONE=1 /data/adb/ksu/bin/busybox sh $MOD/action.sh" | grep -q "redirect: on" && ok "action turns redirect on" || bad "action on"
+wait_until 10 "module list says running again" desc_has "[Running · "
+
+say "notification (cmd notification post, as the shell user)"
+# A problem has to last 10 minutes before it is posted; post one directly
+# with the supervisor's own function, the way it does.
+out="$(sh_dev "UNBOUND_MODDIR=$MOD /data/adb/ksu/bin/busybox sh -c '. $MOD/lib/common.sh && . $MOD/lib/daemon.sh \
+    && _sdk=\$(getprop ro.build.version.sdk) && notify_post \"Unbound DNS smoke test\" \"Posted by the emulator smoke test.\"; echo rc=\$?'")"
+[ "$out" = "rc=0" ] && ok "posted" || bad "notify_post: $out"
+# The dump is large: read all of it before looking. grep -q stops reading at
+# the first match, and with pipefail the cut-off adb counts as a failure.
+notif_dump() { sh_dev "dumpsys notification --noredact"; }
+posted() { notif_dump | grep 'tag=unbound-dns' | grep -q 'pkg=com.android.shell'; }
+wait_until 10 "Android shows it, from the Shell app, with the module's tag" posted
+nd="$(notif_dump)"
+case "$nd" in
+    *"Unbound DNS smoke test"*) ok "with its title" ;;
+    *) bad "title not found in dumpsys notification:
+$(printf '%s\n' "$nd" | grep -A 40 'tag=unbound-dns' | head -n 60)" ;;
+esac
 
 say "rules removed by something else"
 # The supervisor looks with iptables-save (no xtables lock); make sure that
@@ -290,6 +320,7 @@ case "$(sh_dev "cat /data/adb/unbound/log/module.log")" in
 esac
 sh_dev "touch $MOD/disable"
 wait_until 5 "redirect removed when disabled" redirect_inactive
+wait_until 10 "module list shows the description alone once disabled" desc_plain
 wait_until 10 "private dns restored" sh -c "[ \"\$(adb shell settings get global private_dns_mode | tr -d '\r')\" = opportunistic ]"
 resolves www.google.com && ok "DNS works after disable" || bad "DNS after disable"
 

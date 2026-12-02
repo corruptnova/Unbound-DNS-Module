@@ -373,7 +373,7 @@ restart_unbound_wait() {
 redirect_settled() {
     if [ "$(setting_get REDIRECT 1)" != 1 ] || redirect_active; then return 0; fi
     _bp=""
-    read -r _bp < "$RUN/bypass" 2>/dev/null
+    read -r _bp 2>/dev/null < "$RUN/bypass"
     [ -n "$_bp" ] && [ "$_bp" = "$(unbound_pid)" ]
 }
 
@@ -546,6 +546,181 @@ rotate_logs() {
 
 module_off() { [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ]; }
 
+# --- status in the root manager's module list -----------------------------------
+# The manager shows the description from module.prop. The supervisor puts a
+# short status in front of it, "[status] description", like the WebUI's
+# status card, so that a problem shows without opening the WebUI. The file
+# is only written when the status changes.
+
+# module_status [TEXT]: show "[TEXT] " before the module's own description;
+# without TEXT, the description alone. TEXT holds no "]". Replaced in one
+# step, so the manager never reads half a file, and written to disk before
+# that, so a power cut leaves the old file or the new one, never an empty
+# one: without module.prop the manager no longer knows the module.
+module_status() {
+    _mp="$MODDIR/module.prop"
+    [ -f "$_mp" ] || return 0
+    if {
+        while IFS= read -r _ml || [ -n "$_ml" ]; do
+            case "$_ml" in
+                description=*)
+                    _ml="${_ml#description=}"
+                    printf 'description=%s%s\n' "${1:+[$1] }" "${_ml#\[*\] }" ;;
+                *) printf '%s\n' "$_ml" ;;
+            esac
+        done < "$_mp"
+    } > "$_mp.new"; then
+        sync -d "$_mp.new" 2>/dev/null || sync
+        mv -f "$_mp.new" "$_mp"
+    else
+        rm -f "$_mp.new"
+    fi
+}
+
+# thousands N: N with commas between groups of three digits, in $_tg.
+thousands() {
+    _tn="$1"; _tg=""
+    while [ "${#_tn}" -gt 3 ]; do
+        _tg=",${_tn#"${_tn%???}"}$_tg"
+        _tn="${_tn%???}"
+    done
+    _tg="$_tn$_tg"
+}
+
+# module_status_line: the status as things are now, in $_ms, and the kind
+# of problem it shows, if any, in $_pk (see problem_tick). Runs on every
+# pass of the supervisor, so it starts no process. $_ms_res is the
+# resolver's name, kept when Unbound starts.
+module_status_line() {
+    _pk=""
+    if ! child_alive; then
+        _ms="Not running · Unbound does not start, so apps use the network's DNS"
+        _pk=notrunning
+        return 0
+    fi
+    setting_var REDIRECT 1
+    if [ "$_sv" != 1 ]; then
+        _ms="Redirect off · Unbound runs, but apps use the network's DNS"
+    elif [ -f "$RUN/bypass" ]; then
+        _ms="Using the network's DNS · Unbound cannot resolve on this network"
+        _pk=heldoff
+    elif [ -f "$RUN/health.error" ]; then
+        _ms="Cannot resolve on this network · DNS lookups fail until Unbound can resolve"
+        _pk=dnsfail
+    elif [ "$_applied" != 1 ]; then
+        _ms="Running · Applying the redirect"
+    else
+        _mbn=""
+        read -r _mbn 2>/dev/null < "$BLOCK_COUNT"
+        case "$_mbn" in ''|*[!0-9]*) _mbn=0 ;; esac
+        thousands "$_mbn"
+        case "$_mbn" in
+            0) _mb="No blocklist" ;;
+            1) _mb="1 domain blocked" ;;
+            *) _mb="$_tg domains blocked" ;;
+        esac
+        if [ -f "$RUN/blocklist.error" ]; then
+            if [ "$_mbn" = 0 ]; then _mb="Not blocking: the blocklist did not load"
+            else _mb="$_mb; the new blocklist did not load"; fi
+            _pk=blocklist
+        fi
+        _ms="Running · ${_ms_res:+$_ms_res · }$_mb"
+        setting_var LAST_UPDATE_OK 1
+        if [ "$_sv" != 1 ]; then
+            _ms="$_ms · Last list update failed"
+            [ -z "$_pk" ] && [ -n "$_lists_late" ] && _pk=lists
+        fi
+    fi
+}
+
+# --- notifications for lasting problems ------------------------------------------
+# A problem the module list shows that lasts UNBOUND_NOTIFY_AFTER seconds
+# (10 minutes) is posted as an Android notification as well: Unbound not
+# starting, DNS failing or held off on a network, a blocklist that did not
+# load, and lists that have failed to download for a day. Once per problem,
+# and the same kind again only after UNBOUND_NOTIFY_AGAIN seconds (6
+# hours), so a network that keeps failing does not keep notifying. Android
+# lets no script take a notification back: it stays until dismissed, and
+# the module list shows how things are now.
+
+NOTIFY_TAG=unbound-dns
+
+# notify_post TITLE TEXT: post the module's notification, replacing the one
+# before. As the shell user, so that it comes from the Shell app on every
+# version (where it can be turned off): recent Android files a root
+# caller's under a made-up package, "root". Returns 2 before Android 10,
+# which has no command for it.
+notify_post() {
+    [ "${_sdk:-0}" -ge 29 ] 2>/dev/null || return 2
+    _cmd="$(command -v cmd)" || return 1
+    "$BIN/dropexec" run 2000 2000 - "$_cmd" notification post -S bigtext \
+        -i @stat_sys_warning -t "$1" "$NOTIFY_TAG" "$2" >/dev/null 2>&1
+}
+
+# lists_late_check: in $_lists_late, the enabled lists whose downloads have
+# failed for UNBOUND_NOTIFY_LISTS_AFTER seconds (a day), and in
+# $_lists_late_name the first one's name.
+lists_late_check() {
+    _lists_late=""; _lists_late_name=""
+    setting_var LAST_UPDATE_OK 1
+    [ "$_sv" = 1 ] || [ ! -f "$SOURCES" ] && return 0
+    _ln="$(now)"
+    while IFS="$TAB" read -r _ll_id _ll_en _ll_name _ll_url; do
+        [ "$_ll_en" = 1 ] && [ "$(meta_get "$_ll_id" status)" = error ] || continue
+        _lfs="$(json_num "$(meta_get "$_ll_id" failing)")"
+        [ "$_lfs" -gt 0 ] && [ $((_ln - _lfs)) -ge "${UNBOUND_NOTIFY_LISTS_AFTER:-86400}" ] || continue
+        _lists_late=$((${_lists_late:-0} + 1))
+        [ -n "$_lists_late_name" ] || _lists_late_name="$_ll_name"
+    done < "$SOURCES"
+}
+
+# notify_problem KIND: post the notification for a kind of problem.
+notify_problem() {
+    case "$1" in
+        notrunning) _nt="Unbound DNS is not running"
+            _nx="Unbound keeps failing to start, so apps use the network's DNS without blocking. The module's WebUI shows why." ;;
+        heldoff) _nt="Blocking is off on this network"
+            _nx="Unbound cannot resolve names on this network, so apps use the network's DNS without blocking until it can again." ;;
+        dnsfail) _nt="DNS fails on this network"
+            _nx="Unbound cannot resolve names on this network, and falling back to the network's DNS is off in the module's settings." ;;
+        blocklist) _nt="The blocklist did not load"
+            _nx="$(cat "$RUN/blocklist.error" 2>/dev/null)"
+            [ -n "$_nx" ] || _nx="Unbound runs with an older blocklist or none. The module's WebUI shows why." ;;
+        lists)
+            if [ "$_lists_late" = 1 ]; then _nt="A blocklist does not download"
+                _nx="\"$_lists_late_name\" has failed to download for a day. The module's WebUI shows why."
+            else _nt="$_lists_late blocklists do not download"
+                _nx="\"$_lists_late_name\" and $((_lists_late - 1)) more have failed to download for a day. The module's WebUI shows why."
+            fi ;;
+        *) return 1 ;;
+    esac
+    notify_post "$_nt" "$_nx"
+    case $? in
+        0) log "notify: $_nt" ;;
+        2) log "notify: not posted, as Android before 10 cannot: $_nt"; return 1 ;;
+        *) log "notify: could not post: $_nt"; return 1 ;;
+    esac
+}
+
+# problem_tick: run after module_status_line; posts once a problem has
+# lasted long enough.
+problem_tick() {
+    if [ "$_pk" != "$_pk_cur" ]; then
+        _pk_cur="$_pk"; _pk_since="$_now"; _pk_done=0
+    fi
+    [ -n "$_pk" ] && [ "$_pk_done" = 0 ] || return 0
+    [ $((_now - _pk_since)) -ge "${UNBOUND_NOTIFY_AFTER:-600}" ] || return 0
+    _pk_done=1
+    setting_var NOTIFY 1
+    [ "$_sv" = 1 ] || return 0
+    # When this kind was last posted (kinds are the fixed names above).
+    eval "_pkl=\"\${_pk_at_$_pk:-}\""
+    if [ -n "$_pkl" ] && [ $((_now - _pkl)) -lt "${UNBOUND_NOTIFY_AGAIN:-21600}" ]; then
+        return 0
+    fi
+    notify_problem "$_pk" && eval "_pk_at_$_pk=\$_now"
+}
+
 # --- supervisor -------------------------------------------------------------------
 #
 # Event-driven so it costs next to nothing while the phone is awake:
@@ -607,6 +782,10 @@ daemon_main() {
     trap ':' USR1                       # "something changed": look now
     trap ':' CHLD                       # Unbound or a list update exited: look now
     log "daemon: started ($(module_version), unbound $(unbound_version))"
+    _ms_shown="Starting"; _ms_res=""
+    module_status "$_ms_shown"
+    _sdk="$(getprop ro.build.version.sdk 2>/dev/null)"
+    _pk_cur=""; _pk_since=0; _pk_done=0; _lists_late=""
 
     # Start from a clean slate: Unbound must be our own child, and rules
     # left behind by an earlier run must not point at nothing.
@@ -655,6 +834,8 @@ daemon_main() {
                 if start_unbound || blocklist_fallback; then
                     read -r _child < "$RUN/unbound.pid"
                     _backoff=5; _bl_cleared=""
+                    # Only a restart changes the resolver (settings apply).
+                    _ms_res="$(resolver_label "$(opt RESOLVER)")"
                     # A new Unbound (new settings, perhaps): ask it at once.
                     [ "$_h_down" = 1 ] && _h_next=0
                 else
@@ -696,6 +877,14 @@ daemon_main() {
             fi
         fi
 
+        [ "$_maint" = 1 ] && lists_late_check
+        module_status_line
+        if [ "$_ms" != "$_ms_shown" ]; then
+            module_status "$_ms"
+            _ms_shown="$_ms"
+        fi
+        problem_tick
+
         if [ "$_maint" = 1 ]; then
             rotate_logs
             stats_bank
@@ -733,8 +922,11 @@ daemon_main() {
     stop_unbound
     health_clear
     if module_off; then
+        module_status               # the description alone, as installed
         private_dns_restore
         log "daemon: module disabled or removed"
+    else
+        module_status "Stopped · Apps use the network's DNS"
     fi
     rm -f "$RUN/daemon.pid" "$RUN/stop"
     log "daemon: stopped"

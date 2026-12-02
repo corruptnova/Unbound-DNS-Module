@@ -1,0 +1,6 @@
+#!/bin/sh
+# Fake Android "cmd": records the call, one [argument] at a time.
+# $STUB_STATE/cmd.fail: fails like a refused post.
+{ printf 'cmd'; printf ' [%s]' "$@"; printf '\n'; } >> "$STUB_STATE/calls.log"
+[ -f "$STUB_STATE/cmd.fail" ] && { echo "error: permission denied" >&2; exit 1; }
+exit 0

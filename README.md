@@ -35,8 +35,8 @@ behind on security fixes.
   - status, redirect switch, lists, logs and diagnostics;
   - a **Settings** page for the resolver, cache, threads, DNSSEC and trust
     anchor, privacy options, blocked-name answer, falling back to the
-    network's DNS, log level and `custom.conf`. A change that keeps Unbound from starting is rolled back
-    automatically.
+    network's DNS, notifications, log level and `custom.conf`. A change
+    that keeps Unbound from starting is rolled back automatically.
 - **Least privilege:** Unbound runs chrooted in `/data/adb/unbound` as an
   unprivileged user.
 - **Works with captive portals and IPv6-only carriers:** Wi-Fi login pages
@@ -56,6 +56,17 @@ need a WebUI host app such as KsuWebUI or MMRL.
 ## Use
 
 - **WebUI:** KernelSU manager → Modules → Unbound DNS.
+- **Module list:** the module's description in your root manager starts
+  with its status, for example `[Running · Recursive (on this phone) ·
+  312,456 domains blocked]`. It also says when DNS is not filtered or
+  something failed: Unbound not running, the redirect off or held off, a
+  blocklist that did not load, or a failed list update.
+- **Notifications:** Android tells you when a problem lasts: Unbound keeps
+  failing to start, cannot resolve on a network for 10 minutes, cannot load
+  the blocklist, or a list has failed to download for a day. Each problem
+  is posted once, and the same one not again within 6 hours. Modules have
+  no app of their own, so it comes from the Shell app, and it stays until
+  you swipe it away. Android 10 and later; Settings can turn it off.
 - **Action button:** turns the redirect off and on, for example to sign in
   to hotel Wi-Fi.
 - **Command line** (as root): `sh /data/adb/modules/unbound-dns/ctl.sh help`.

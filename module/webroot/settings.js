@@ -2,7 +2,7 @@
 
 const KEYS = ['RESOLVER', 'CACHE_SIZE', 'CACHE_MIN_TTL', 'CACHE_MAX_TTL', 'PREFETCH', 'SERVE_EXPIRED',
   'THREADS', 'DNSSEC', 'DNSSEC_PERMISSIVE', 'QNAME_MIN', 'REBIND_PROTECT', 'UPSTREAM_IPV6',
-  'BLOCK_ANSWER', 'LOG_LEVEL', 'NETWORK_FALLBACK'];
+  'BLOCK_ANSWER', 'LOG_LEVEL', 'NETWORK_FALLBACK', 'NOTIFY'];
 
 const form = $('settings-form');
 let loaded = null; // last state read from ctl.sh: {settings, forwarders, anchor, ...}
@@ -124,10 +124,14 @@ async function act(text, args, okText) {
   return r.ok;
 }
 
+// Settings only the supervisor reads apply without restarting Unbound.
+const NO_RESTART = ['NOTIFY'];
+
 async function apply() {
   const c = changes();
   if (!c.length) return;
-  await act('Applying… Unbound is restarting', ['settings-apply', ...c],
+  const restart = c.some((kv) => !NO_RESTART.includes(kv.split('=')[0]));
+  await act(restart ? 'Applying… Unbound is restarting' : 'Saving…', ['settings-apply', ...c],
     (r) => (r.applied ? 'Applied' : 'Saved; used when Unbound starts'));
 }
 

@@ -3,7 +3,7 @@
 Notes for module revisions. Releases list the bundled versions on top of
 these notes.
 
-## Unreleased
+## v1.26.2-r13
 
 - Fix: an exception in a downloaded or local list (adblock `@@||name^`)
   could undo your own block. Blocking `example.com` yourself while a list
@@ -42,6 +42,22 @@ these notes.
   less often, up to every 5 minutes, or at once with `ctl.sh redirect on`.
   A new setting, "Fall back to the network's DNS" (on by default), turns
   this off: DNS then fails on such a network, and the WebUI says why.
+- The root manager's module list shows the module's status in front of its
+  description, for example "[Running · Recursive (on this phone) · 312,456
+  domains blocked]". It also says when DNS is not filtered or something
+  failed: Unbound not running, the redirect off or held off, a blocklist
+  that did not load, or a failed list update. Before, only the WebUI showed
+  these. `module.prop` is only written when the status changes, and once
+  the module is disabled its description is back as installed.
+- Notifications for lasting problems: when Unbound keeps failing to start,
+  cannot resolve names on a network for 10 minutes, cannot load the
+  blocklist, or a list has failed to download for a day, Android shows a
+  notification. Each problem is posted once while it lasts, and the same
+  one not again within 6 hours. Root modules have no app of their own, so
+  it comes from the Shell app (`cmd notification post`, run as the shell
+  user), and it stays until swiped away. Android 10 and later. A new
+  setting, "Notify about lasting problems" (on by default), turns it off,
+  without restarting Unbound.
 
 ## v1.26.2-r11
 
