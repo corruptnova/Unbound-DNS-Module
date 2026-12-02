@@ -373,7 +373,7 @@ restart_unbound_wait() {
 redirect_settled() {
     if [ "$(setting_get REDIRECT 1)" != 1 ] || redirect_active; then return 0; fi
     _bp=""
-    read -r _bp < "$RUN/bypass" 2>/dev/null
+    read -r _bp 2>/dev/null < "$RUN/bypass"
     [ -n "$_bp" ] && [ "$_bp" = "$(unbound_pid)" ]
 }
 
@@ -546,6 +546,84 @@ rotate_logs() {
 
 module_off() { [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ]; }
 
+# --- status in the root manager's module list -----------------------------------
+# The manager shows the description from module.prop. The supervisor puts a
+# short status in front of it, "[status] description", like the WebUI's
+# status card, so that a problem shows without opening the WebUI. The file
+# is only written when the status changes.
+
+# module_status [TEXT]: show "[TEXT] " before the module's own description;
+# without TEXT, the description alone. TEXT holds no "]". Replaced in one
+# step, so the manager never reads half a file, and written to disk before
+# that, so a power cut leaves the old file or the new one, never an empty
+# one: without module.prop the manager no longer knows the module.
+module_status() {
+    _mp="$MODDIR/module.prop"
+    [ -f "$_mp" ] || return 0
+    if {
+        while IFS= read -r _ml || [ -n "$_ml" ]; do
+            case "$_ml" in
+                description=*)
+                    _ml="${_ml#description=}"
+                    printf 'description=%s%s\n' "${1:+[$1] }" "${_ml#\[*\] }" ;;
+                *) printf '%s\n' "$_ml" ;;
+            esac
+        done < "$_mp"
+    } > "$_mp.new"; then
+        sync -d "$_mp.new" 2>/dev/null || sync
+        mv -f "$_mp.new" "$_mp"
+    else
+        rm -f "$_mp.new"
+    fi
+}
+
+# thousands N: N with commas between groups of three digits, in $_tg.
+thousands() {
+    _tn="$1"; _tg=""
+    while [ "${#_tn}" -gt 3 ]; do
+        _tg=",${_tn#"${_tn%???}"}$_tg"
+        _tn="${_tn%???}"
+    done
+    _tg="$_tn$_tg"
+}
+
+# module_status_line: the status as things are now, in $_ms. Runs on every
+# pass of the supervisor, so it starts no process. $_ms_res is the
+# resolver's name, kept when Unbound starts.
+module_status_line() {
+    if ! child_alive; then
+        _ms="Not running · Unbound does not start, so apps use the network's DNS"
+        return 0
+    fi
+    setting_var REDIRECT 1
+    if [ "$_sv" != 1 ]; then
+        _ms="Redirect off · Unbound runs, but apps use the network's DNS"
+    elif [ -f "$RUN/bypass" ]; then
+        _ms="Using the network's DNS · Unbound cannot resolve on this network"
+    elif [ -f "$RUN/health.error" ]; then
+        _ms="Cannot resolve on this network · DNS lookups fail until Unbound can resolve"
+    elif [ "$_applied" != 1 ]; then
+        _ms="Running · Applying the redirect"
+    else
+        _mbn=""
+        read -r _mbn 2>/dev/null < "$BLOCK_COUNT"
+        case "$_mbn" in ''|*[!0-9]*) _mbn=0 ;; esac
+        thousands "$_mbn"
+        case "$_mbn" in
+            0) _mb="No blocklist" ;;
+            1) _mb="1 domain blocked" ;;
+            *) _mb="$_tg domains blocked" ;;
+        esac
+        if [ -f "$RUN/blocklist.error" ]; then
+            if [ "$_mbn" = 0 ]; then _mb="Not blocking: the blocklist did not load"
+            else _mb="$_mb; the new blocklist did not load"; fi
+        fi
+        _ms="Running · ${_ms_res:+$_ms_res · }$_mb"
+        setting_var LAST_UPDATE_OK 1
+        [ "$_sv" = 1 ] || _ms="$_ms · Last list update failed"
+    fi
+}
+
 # --- supervisor -------------------------------------------------------------------
 #
 # Event-driven so it costs next to nothing while the phone is awake:
@@ -607,6 +685,8 @@ daemon_main() {
     trap ':' USR1                       # "something changed": look now
     trap ':' CHLD                       # Unbound or a list update exited: look now
     log "daemon: started ($(module_version), unbound $(unbound_version))"
+    _ms_shown="Starting"; _ms_res=""
+    module_status "$_ms_shown"
 
     # Start from a clean slate: Unbound must be our own child, and rules
     # left behind by an earlier run must not point at nothing.
@@ -655,6 +735,8 @@ daemon_main() {
                 if start_unbound || blocklist_fallback; then
                     read -r _child < "$RUN/unbound.pid"
                     _backoff=5; _bl_cleared=""
+                    # Only a restart changes the resolver (settings apply).
+                    _ms_res="$(resolver_label "$(opt RESOLVER)")"
                     # A new Unbound (new settings, perhaps): ask it at once.
                     [ "$_h_down" = 1 ] && _h_next=0
                 else
@@ -696,6 +778,12 @@ daemon_main() {
             fi
         fi
 
+        module_status_line
+        if [ "$_ms" != "$_ms_shown" ]; then
+            module_status "$_ms"
+            _ms_shown="$_ms"
+        fi
+
         if [ "$_maint" = 1 ]; then
             rotate_logs
             stats_bank
@@ -733,8 +821,11 @@ daemon_main() {
     stop_unbound
     health_clear
     if module_off; then
+        module_status               # the description alone, as installed
         private_dns_restore
         log "daemon: module disabled or removed"
+    else
+        module_status "Stopped · Apps use the network's DNS"
     fi
     rm -f "$RUN/daemon.pid" "$RUN/stop"
     log "daemon: stopped"

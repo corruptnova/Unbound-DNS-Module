@@ -170,8 +170,15 @@ block_type() {
 # Returns 1 when no new blocklist could be made (the old one stays), and 2
 # when Unbound could not load it: the last one it loaded is then back in
 # use, and run/blocklist.error (shown in the WebUI) says so until one loads.
+# The supervisor is woken afterwards: the module list shows the count.
 # shellcheck disable=SC2120  # ctl.sh passes "noreload"
 lists_rebuild() {
+    _lists_rebuild "$@"; _lr=$?
+    wake_daemon
+    return $_lr
+}
+
+_lists_rebuild() {
     _new="$BLOCK_CONF.new"
     _all_entries | lists_merge "$_new" "$RUN/count.new" "$(block_type)" || { rm -f "$_new"; return 1; }
     # Belt and braces: every line must be one we generate.
@@ -248,6 +255,7 @@ EOR
     setting_set LAST_UPDATE "$(now)"
     setting_set LAST_UPDATE_OK "$([ $_failed = 0 ] && echo 1 || echo 0)"
     unlock update
+    wake_daemon
     [ "$_rb" = 2 ] && return 1
     return $_failed
 }

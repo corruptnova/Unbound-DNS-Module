@@ -42,6 +42,13 @@ these notes.
   less often, up to every 5 minutes, or at once with `ctl.sh redirect on`.
   A new setting, "Fall back to the network's DNS" (on by default), turns
   this off: DNS then fails on such a network, and the WebUI says why.
+- The root manager's module list shows the module's status in front of its
+  description, for example "[Running · Recursive (on this phone) · 312,456
+  domains blocked]". It also says when DNS is not filtered or something
+  failed: Unbound not running, the redirect off or held off, a blocklist
+  that did not load, or a failed list update. Before, only the WebUI showed
+  these. `module.prop` is only written when the status changes, and once
+  the module is disabled its description is back as installed.
 
 ## v1.26.2-r11
 

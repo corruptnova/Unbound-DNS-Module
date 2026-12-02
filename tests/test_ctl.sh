@@ -7,7 +7,9 @@ cp -R "$REPO_DIR/module" "$MOD"
 mkdir -p "$MOD/bin"
 cp "$TESTS_DIR"/stubs/bin/* "$MOD/bin/"
 printf 'abi=x86_64\nunbound=1.26.2 openssl=3.5.9\n' > "$MOD/bin/BUILDINFO"
-printf 'id=unbound-dns\nversion=v1.26.2-r1\n' > "$MOD/module.prop"
+BASE="Private resolver. Open the WebUI."
+printf 'id=unbound-dns\nversion=v1.26.2-r1\ndescription=%s\nupdateJson=https://example.org/u.json\n' \
+    "$BASE" > "$MOD/module.prop"
 
 export STUB_STATE="$TMP/state"
 export UNBOUND_MODDIR="$MOD" UNBOUND_DATA="$TMP/data" UNBOUND_APPDATA="$TMP/appdata"
@@ -34,6 +36,20 @@ wait_for() {
 }
 jump_present() { grep -qx -- '-j UNBOUND_DNS' "$STUB_STATE/iptables/nat/OUTPUT" 2>/dev/null; }
 jump_absent() { ! jump_present; }
+# What the root manager's module list shows: module.prop's description.
+desc() { sed -n 's/^description=//p' "$MOD/module.prop"; }
+desc_is() { [ "$(desc)" = "$1" ]; }
+# wait_desc SECONDS TEXT DESCRIPTION: the status in front of the description.
+wait_desc() {
+    wait_for "$1" desc_is "[$2] $BASE" && pass || fail "$3 (module list shows: $(desc))"
+}
+# blocked_now: what the status says about the blocklist (small counts).
+blocked_now() {
+    case "$(cat "$D/blocklist.count")" in
+        0) echo "No blocklist" ;; 1) echo "1 domain blocked" ;; *) echo "$(cat "$D/blocklist.count") domains blocked" ;;
+    esac
+}
+RUNNING="Running · Recursive (on this phone)"
 
 # --- setup ---------------------------------------------------------------------
 assert_ok "setup" ctl setup
@@ -170,12 +186,52 @@ ctl rebuild
 assert_contains "local file applied" '"local-block.example."' "$(cat "$D/blocklist.conf")"
 assert_contains "local file in json" '"file":"mine.txt","count":1' "$(ctl lists)"
 
+# --- status in the module list: writing module.prop --------------------------------
+mstatus() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/daemon.sh"; module_status "$@" ); }
+prop_rest() { grep -v '^description=' "$MOD/module.prop"; }
+rest_before="$(prop_rest)"
+mstatus "Running · 5 domains blocked"
+assert_eq "status in front of the description" "[Running · 5 domains blocked] $BASE" "$(desc)"
+mstatus "Stopped"
+assert_eq "a new status replaces the old one" "[Stopped] $BASE" "$(desc)"
+mstatus
+assert_eq "no status: the description as installed" "$BASE" "$(desc)"
+mstatus
+assert_eq "still the description as installed" "$BASE" "$(desc)"
+assert_eq "every other line kept, in order" "$rest_before" "$(prop_rest)"
+assert_eq "description stays the third line" "3" "$(grep -n '^description=' "$MOD/module.prop" | cut -d: -f1)"
+[ ! -e "$MOD/module.prop.new" ] && pass || fail "no temporary file left behind"
+mkdir -p "$TMP/mp"
+printf 'id=x\nname=X\ndescription=Last line, no newline' > "$TMP/mp/module.prop"
+( UNBOUND_MODDIR="$TMP/mp"; . "$MOD/lib/common.sh"; . "$MOD/lib/daemon.sh"; module_status "S" )
+assert_eq "last line without a newline kept" "$(printf 'id=x\nname=X\ndescription=[S] Last line, no newline')" \
+    "$(cat "$TMP/mp/module.prop")"
+printf 'id=x\nname=X\n' > "$TMP/mp/module.prop"
+( UNBOUND_MODDIR="$TMP/mp"; . "$MOD/lib/common.sh"; . "$MOD/lib/daemon.sh"; module_status "S" )
+assert_eq "no description: nothing added" "$(printf 'id=x\nname=X')" "$(cat "$TMP/mp/module.prop")"
+rm -f "$TMP/mp/module.prop"
+( UNBOUND_MODDIR="$TMP/mp"; . "$MOD/lib/common.sh"; . "$MOD/lib/daemon.sh"; module_status "S" )
+[ ! -e "$TMP/mp/module.prop" ] && [ ! -e "$TMP/mp/module.prop.new" ] && pass || fail "no module.prop: nothing written"
+# The new file cannot be written (here a folder has its name, which stops
+# root too): module.prop stays as it was.
+printf 'id=x\ndescription=D\n' > "$TMP/mp/module.prop"
+mkdir "$TMP/mp/module.prop.new"
+( UNBOUND_MODDIR="$TMP/mp"; . "$MOD/lib/common.sh"; . "$MOD/lib/daemon.sh"; module_status "S" ) 2>/dev/null
+assert_eq "new file not writable: module.prop unchanged" "$(printf 'id=x\ndescription=D')" "$(cat "$TMP/mp/module.prop")"
+rmdir "$TMP/mp/module.prop.new"
+# shellcheck disable=SC2154  # _tg is set by thousands (daemon.sh)
+assert_eq "counts with thousands separators" "0 7 999 1,000 12,345 312,456 1,234,567" \
+    "$( . "$MOD/lib/common.sh"; . "$MOD/lib/daemon.sh"
+        for n in 0 7 999 1000 12345 312456 1234567; do thousands "$n"; printf '%s ' "$_tg"; done | sed 's/ $//')"
+
 # --- daemon: start, redirect, private DNS ----------------------------------------
 # Left by the SELinux test builds: cleaned up at start.
 mkdir -p "$D/log" "$D/run"
 : > "$D/log/selinux-denials.txt"; : > "$D/log/selinux-denials.txt.old"; echo enforcing > "$D/run/selinux"
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present && pass || fail "redirect applied after start"
+# The lists' tests above ended with a failed update.
+wait_desc 5 "$RUNNING · $(blocked_now) · Last list update failed" "module list: running, the resolver, the blocked count, a failed update"
 assert_eq "SELinux test files removed" "" "$(ls "$D/log/selinux-denials.txt" "$D/log/selinux-denials.txt.old" "$D/run/selinux" 2>/dev/null)"
 rules="$(nat iptables UNBOUND_DNS)"
 assert_eq "first rule exempts unbound uid" "-m owner --uid-owner 3003 -j RETURN" "$(echo "$rules" | head -n 1)"
@@ -273,10 +329,13 @@ assert_eq "previous count back" "$good_count" "$(cat "$D/blocklist.count")"
 json="$(ctl status)"
 assert_json "status json after a rollback" "$json"
 assert_contains "status reports the rollback" '"blocklist_error":"Unbound could not load the new blocklist' "$json"
+wait_desc 5 "$RUNNING · $(blocked_now); the new blocklist did not load · Last list update failed" \
+    "module list: the new blocklist did not load"
 new_log_has "lists: Unbound could not load the new blocklist" && pass || fail "rollback logged"
 # A blocklist that loads ends the report.
 assert_ok "blocklist that loads" ctl block-remove too-big.example
 assert_contains "report gone once a blocklist loads" '"blocklist_error":""' "$(ctl status)"
+wait_desc 5 "$RUNNING · $(blocked_now) · Last list update failed" "module list: report gone once a blocklist loads"
 # Unbound restarted by someone else (a settings change, "restart") during
 # the reload is no failed load: nothing is rolled back.
 touch "$STUB_STATE/restart-on-reload"
@@ -302,10 +361,13 @@ assert_contains "report gone after removing the list" '"blocklist_error":""' "$(
 # User turns the redirect off and on.
 assert_eq "redirect off" "redirect: off" "$(ctl redirect off)"
 jump_absent && pass || fail "rules gone after redirect off"
+wait_desc 5 "Redirect off · Unbound runs, but apps use the network's DNS" "module list: redirect off"
 assert_eq "redirect on" "redirect: on" "$(ctl redirect on)"
+wait_desc 5 "$RUNNING · $(blocked_now)" "module list: running after redirect on"
 
 assert_eq "stop" "stopped" "$(ctl stop)"
 jump_absent && pass || fail "rules gone after stop"
+assert_eq "module list: stopped" "[Stopped · Apps use the network's DNS] $BASE" "$(desc)"
 [ -f "$STUB_STATE/unbound.pid" ] && fail "unbound still running after stop" || pass
 
 # --- daemon: broken config never redirects ---------------------------------------
@@ -315,6 +377,7 @@ bl_before="$(cat "$D/blocklist.conf")"
 log_mark="$(wc -l < "$D/log/module.log")"
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 grep -q "unbound: failed to start" "$D/log/module.log" && pass || fail "start failure logged"
+wait_desc 5 "Not running · Unbound does not start, so apps use the network's DNS" "module list: not running"
 sleep 2
 jump_absent && pass || fail "no redirect while unbound cannot start"
 assert_contains "status shows error" "syntax error" "$(ctl status)"
@@ -354,6 +417,7 @@ wait_for 15 jump_present && pass || fail "Unbound and the redirect up with the l
 assert_eq "last loaded blocklist in use" "$good_conf" "$(cat "$D/blocklist.conf")"
 assert_eq "last loaded count in use" "$good_count" "$(cat "$D/blocklist.count")"
 assert_contains "start fallback reported" '"blocklist_error":"Unbound could not load the new blocklist' "$(ctl status)"
+wait_desc 5 "$RUNNING · $(blocked_now); the new blocklist did not load" "module list: started with the last blocklist it loaded"
 assert_ok "edit that loads" ctl block-remove too-big.example
 assert_contains "report gone once one loads" '"blocklist_error":""' "$(ctl status)"
 # The blocklist Unbound last loaded no longer fits (as if less memory were
@@ -366,6 +430,7 @@ wait_for 15 jump_present && pass || fail "Unbound and the redirect up without a 
 assert_eq "runs without a blocklist" "0" "$(cat "$D/blocklist.count")"
 assert_eq "empty blocklist" "server:" "$(cat "$D/blocklist.conf")"
 assert_contains "running without one reported" '"blocklist_error":"Unbound could not start with the blocklist' "$(ctl status)"
+wait_desc 5 "$RUNNING · Not blocking: the blocklist did not load" "module list: running without a blocklist"
 rm -f "$STUB_STATE/max-zones"
 assert_ok "rebuild once it fits" ctl rebuild
 assert_eq "blocklist back" "$good_conf" "$(cat "$D/blocklist.conf")"
@@ -446,6 +511,7 @@ assert_eq "asked again only after a while when it answered" "$p1" "$(probes)"
 health_daemon
 echo none > "$STUB_STATE/probe"; counts 10 10
 wait_for 10 bypassed && pass || fail "Unbound cannot resolve: redirect held off"
+wait_desc 5 "Using the network's DNS · Unbound cannot resolve on this network" "module list: held off"
 jump_absent && pass || fail "no redirect while Unbound cannot resolve"
 st="$(ctl status)"
 assert_json "status while held off" "$st"
@@ -456,6 +522,7 @@ new_log_has "redirect: held off while Unbound cannot resolve" && pass || fail "r
 echo 3 > "$STUB_STATE/probe"
 wait_for 5 jump_present && pass || fail "redirect back once Unbound resolves again"
 wait_for 5 not_bypassed && pass || fail "nothing reported once it resolves again"
+wait_desc 5 "$RUNNING · $(blocked_now)" "module list: running once it resolves again"
 new_log_has "health: Unbound resolves again" && pass || fail "recovery logged"
 p1="$(probes)"; sleep 2
 assert_eq "failures from before do not count again" "$p1" "$(probes)"
@@ -475,8 +542,13 @@ wait_for 10 jump_present && pass || fail "redirect back with falling back off"
 st="$(ctl status)"
 assert_contains "not held off with falling back off" '"bypassed":false' "$st"
 assert_contains "still reported" "DNS fails until it can again, as falling back to the network's DNS is off" "$st"
+wait_desc 5 "Cannot resolve on this network · DNS lookups fail until Unbound can resolve" "module list: cannot resolve, falling back off"
 echo 3 > "$STUB_STATE/probe"
+# After this many failed probes the next one can be over 10 s away (each
+# wait doubles); "redirect on" asks at once.
+assert_eq "redirect on with falling back off" "redirect: on" "$(ctl redirect on)"
 wait_for 10 not_bypassed && pass || fail "report cleared once it resolves"
+wait_desc 5 "$RUNNING · $(blocked_now)" "module list: running once it resolves, falling back off"
 ctl settings-apply NETWORK_FALLBACK=1 PREFETCH=1 >/dev/null
 
 # "redirect on" asks again at once; the next scheduled probe is 30 s away.
@@ -519,6 +591,55 @@ echo 1 > "$D/run/bypass"
 settled && fail "a hold for an earlier Unbound counts as settled" || pass
 kill "$fake_ub"; wait "$fake_ub" 2>/dev/null
 rm -f "$D/run/unbound.pid" "$D/run/bypass"
+
+# --- daemon: status in the module list ----------------------------------------------
+# "Starting" until Unbound answers. What ctl.sh changes shows at once, not
+# at the next check (60 s here).
+echo 3 > "$STUB_STATE/start-delay"
+UNBOUND_POLL=60 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_desc 2 "Starting" "module list: starting"
+wait_for 10 jump_present
+rm -f "$STUB_STATE/start-delay"
+wait_desc 3 "$RUNNING · $(blocked_now)" "module list: running"
+c0="$(cat "$D/blocklist.count")"
+ctl block-add status.example >/dev/null
+assert_eq "one more blocked" "$((c0 + 1))" "$(cat "$D/blocklist.count")"
+wait_desc 3 "$RUNNING · $(blocked_now)" "module list: a list edit shows at once"
+ctl block-remove status.example >/dev/null
+wait_desc 3 "$RUNNING · $(blocked_now)" "module list: and so does undoing it"
+[ "$(grep -c "$(printf '\t1\t')" "$D/lists/sources.list")" -gt 0 ] && pass || fail "test needs an enabled list"
+touch "$STUB_STATE/curl.fail"
+ctl update-lists --force >/dev/null 2>&1
+rm -f "$STUB_STATE/curl.fail"
+wait_desc 3 "$RUNNING · $(blocked_now) · Last list update failed" "module list: a failed list update shows at once"
+ctl update-lists --force >/dev/null 2>&1
+wait_desc 3 "$RUNNING · $(blocked_now)" "module list: gone after an update that works"
+ctl redirect off >/dev/null
+wait_desc 3 "Redirect off · Unbound runs, but apps use the network's DNS" "module list: redirect off at once"
+ctl redirect on >/dev/null
+wait_desc 3 "$RUNNING · $(blocked_now)" "module list: redirect on at once"
+# The resolver's name follows a settings change.
+assert_contains "resolver changed" '"applied":true' "$(ctl settings-apply RESOLVER=quad9)"
+wait_desc 5 "Running · Quad9 (encrypted) · $(blocked_now)" "module list: the new resolver"
+ctl settings-apply RESOLVER=recursive >/dev/null
+wait_desc 5 "$RUNNING · $(blocked_now)" "module list: back to recursive"
+# A restart is no "Not running" in between, and the file is only written
+# when the status changes.
+echo 2 > "$STUB_STATE/start-delay"
+seen=""
+ctl restart >/dev/null
+for i in $(seq 1 25); do
+    case "$(desc)" in "[Running"*) ;; *) seen="$seen $(desc)" ;; esac
+    sleep 0.2
+done
+rm -f "$STUB_STATE/start-delay"
+assert_eq "module list stays at running during a restart" "" "$seen"
+wait_for 10 jump_present
+ino="$(stat -c %i "$MOD/module.prop")"
+kill -USR1 "$(cat "$D/run/daemon.pid")"; sleep 1; kill -USR1 "$(cat "$D/run/daemon.pid")"; sleep 1
+assert_eq "module.prop not rewritten while nothing changes" "$ino" "$(stat -c %i "$MOD/module.prop")"
+ctl stop >/dev/null
+assert_eq "module list: stopped" "[Stopped · Apps use the network's DNS] $BASE" "$(desc)"
 
 # --- daemon: kernel without IPv6 NAT ---------------------------------------------
 touch "$STUB_STATE/ip6tables.nonat"
@@ -859,6 +980,7 @@ if command -v toybox >/dev/null 2>&1; then
     sleep 1
     touch "$MOD/disable"
     wait_for 3 daemon_gone && pass || fail "disable noticed within 3 s"
+    assert_eq "module list: the description as installed once disabled" "$BASE" "$(desc)"
     rm -f "$MOD/disable"
     wait_for 5 jump_absent
 else
@@ -872,6 +994,7 @@ wait_for 10 jump_present
 sleep 1
 touch "$MOD/disable"
 wait_for 14 daemon_gone && pass || fail "disable noticed within the fallback interval"
+assert_eq "module list: the description as installed once disabled (no inotifyd)" "$BASE" "$(desc)"
 assert_contains "fallback logged" "checking for disable every 10 s" "$(cat "$D/log/module.log")"
 rm -f "$MOD/disable" "$STUB_STATE/no-inotifyd"
 

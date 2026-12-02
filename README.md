@@ -56,6 +56,11 @@ need a WebUI host app such as KsuWebUI or MMRL.
 ## Use
 
 - **WebUI:** KernelSU manager → Modules → Unbound DNS.
+- **Module list:** the module's description in your root manager starts
+  with its status, for example `[Running · Recursive (on this phone) ·
+  312,456 domains blocked]`. It also says when DNS is not filtered or
+  something failed: Unbound not running, the redirect off or held off, a
+  blocklist that did not load, or a failed list update.
 - **Action button:** turns the redirect off and on, for example to sign in
   to hotel Wi-Fi.
 - **Command line** (as root): `sh /data/adb/modules/unbound-dns/ctl.sh help`.
