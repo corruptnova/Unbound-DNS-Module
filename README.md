@@ -20,6 +20,10 @@ behind on security fixes.
   blocklist Unbound cannot load (usually one too big for the phone's memory)
   is replaced by the last one it loaded, or, if even that no longer fits, by
   none until the next list update; the WebUI says so.
+- **Health check:** if Unbound runs but cannot resolve names on a network
+  (one that lets DNS through only to its own servers, or with a badly wrong
+  clock), apps use the network's DNS, without blocking, until Unbound can
+  again. The WebUI says so, and Settings can turn this off.
 - **Blocklists:**
   - downloaded lists in hosts, domain, adblock, dnsmasq or Unbound format,
     refreshed daily;
@@ -30,8 +34,8 @@ behind on security fixes.
 - **WebUI:**
   - status, redirect switch, lists, logs and diagnostics;
   - a **Settings** page for the resolver, cache, threads, DNSSEC and trust
-    anchor, privacy options, blocked-name answer, log level and
-    `custom.conf`. A change that keeps Unbound from starting is rolled back
+    anchor, privacy options, blocked-name answer, falling back to the
+    network's DNS, log level and `custom.conf`. A change that keeps Unbound from starting is rolled back
     automatically.
 - **Least privilege:** Unbound runs chrooted in `/data/adb/unbound` as an
   unprivileged user.

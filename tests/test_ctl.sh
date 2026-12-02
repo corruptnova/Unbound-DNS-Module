@@ -406,6 +406,120 @@ ctl rebuild >/dev/null 2>&1
     || fail "a rebuild drops a held blocklist"
 assert_eq "rebuilt blocklist kept" "$full_conf" "$(cat "$D/blocklist.conf")"
 
+# --- daemon: Unbound running but unable to resolve ---------------------------------
+# Counters are read every second here. ub.miss / ub.servfail are Unbound's
+# (cumulative) counts of lookups that needed the network and of SERVFAIL
+# answers; the probe's answer is in $STUB_STATE/probe ("none": no answer).
+export UNBOUND_HEALTH=1 UNBOUND_HEALTH_RETRY=1
+counts() { echo "$1" > "$STUB_STATE/ub.miss"; echo "$2" > "$STUB_STATE/ub.servfail"; }
+probes() { grep -c '^dropexec probe ' "$STUB_STATE/calls.log"; }
+bypassed() { ctl status | grep -q '"bypassed":true'; }
+not_bypassed() { ctl status | grep -q '"bypassed":false,"health_error":""'; }
+snapshots() { grep -c '^unbound-control stats$' "$STUB_STATE/calls.log"; }
+health_daemon() {
+    ctl stop >/dev/null
+    log_mark="$(wc -l < "$D/log/module.log")"
+    _sn="$(snapshots)"
+    sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+    wait_for 10 jump_present || fail "redirect after starting the supervisor"
+    # Its first statistics snapshot zeroes the counters: set them after it.
+    wait_for 10 sh -c "[ \$(grep -c '^unbound-control stats\$' '$STUB_STATE/calls.log') -gt $_sn ]" \
+        || fail "first statistics snapshot"
+}
+health_daemon
+p0="$(probes)"
+counts 100 6; sleep 2                           # 6 failures in 100 lookups
+assert_eq "a few failures among many lookups: not asked" "$p0" "$(probes)"
+counts 110 16                                   # 10 lookups, 10 failures
+wait_for 5 sh -c "[ \$(grep -c '^dropexec probe ' '$STUB_STATE/calls.log') -gt $p0 ]" && pass \
+    || fail "most lookups failing: Unbound is asked"
+assert_contains "asks the local Unbound for a name in .com, as the download user" \
+    "dropexec probe 9999 9999 3003 5335 " "$(grep '^dropexec probe ' "$STUB_STATE/calls.log" | tail -n 1)"
+grep '^dropexec probe ' "$STUB_STATE/calls.log" | tail -n 1 | grep -Eq ' [0-9a-f]{12}\.com [0-9]+$' && pass \
+    || fail "probe name is random under .com: $(grep '^dropexec probe ' "$STUB_STATE/calls.log" | tail -n 1)"
+grep -q '^unbound-control flush_infra all$' "$STUB_STATE/calls.log" && pass || fail "servers that stopped answering forgotten before asking"
+sleep 2
+jump_present && not_bypassed && pass || fail "Unbound answers the probe: nothing changes"
+p1="$(probes)"; counts 130 34; sleep 2
+assert_eq "asked again only after a while when it answered" "$p1" "$(probes)"
+
+health_daemon
+echo none > "$STUB_STATE/probe"; counts 10 10
+wait_for 10 bypassed && pass || fail "Unbound cannot resolve: redirect held off"
+jump_absent && pass || fail "no redirect while Unbound cannot resolve"
+st="$(ctl status)"
+assert_json "status while held off" "$st"
+assert_contains "status says why" "Unbound cannot resolve names on this network" "$st"
+assert_contains "status says apps use the network's DNS" "apps use the network's DNS, without blocking" "$st"
+new_log_has "health: Unbound cannot resolve names" && pass || fail "logged"
+new_log_has "redirect: held off while Unbound cannot resolve" && pass || fail "redirect hold logged"
+echo 3 > "$STUB_STATE/probe"
+wait_for 5 jump_present && pass || fail "redirect back once Unbound resolves again"
+wait_for 5 not_bypassed && pass || fail "nothing reported once it resolves again"
+new_log_has "health: Unbound resolves again" && pass || fail "recovery logged"
+p1="$(probes)"; sleep 2
+assert_eq "failures from before do not count again" "$p1" "$(probes)"
+
+echo none > "$STUB_STATE/probe"; counts 20 20
+wait_for 10 bypassed && pass || fail "held off again"
+assert_eq "redirect on: held off while it still cannot resolve" "redirect: held off" "$(ctl redirect on)"
+[ ! -e "$D/run/recheck" ] && pass || fail "the request to ask again was answered"
+out="$(ctl settings-apply PREFETCH=0)"
+assert_contains "a setting applies while the redirect is held off" '"applied":true' "$out"
+assert_contains "setting kept" '"PREFETCH":"0"' "$(ctl settings | grep -o '"settings":{[^}]*}')"
+bypassed && pass || fail "still held off with the new Unbound"
+# Falling back off: the redirect comes back, and the failure is reported.
+out="$(ctl settings-apply NETWORK_FALLBACK=0)"
+assert_contains "falling back can be turned off" '"applied":true' "$out"
+wait_for 10 jump_present && pass || fail "redirect back with falling back off"
+st="$(ctl status)"
+assert_contains "not held off with falling back off" '"bypassed":false' "$st"
+assert_contains "still reported" "DNS fails until it can again, as falling back to the network's DNS is off" "$st"
+echo 3 > "$STUB_STATE/probe"
+wait_for 10 not_bypassed && pass || fail "report cleared once it resolves"
+ctl settings-apply NETWORK_FALLBACK=1 PREFETCH=1 >/dev/null
+
+# "redirect on" asks again at once; the next scheduled probe is 30 s away.
+export UNBOUND_HEALTH_RETRY=30
+health_daemon
+echo none > "$STUB_STATE/probe"; counts 10 10
+wait_for 10 bypassed || fail "held off (slow retries)"
+echo 3 > "$STUB_STATE/probe"
+assert_eq "redirect on asks again at once" "redirect: on" "$(ctl redirect on)"
+not_bypassed && pass || fail "report cleared at once"
+export UNBOUND_HEALTH_RETRY=1
+
+# Turning the redirect off ends it; no network at all: no fallback.
+echo none > "$STUB_STATE/probe"; counts 40 40
+wait_for 10 bypassed
+assert_eq "redirect off while held off" "redirect: off" "$(ctl redirect off)"
+wait_for 5 not_bypassed && pass || fail "turning the redirect off clears the report"
+echo 3 > "$STUB_STATE/probe"; ctl redirect on >/dev/null
+health_daemon
+echo none > "$STUB_STATE/probe"; echo none > "$STUB_STATE/default-network"
+p1="$(probes)"; counts 10 10
+wait_for 5 sh -c "[ \$(grep -c '^dropexec probe ' '$STUB_STATE/calls.log') -ge $((p1 + 2)) ]"
+sleep 1
+jump_present && not_bypassed && pass || fail "without a network, the redirect stays"
+rm -f "$STUB_STATE/default-network"; echo 3 > "$STUB_STATE/probe"
+ctl stop >/dev/null
+unset UNBOUND_HEALTH UNBOUND_HEALTH_RETRY
+# Waiting for a restart (settings), a hold counts only once the supervisor
+# has asked the new Unbound: before, that start may not even be over, and
+# a second change would stop it and be taken for a failed start.
+settled() {
+    ( . "$MOD/lib/common.sh"; . "$MOD/lib/redirect.sh"; . "$MOD/lib/settings.sh"
+      . "$MOD/lib/daemon.sh"; redirect_settled )
+}
+sleep 60 & fake_ub=$!
+echo "$fake_ub" > "$D/run/unbound.pid"
+echo "$fake_ub" > "$D/run/bypass"
+settled && pass || fail "held off for the Unbound that runs: settled"
+echo 1 > "$D/run/bypass"
+settled && fail "a hold for an earlier Unbound counts as settled" || pass
+kill "$fake_ub"; wait "$fake_ub" 2>/dev/null
+rm -f "$D/run/unbound.pid" "$D/run/bypass"
+
 # --- daemon: kernel without IPv6 NAT ---------------------------------------------
 touch "$STUB_STATE/ip6tables.nonat"
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &

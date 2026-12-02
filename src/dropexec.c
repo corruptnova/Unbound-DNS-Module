@@ -28,21 +28,35 @@
  *       do to its own folders makes it fail, short of adding entries while
  *       it runs.
  *
- * Exit status: 0 done, 125 file refused (read) or not everything removed
- * (clear), 126 bad use or setup error, 127 PROG could not be run.
+ *   dropexec probe UID GID GROUPS PORT NAME SECONDS
+ *       Ask the DNS server on 127.0.0.1 port PORT for the A records of NAME,
+ *       with UID:GID's rights (GROUPS as for run), and print the response
+ *       code of its answer (0 NOERROR, 2 SERVFAIL, 3 NXDOMAIN, ...). Waits
+ *       up to SECONDS (1-60). Only a reply from that address and port that
+ *       carries the query's id and question counts. The module asks the
+ *       local Unbound this way to find out whether it can resolve.
+ *
+ * Exit status: 0 done, 125 file refused (read), not everything removed
+ * (clear) or no answer (probe), 126 bad use or setup error, 127 PROG could
+ * not be run.
  */
 #define _GNU_SOURCE
+#include <arpa/inet.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <netinet/in.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -352,6 +366,128 @@ static int do_clear(char **a)  /* UID GID DIR */
     return 0;
 }
 
+/* NAME in DNS wire format, lower case: labels of 1-63 letters, digits, '-'
+ * or '_', at most 253 characters in all (a final dot is allowed). */
+static size_t wire_name(const char *name, unsigned char *out)
+{
+    size_t o = 0, len, i;
+    const char *p = name, *dot;
+
+    if (*name == '\0' || strlen(name) > 253)
+        fail(126, "bad NAME");
+    while (*p) {
+        dot = strchr(p, '.');
+        len = dot ? (size_t)(dot - p) : strlen(p);
+        if (len == 0 || len > 63)
+            fail(126, "bad NAME");
+        out[o++] = (unsigned char)len;
+        for (i = 0; i < len; i++) {
+            char c = p[i];
+
+            if (c >= 'A' && c <= 'Z')
+                c = (char)(c - 'A' + 'a');
+            else if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_'))
+                fail(126, "bad NAME");
+            out[o++] = (unsigned char)c;
+        }
+        p += len;
+        if (*p == '.')
+            p++;
+    }
+    out[o++] = 0;
+    return o;
+}
+
+static long long now_ms(void)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static int do_probe(char **a)  /* UID GID GROUPS PORT NAME SECONDS */
+{
+    unsigned long port = number(a[3], 65535), secs = number(a[5], 60);
+    unsigned char q[12 + 255 + 4], r[4096];
+    unsigned short qid = (unsigned short)(getpid() ^ time(NULL));
+    struct sockaddr_in sa;
+    long long deadline;
+    size_t qlen, i;
+    int fd, u;
+
+    if (port == 0 || secs == 0)
+        fail(126, "bad number");
+    memset(q, 0, 12);
+    qlen = 12 + wire_name(a[4], q + 12);
+    u = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (u >= 0) {
+        if (read(u, &qid, sizeof qid) != (ssize_t)sizeof qid)
+            qid = (unsigned short)(qid ^ (unsigned short)now_ms());
+        close(u);
+    }
+    q[0] = (unsigned char)(qid >> 8);
+    q[1] = (unsigned char)qid;
+    q[2] = 0x01;                        /* RD: recursion desired */
+    q[5] = 1;                           /* one question */
+    q[qlen++] = 0; q[qlen++] = 1;       /* type A */
+    q[qlen++] = 0; q[qlen++] = 1;       /* class IN */
+
+    drop(a[0], a[1], a[2]);
+    fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        die(126, "socket");
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((unsigned short)port);
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    /* Connected: the kernel passes on only what comes from that port. */
+    if (connect(fd, (struct sockaddr *)&sa, sizeof sa) != 0)
+        die(126, "connect");
+    if (send(fd, q, qlen, 0) != (ssize_t)qlen)
+        die(125, "send");
+    deadline = now_ms() + (long long)secs * 1000;
+    for (;;) {
+        long long left = deadline - now_ms();
+        struct pollfd pfd;
+        ssize_t n;
+
+        if (left <= 0)
+            fail(125, "no answer");
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        if (poll(&pfd, 1, (int)left) < 0) {
+            if (errno == EINTR)
+                continue;
+            die(126, "poll");
+        }
+        if (pfd.revents == 0)
+            continue;
+        n = recv(fd, r, sizeof r, 0);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            die(125, "no answer");      /* e.g. nothing listens on PORT */
+        }
+        if ((size_t)n < qlen || r[0] != q[0] || r[1] != q[1] || !(r[2] & 0x80)
+                || r[4] != 0 || r[5] != 1)
+            continue;
+        for (i = 12; i < qlen; i++) {
+            unsigned char c = r[i];
+
+            if (c >= 'A' && c <= 'Z')
+                c = (unsigned char)(c - 'A' + 'a');
+            if (c != q[i])
+                break;
+        }
+        if (i < qlen)
+            continue;
+        printf("%d\n", r[3] & 0x0f);
+        return 0;
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 6 && strcmp(argv[1], "run") == 0)
@@ -360,9 +496,12 @@ int main(int argc, char **argv)
         return do_read(argv + 2);
     if (argc == 5 && strcmp(argv[1], "clear") == 0)
         return do_clear(argv + 2);
+    if (argc == 8 && strcmp(argv[1], "probe") == 0)
+        return do_probe(argv + 2);
     fprintf(stderr,
             "usage: dropexec run UID GID GROUPS PROG [ARG...]\n"
             "       dropexec read UID GID DIR NAME MAX\n"
-            "       dropexec clear UID GID DIR\n");
+            "       dropexec clear UID GID DIR\n"
+            "       dropexec probe UID GID GROUPS PORT NAME SECONDS\n");
     return 126;
 }

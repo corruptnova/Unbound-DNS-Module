@@ -1,7 +1,8 @@
 #!/bin/sh
 # Test stand-in for dropexec (src/dropexec.c, tested on its own in
 # test_dropexec.sh): records the call, then runs or reads without changing
-# user, since tests do not always run as root.
+# user, since tests do not always run as root. "probe" answers with the code
+# in $STUB_STATE/probe (default 3, NXDOMAIN); "none" there: no answer.
 echo "dropexec $*" >> "$STUB_STATE/calls.log"
 mode="$1"; shift
 case "$mode" in
@@ -16,5 +17,9 @@ case "$mode" in
         if [ -L "$d" ] || [ ! -d "$d" ]; then echo "dropexec: $d: refused" >&2; exit 125; fi
         find "$d" -mindepth 1 -depth -delete 2>/dev/null   # removes links, never follows them
         [ -z "$(ls -A "$d")" ] || exit 125 ;;
+    probe)
+        r="$(cat "$STUB_STATE/probe" 2>/dev/null || echo 3)"
+        [ "$r" = none ] && { echo "dropexec: no answer" >&2; exit 125; }
+        echo "$r" ;;
     *) exit 126 ;;
 esac

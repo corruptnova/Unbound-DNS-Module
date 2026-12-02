@@ -103,4 +103,62 @@ rm -rf "$W"; mkdir -p "$W/$deep"; echo x > "$W/${deep}f"; chown -R 9999:9999 "$W
 assert_ok "nested 300 deep with 16 descriptors" sh -c 'ulimit -n 16 && exec "$0" clear 9999 9999 "$1"' "$DX" "$W"
 assert_eq "with 16 descriptors: nothing left" "" "$(ls -A "$W")"
 
+# probe: one question to a DNS server on loopback, with the user's rights.
+assert_fails "probe refuses uid 0" "$DX" probe 0 9999 - 53 example.com 1
+assert_fails "probe refuses port 0" "$DX" probe 9999 9999 - 0 example.com 1
+assert_fails "probe refuses 0 seconds" "$DX" probe 9999 9999 - 53 example.com 0
+assert_fails "probe refuses 61 seconds" "$DX" probe 9999 9999 - 53 example.com 61
+for n in '' 'bad name' 'a..com' '.com' "$(printf '%064d' 0).com" 'a.com/x' 'a.com..'; do
+    "$DX" probe 9999 9999 - 53 "$n" 1 >/dev/null 2>&1
+    assert_eq "probe refuses the name '$n'" 126 "$?"
+done
+PORT=53971
+"$DX" probe 9999 9999 3003 "$PORT" example.com 5 >/dev/null 2>&1
+assert_eq "probe: nothing listening is no answer" 125 "$?"
+if command -v python3 >/dev/null 2>&1; then
+    # A server that first sends what must be ignored (another id, another
+    # question, a query), then answers 3 (NXDOMAIN) if the question came
+    # from a socket of uid 9999, else 2. "silent" never answers.
+    cat > "$TMP/responder.py" <<'EOF'
+import socket, sys
+port, mode, ready = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(('127.0.0.1', port))
+open(ready, 'w').close()
+q, peer = s.recvfrom(512)
+if mode == 'silent':
+    s.recvfrom(512)
+uid = None
+for line in open('/proc/net/udp').read().splitlines()[1:]:
+    f = line.split()
+    if int(f[1].split(':')[1], 16) == peer[1]:
+        uid = int(f[7])
+question = q[12:]
+def reply(qid, rcode, question):
+    return qid + bytes([0x81, 0x80 | rcode]) + b'\0\1\0\0\0\0\0\0' + question
+s.sendto(reply(bytes([q[0] ^ 0xff, q[1]]), 0, question), peer)
+s.sendto(reply(q[:2], 0, question.replace(b'example', b'exbmple')), peer)
+s.sendto(q, peer)
+s.sendto(reply(q[:2], 3 if uid == 9999 else 2, question.upper()), peer)
+EOF
+    responder() {
+        rm -f "$TMP/ready"
+        python3 "$TMP/responder.py" "$PORT" "$1" "$TMP/ready" &
+        _r=$!; _i=0
+        while [ ! -f "$TMP/ready" ] && [ $_i -lt 50 ]; do sleep 0.1; _i=$((_i + 1)); done
+    }
+    responder answer
+    assert_eq "probe: the answer's code, as the user, ignoring replies that do not match" \
+        3 "$("$DX" probe 9999 9999 3003 "$PORT" Www.Example.com 5 2>&1)"
+    wait "$_r"
+    responder silent
+    _t0="$(date +%s)"
+    "$DX" probe 9999 9999 3003 "$PORT" www.example.com 2 >/dev/null 2>&1
+    assert_eq "probe: no answer within the time" 125 "$?"
+    [ $(( $(date +%s) - _t0 )) -le 4 ] && pass || fail "probe waited longer than asked"
+    kill "$_r" 2>/dev/null; wait "$_r" 2>/dev/null
+else
+    echo "note: no python3; probe answers are checked against Unbound in test_unbound_live.sh"
+fi
+
 done_testing

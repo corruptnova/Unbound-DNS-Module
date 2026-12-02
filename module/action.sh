@@ -5,6 +5,7 @@ MODDIR="${0%/*}"
 state="$(sh "$MODDIR/ctl.sh" redirect toggle)"
 echo "$state"
 case "$state" in
+    *"held off") echo "Unbound cannot resolve names on this network, so apps use the network's DNS until it can; then all DNS goes to Unbound again." ;;
     *off) echo "Apps now use the network's DNS. Press Action again to switch Unbound back on." ;;
     *on)  echo "All DNS goes to Unbound again." ;;
 esac

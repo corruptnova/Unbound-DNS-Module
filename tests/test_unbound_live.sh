@@ -125,6 +125,15 @@ assert_ok "plain reload (Clear DNS cache) over unix socket" "$UCTL" -c "$T/contr
 assert_contains "still blocking after reload" "status: NXDOMAIN" "$(q ads.example.com A)"
 assert_contains "identity hidden" "status: REFUSED" "$(q id.server CH TXT)"
 
+# The supervisor's health probe (dropexec probe) against a real Unbound.
+CC="${CC:-$(command -v cc || command -v gcc || command -v clang)}"
+if [ -n "$CC" ] && "$CC" -O2 -o "$TMP/dropexec" "$REPO_DIR/src/dropexec.c" 2>/dev/null; then
+    assert_eq "probe: a blocked name is NXDOMAIN (3)" 3 "$("$TMP/dropexec" probe 9999 9999 3003 "$PORT" x.ads.example.com 5)"
+    assert_eq "probe: a name with an answer is NOERROR (0)" 0 "$("$TMP/dropexec" probe 9999 9999 3003 "$PORT" ok.ads.example.com 5)"
+else
+    echo "note: no C compiler; dropexec probe not checked against Unbound"
+fi
+
 # "Blocked names answer 0.0.0.0" setting.
 printf 'U null.example\n' | lists_merge "$T/blocklist.conf" "$T/count" always_null
 "$UCTL" -c "$T/control.conf" reload_keep_cache >/dev/null 2>&1
