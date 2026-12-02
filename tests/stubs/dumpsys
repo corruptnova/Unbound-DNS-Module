@@ -1,0 +1,6 @@
+#!/bin/sh
+# Fake Android "dumpsys connectivity": only the line the module reads.
+# $STUB_STATE/default-network: the default network's id, or "none".
+[ "$1" = connectivity ] || exit 1
+echo "NetworkProviders for:"
+echo "Active default network: $(cat "$STUB_STATE/default-network" 2>/dev/null || echo 100)"

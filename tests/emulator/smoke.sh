@@ -233,6 +233,40 @@ sh_dev "sed -i '/this-is-not-an-option/d' /data/adb/unbound/custom.conf"
 ctl restart >/dev/null
 wait_until 60 "recovers once the config is fixed" redirect_active
 
+say "Unbound running but unable to resolve (health check)"
+# Android's network stays fine; only Unbound's own lookups are cut off, as
+# on Wi-Fi that lets DNS through to its own servers only. DROP makes
+# Unbound's sends fail at once instead of timing out.
+dn="$(sh_dev "dumpsys connectivity | grep -m 1 'Active default network'")"
+case "$dn" in
+    *"network: "[0-9]*) ok "dumpsys names the default network ($dn)" ;;
+    *) echo "note: no 'Active default network' line in dumpsys; the fallback cannot tell whether there is a network" ;;
+esac
+cut_unbound() {
+    for i in iptables ip6tables; do
+        for p in udp tcp; do
+            for port in 53 853; do
+                sh_dev "$i -w $1 OUTPUT -m owner --uid-owner 3003 -p $p --dport $port -j DROP" >/dev/null 2>&1
+            done
+        done
+    done
+}
+cut_unbound -I
+held_off() { status_has '"bypassed":true'; }
+# Lookups fail now; the supervisor reads Unbound's counters once a minute.
+failing_lookups() {
+    for n in 1 2 3 4 5 6; do sh_dev "ping -c 1 -W 1 h$RANDOM$n.example.com >/dev/null 2>&1; true"; done
+    held_off
+}
+wait_until 180 "redirect held off while Unbound cannot resolve" failing_lookups
+redirect_inactive && ok "redirect rules removed meanwhile" || bad "redirect still in place"
+ctl status | grep -q '"health_error":"Unbound cannot resolve' && ok "status says why" || bad "status: $(ctl status)"
+wait_until 30 "apps resolve through the network's DNS meanwhile" resolves www.debian.org
+cut_unbound -D
+wait_until 180 "redirect back once Unbound resolves again" redirect_active
+status_has '"health_error":""' && ok "nothing reported once it resolves" || bad "still reported: $(ctl status)"
+wait_until 30 "resolves through Unbound again" resolves www.kernel.org
+
 say "redirect toggle (Action button)"
 sh_dev "ASH_STANDALONE=1 /data/adb/ksu/bin/busybox sh $MOD/action.sh" | grep -q "redirect: off" && ok "action turns redirect off" || bad "action off"
 redirect_inactive && ok "rules removed" || bad "rules still there"

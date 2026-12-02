@@ -125,6 +125,15 @@ assert_ok "plain reload (Clear DNS cache) over unix socket" "$UCTL" -c "$T/contr
 assert_contains "still blocking after reload" "status: NXDOMAIN" "$(q ads.example.com A)"
 assert_contains "identity hidden" "status: REFUSED" "$(q id.server CH TXT)"
 
+# The supervisor's health probe (dropexec probe) against a real Unbound.
+CC="${CC:-$(command -v cc || command -v gcc || command -v clang)}"
+if [ -n "$CC" ] && "$CC" -O2 -o "$TMP/dropexec" "$REPO_DIR/src/dropexec.c" 2>/dev/null; then
+    assert_eq "probe: a blocked name is NXDOMAIN (3)" 3 "$("$TMP/dropexec" probe 9999 9999 3003 "$PORT" x.ads.example.com 5)"
+    assert_eq "probe: a name with an answer is NOERROR (0)" 0 "$("$TMP/dropexec" probe 9999 9999 3003 "$PORT" ok.ads.example.com 5)"
+else
+    echo "note: no C compiler; dropexec probe not checked against Unbound"
+fi
+
 # "Blocked names answer 0.0.0.0" setting.
 printf 'U null.example\n' | lists_merge "$T/blocklist.conf" "$T/count" always_null
 "$UCTL" -c "$T/control.conf" reload_keep_cache >/dev/null 2>&1
@@ -137,5 +146,22 @@ for f in "$T"/var/* "$T"/var/.[!.]*; do
     case "${f##*/}" in root.key|root.key.*) ;; *) others="$others ${f##*/}" ;; esac
 done
 assert_eq "var/ holds only root.key" "" "$others"
+
+# reload_unbound waits until Unbound has loaded a new blocklist, and tells
+# a blocklist it cannot load: "unbound-control reload" says "ok" first and
+# Unbound exits afterwards. Last: that ends this Unbound.
+. "$LIB_DIR/daemon.sh"
+BIN="$TMP"                                  # the copied unbound-control
+echo "$UB" > "$RUN/unbound.pid"
+printf 'U reloaded.example\n' | lists_merge "$T/blocklist.conf" "$T/count"
+assert_ok "reload_unbound: a blocklist that loads" reload_unbound
+assert_contains "reloaded blocklist served" "status: NXDOMAIN" "$(q reloaded.example A)"
+# Big, so that Unbound is still reading it when the reload says "ok", as
+# with a list too big for the phone; the error is at the very end.
+LC_ALL=C awk 'BEGIN { print "server:"; for (i = 0; i < 200000; i++) printf "    local-zone: \"d%d.example.\" always_nxdomain\n", i
+                      print "    local-zone: \"unloadable.example.\" no_such_type" }' > "$T/blocklist.conf"
+reload_unbound >/dev/null 2>&1; rc=$?
+assert_eq "reload_unbound: a blocklist Unbound cannot load (1)" "1" "$rc"
+kill -0 "$UB" 2>/dev/null && fail "Unbound still running after a failed load" || pass
 
 done_testing

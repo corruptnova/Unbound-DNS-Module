@@ -55,6 +55,8 @@ const env = {
   UNBOUND_APPDATA: path.join(tmp, 'appdata'),
   UNBOUND_NO_BUSYBOX_REEXEC: '1',
   UNBOUND_POLL: '1',
+  UNBOUND_HEALTH: '1',
+  UNBOUND_HEALTH_RETRY: '1',
   UNBOUND_IF_INET6: path.join(tmp, 'if_inet6'),
   UNBOUND_APPLY_TIMEOUT: '10',
   UNBOUND_CA_BUNDLE: path.join(tmp, 'ca.pem'),
@@ -166,6 +168,19 @@ function check(name, ok, detail = '') {
           executed.some((c) => c.includes(`'allow-add' 'x.com'\\''`)));
         check('no command injection', !fs.existsSync('/tmp/pwned-unbound'));
 
+        // A blocklist Unbound cannot load (too-big.example, see the fake
+        // unbound) is rolled back; the page says so until one loads.
+        await page.fill('#own-input', 'too-big.example');
+        await page.press('#own-input', 'Enter');
+        await page.waitForFunction(() => document.getElementById('toast').textContent.includes('previous one'), null, { timeout: 30000 });
+        check('rollback reported in a toast', await page.isVisible('#toast.bad'));
+        await page.waitForFunction(() => document.getElementById('warnings').textContent.includes('could not load the new blocklist'), null, { timeout: 15000 });
+        check('rollback shown as a warning', true);
+        await shot(page, 'blocklist-rollback-light', page.locator('#warnings'));
+        await page.locator('button[aria-label="Remove too-big.example from my blocklist"]').click();
+        await page.waitForFunction(() => !document.getElementById('warnings').textContent.includes('could not load'), null, { timeout: 30000 });
+        check('warning gone once a blocklist loads', true);
+
         // Redirect off and on.
         await page.click('#redirect-btn');
         await page.waitForFunction(() => document.getElementById('status-text').textContent === 'Redirect off', null, { timeout: 15000 });
@@ -173,6 +188,20 @@ function check(name, ok, detail = '') {
         await page.click('#redirect-btn');
         await page.waitForFunction(() => document.getElementById('status-text').textContent === 'Protecting all DNS', null, { timeout: 15000 });
         check('redirect turned back on', true);
+
+        // Unbound runs but cannot resolve on this network (most lookups fail
+        // and so does its probe): the redirect is held off, and the page
+        // says why until Unbound resolves again.
+        fs.writeFileSync(path.join(STATE, 'probe'), 'none\n');
+        fs.writeFileSync(path.join(STATE, 'ub.miss'), '50\n');
+        fs.writeFileSync(path.join(STATE, 'ub.servfail'), '50\n');
+        await page.waitForFunction(() => document.getElementById('status-text').textContent === "Using the network's DNS", null, { timeout: 20000 });
+        check('held off shown in the status card', (await page.textContent('#status-sub')).includes('cannot resolve names on this network'));
+        check('held off: amber dot', await page.isVisible('#status-dot.warn'));
+        await shot(page, 'cannot-resolve-light', page.locator('#status-text'));
+        fs.writeFileSync(path.join(STATE, 'probe'), '3\n');
+        await page.waitForFunction(() => document.getElementById('status-text').textContent === 'Protecting all DNS', null, { timeout: 20000 });
+        check('protecting again once Unbound resolves', true);
 
         // Names from the data directory are rendered as text, never HTML.
         const sources = path.join(env.UNBOUND_DATA, 'lists/sources.list');
@@ -232,6 +261,7 @@ function check(name, ok, detail = '') {
       if (scheme === 'light') {
         check('settings page loads current resolver', (await page.inputValue('input[name=RESOLVER]:checked')) === 'recursive');
         check('apply bar hidden without changes', await page.isHidden('#apply-bar'));
+        check('falling back to the network\'s DNS is on by default', await page.isChecked('input[name=NETWORK_FALLBACK]'));
         await page.check('input[name=RESOLVER][value=quad9]');
         check('apply bar appears on change', await page.isVisible('#apply-bar'));
         await shot(page, `settings-apply-${scheme}`);

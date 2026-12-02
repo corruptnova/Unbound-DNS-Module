@@ -174,6 +174,9 @@ start_unbound() {
     # is looked at when it fails.
     : >> "$UBLOG"
     _mark=$(( $(wc -c < "$UBLOG") + 1 ))
+    # The blocklist this start reads, kept as the last one loaded once it
+    # answers (whatever replaces blocklist.conf meanwhile).
+    blocklist_keep blocklist.starting
     "$BIN/unbound" -d -c "$CONF" >> "$UBLOG" 2>&1 &
     _ub=$!
     echo "$_ub" > "$RUN/unbound.pid"
@@ -188,12 +191,18 @@ start_unbound() {
             [ -n "$_out" ] || _out="Unbound exited during start without a message"
             printf '%s\n' "$_out" | tail -n 2 | tr '\n' ' ' > "$RUN/start_error.new"
             mv -f "$RUN/start_error.new" "$RUN/start_error"
-            rm -f "$RUN/unbound.pid"
+            rm -f "$RUN/unbound.pid" "$RUN/blocklist.starting" "$RUN/blocklist.starting.count"
             return 1
         fi
         if ubctl status >/dev/null 2>&1; then
             rm -f "$RUN/start_error"
             log "unbound: running (pid $_ub)"
+            # Two names for one file cannot be renamed onto each other.
+            if [ "$(blocklist_id "$RUN/blocklist.starting")" != "$(blocklist_id "$BLOCK_GOOD")" ]; then
+                mv -f "$RUN/blocklist.starting" "$BLOCK_GOOD" 2>/dev/null
+            fi
+            mv -f "$RUN/blocklist.starting.count" "$BLOCK_GOOD.count" 2>/dev/null
+            rm -f "$RUN/blocklist.starting"
             return 0
         fi
         sleep 1
@@ -201,7 +210,52 @@ start_unbound() {
     done
     log "unbound: not ready after ${_t}s; stopping it"
     stop_unbound
+    rm -f "$RUN/blocklist.starting" "$RUN/blocklist.starting.count"
     return 1
+}
+
+# blocklist_fallback: Unbound did not start. The blocklist may be why: one
+# written while Unbound was not running, or one too big for the memory free
+# now. Start Unbound with the last blocklist it loaded, if that is another
+# one, else with none; succeeds once Unbound runs. If it does not start
+# without a blocklist either, the blocklist is not why: it goes back, and
+# is not tried without again until it changes or Unbound has started
+# ($_bl_cleared). Never while a settings change or a list update runs:
+# they check what they change themselves.
+blocklist_fallback() {
+    _bid="$(blocklist_id)"
+    _bn="$(json_num "$(cat "$BLOCK_COUNT" 2>/dev/null)")"
+    { [ "$_bn" -gt 0 ] && [ -n "$_bid" ] && [ "$_bid" != "$_bl_cleared" ]; } || return 1
+    lock apply || return 1
+    lock update || { unlock apply; return 1; }
+    blocklist_keep blocklist.held
+    _fb=""
+    if [ -f "$BLOCK_GOOD" ] && [ "$(blocklist_id "$BLOCK_GOOD")" != "$_bid" ]; then
+        log "lists: Unbound did not start with the blocklist ($_bn domains); trying the last one it loaded"
+        blocklist_install blocklist.good
+        start_unbound && _fb=previous
+    fi
+    if [ -z "$_fb" ]; then
+        log "lists: Unbound did not start with the blocklist ($_bn domains); trying without one"
+        blocklist_empty
+        start_unbound && _fb=none
+    fi
+    case "$_fb" in
+        previous) _msg="Unbound could not load the new blocklist ($_bn domains), most likely for lack of memory, so the previous one ($(cat "$BLOCK_COUNT") domains) is in use again. Use fewer or smaller lists." ;;
+        none) _msg="Unbound could not start with the blocklist ($_bn domains), most likely for lack of memory, so it runs without one. Use fewer or smaller lists; the blocklist is tried again with the next list update." ;;
+        *)
+            blocklist_install blocklist.held
+            _bl_cleared="$(blocklist_id)"
+            log "lists: Unbound does not start without a blocklist either, so the blocklist is not why; it is back" ;;
+    esac
+    rm -f "$RUN/blocklist.held" "$RUN/blocklist.held.count"
+    if [ -n "$_fb" ]; then
+        printf '%s\n' "$_msg" > "$RUN/blocklist.error"
+        log "lists: $_msg"
+    fi
+    unlock update
+    unlock apply
+    [ -n "$_fb" ]
 }
 
 # --- statistics that survive restarts -------------------------------------------
@@ -248,6 +302,9 @@ stats_reset() {
 stop_unbound() {
     _ub="$(unbound_pid)"
     if alive "$_ub" unbound; then
+        # Stopped on purpose: a reload waiting for this Unbound must not
+        # take its end for a configuration it could not load.
+        echo "$_ub" > "$RUN/unbound.stopped"
         stats_bank
         ubctl stop >/dev/null 2>&1 || kill "$_ub" 2>/dev/null
         _t=0
@@ -260,6 +317,208 @@ stop_unbound() {
     # new Unbound and written its pid.
     [ "$(unbound_pid)" = "$_ub" ] && rm -f "$RUN/unbound.pid"
     return 0
+}
+
+# reload_unbound: have Unbound read its configuration again, keeping its
+# cache, and wait until it answers. Returns 0 once it has loaded it.
+# Returns 1 when it could not: "unbound-control reload" says "ok" before
+# Unbound reads anything, and when Unbound then cannot load the
+# configuration (or the phone has no memory for it), it exits; or it does
+# not answer within UNBOUND_START_TIMEOUT seconds. Returns 2 when there is
+# nothing to judge: Unbound did not get up to be asked, or was stopped on
+# purpose meanwhile (a restart, a settings change). Its next start reads the
+# configuration, and the supervisor deals with one it cannot start with.
+reload_unbound() {
+    _rl="$(unbound_pid)"
+    _t=0
+    # Still starting: it answers once it is up.
+    until ubctl status >/dev/null 2>&1; do
+        alive "$_rl" unbound && [ "$_t" -lt "${UNBOUND_START_TIMEOUT:-90}" ] || return 2
+        sleep 1; _t=$((_t + 1))
+    done
+    if ubctl reload_keep_cache >/dev/null 2>&1 || ubctl reload >/dev/null 2>&1; then
+        _t=0
+        # Asked while it reloads, Unbound answers once the reload is done.
+        while [ "$_t" -le "${UNBOUND_START_TIMEOUT:-90}" ] && alive "$_rl" unbound; do
+            ubctl status >/dev/null 2>&1 && alive "$_rl" unbound && return 0
+            sleep 1; _t=$((_t + 1))
+        done
+    fi
+    [ "$(cat "$RUN/unbound.stopped" 2>/dev/null)" = "$_rl" ] && return 2
+    return 1
+}
+
+# restart_unbound_wait: have the supervisor start Unbound afresh and wait
+# until it answers, with the redirect back if it is on. Whatever Unbound
+# runs or is still starting is stopped first, so the one that answers has
+# read the configuration as it is now.
+restart_unbound_wait() {
+    touch "$RUN/restart"
+    stop_unbound
+    wake_daemon
+    _t=0
+    while [ "$_t" -lt "${UNBOUND_APPLY_TIMEOUT:-30}" ]; do
+        if unbound_running && ubctl status >/dev/null 2>&1; then
+            redirect_settled && return 0
+        fi
+        sleep 1; _t=$((_t + 1))
+    done
+    return 1
+}
+
+# redirect_settled: with Unbound up, the redirect is as it should be: on, off
+# by choice, or held off because this very Unbound cannot resolve
+# (health_tick asks a new one at once and writes its pid to run/bypass; a
+# hold from before is no answer: that start may not even be over).
+redirect_settled() {
+    if [ "$(setting_get REDIRECT 1)" != 1 ] || redirect_active; then return 0; fi
+    _bp=""
+    read -r _bp < "$RUN/bypass" 2>/dev/null
+    [ -n "$_bp" ] && [ "$_bp" = "$(unbound_pid)" ]
+}
+
+# --- health: running, but unable to resolve -------------------------------------
+#
+# Unbound can run and still answer SERVFAIL to everything it has not
+# cached: on a network that lets DNS through to its own servers only (some
+# hotel, school and office Wi-Fi), one that blocks DNS-over-TLS, or with a
+# clock so wrong that DNSSEC and TLS fail. Android still calls the network
+# working, as its own checks are exempt from the redirect.
+#
+# While the redirect is on, the supervisor reads Unbound's counters every
+# UNBOUND_HEALTH seconds (60; one unbound-control call). When most lookups
+# that needed the network failed, it asks Unbound for a name it cannot have
+# cached (health_probe). If Unbound cannot answer that either, and Android
+# has a network, Unbound cannot resolve on it: the redirect is held off, so
+# apps use the network's DNS, without blocking, as while Unbound is down
+# (NETWORK_FALLBACK=1, the default); with that setting off, this is only
+# reported. The probe is asked again after UNBOUND_HEALTH_RETRY seconds
+# (30), then less and less often, up to every UNBOUND_MAINT seconds; once
+# Unbound answers it, the redirect is back. "ctl.sh redirect on" asks again
+# at once (run/recheck).
+
+# A name in .com, whose "no such name" proofs (NSEC3) Unbound cannot reuse
+# from its cache for other names: each probe has to reach the network.
+HEALTH_ZONE=com
+
+# health_counters: Unbound's counters since they were last zeroed, in $_hc_m
+# (lookups that needed the network), $_hc_f (answered SERVFAIL, or dropped
+# for want of room) and $_hc_e (answered from an expired cache entry).
+health_counters() {
+    _hs="$(ubctl stats_noreset 2>/dev/null)" || return 1
+    _hc_m=0; _hc_f=0; _hc_e=0
+    while IFS='=' read -r _hk _hv; do
+        case "$_hv" in ''|*[!0-9]*) continue ;; esac
+        case "$_hk" in
+            total.num.cachemiss) _hc_m="$_hv" ;;
+            num.answer.rcode.SERVFAIL|total.requestlist.exceeded) _hc_f=$((_hc_f + _hv)) ;;
+            total.num.expired) _hc_e="$_hv" ;;
+        esac
+    done <<EOF
+$_hs
+EOF
+}
+
+# health_suspect: since the last look, most lookups that needed the network
+# failed (at least UNBOUND_HEALTH_MIN, 5). Blocked names count as answered
+# from the cache, so they do not count here.
+health_suspect() {
+    health_counters || return 1
+    # Zeroed meanwhile (statistics snapshot, reload, restart): from zero.
+    if [ "$_hc_m" -lt "$_h_m" ] || [ "$_hc_f" -lt "$_h_f" ] || [ "$_hc_e" -lt "$_h_e" ]; then
+        _h_m=0; _h_f=0; _h_e=0
+    fi
+    _hd_m=$((_hc_m - _h_m)); _hd_f=$((_hc_f - _h_f)); _hd_e=$((_hc_e - _h_e))
+    _h_m="$_hc_m"; _h_f="$_hc_f"; _h_e="$_hc_e"
+    # An expired answer counts as a lookup that needed the network, but
+    # not as a failure.
+    [ "$_hd_f" -ge "${UNBOUND_HEALTH_MIN:-5}" ] && [ $((_hd_f * 2)) -ge $((_hd_m - _hd_e)) ]
+}
+
+# health_probe: Unbound resolves a name it cannot have cached ("no such
+# name" or an answer, either will do). Unbound avoids servers that stopped
+# answering for a while, and remembers failed DNSSEC checks; both are
+# forgotten first, so the answer says how things are now. The question is
+# asked as the download user, which may use the network (group inet).
+health_probe() {
+    ubctl flush_infra all >/dev/null 2>&1
+    ubctl flush_bogus >/dev/null 2>&1
+    _hp="$(od -An -N6 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
+    [ -n "$_hp" ] || _hp="p$$x$(now)"
+    _hr="$("$BIN/dropexec" probe "$DL_UID" "$DL_UID" "$UB_UID" "$UB_PORT" \
+        "$_hp.$HEALTH_ZONE" "${UNBOUND_PROBE_TIMEOUT:-10}" 2>/dev/null)"
+    case "$_hr" in 0|3) return 0 ;; esac
+    return 1
+}
+
+# health_network: Android has a network that apps could use instead. Where
+# that cannot be told, it counts as yes.
+health_network() {
+    _hn="$(dumpsys connectivity 2>/dev/null \
+        | sed -n 's/^[[:space:]]*Active default network:[[:space:]]*//p' | head -n 1)"
+    [ "$_hn" != none ]
+}
+
+HEALTH_WHY="the network may let DNS through only to its own servers, or the phone's clock may be wrong"
+
+# health_report: Unbound cannot resolve. Hold the redirect off, or only
+# say so, as NETWORK_FALLBACK says now (it may have changed meanwhile).
+health_report() {
+    if [ "$(opt NETWORK_FALLBACK)" = 1 ]; then
+        echo "$_child" > "$RUN/bypass"
+        _hm="Unbound cannot resolve names on this network ($HEALTH_WHY), so apps use the network's DNS, without blocking, until it can again."
+    else
+        rm -f "$RUN/bypass"
+        _hm="Unbound cannot resolve names on this network ($HEALTH_WHY). DNS fails until it can again, as falling back to the network's DNS is off in Settings."
+    fi
+    if [ "$(cat "$RUN/health.error" 2>/dev/null)" != "$_hm" ]; then
+        printf '%s\n' "$_hm" > "$RUN/health.error"
+        log "health: $_hm"
+    fi
+}
+
+# health_clear: nothing to report (it resolves again, or the redirect was
+# turned off).
+health_clear() {
+    _h_down=0; _h_m=0; _h_f=0; _h_e=0
+    rm -f "$RUN/bypass" "$RUN/health.error" "$RUN/recheck"
+}
+
+# health_tick: one look, when due. Called on each pass while Unbound runs
+# and the redirect is wanted, before the redirect is put in place.
+health_tick() {
+    if [ "$_h_down" = 1 ] && [ -f "$RUN/recheck" ]; then _h_next=0; fi
+    [ "$_now" -ge "$_h_next" ] || return 0
+    if [ "$_h_down" = 1 ]; then
+        if health_probe; then
+            health_clear
+            # What failed before does not count again.
+            health_counters && { _h_m="$_hc_m"; _h_f="$_hc_f"; _h_e="$_hc_e"; }
+            log "health: Unbound resolves again; all DNS goes to it"
+            uptime_now; _h_next=$((_now + ${UNBOUND_HEALTH:-60}))
+        else
+            health_report
+            rm -f "$RUN/recheck"
+            uptime_now; _h_next=$((_now + _h_wait))
+            _h_wait=$(( _h_wait * 2 > _maint_every ? _maint_every : _h_wait * 2 ))
+        fi
+        return 0
+    fi
+    _h_next=$((_now + ${UNBOUND_HEALTH:-60}))
+    health_suspect || return 0
+    [ "$_now" -ge "$_h_quiet" ] || return 0
+    # Twice, so that one lost packet on the way out does not decide.
+    if health_probe || health_probe; then
+        # Failures of a few names only; probed again in UNBOUND_MAINT at the soonest.
+        _h_quiet=$((_now + _maint_every))
+        return 0
+    fi
+    # No network at all: falling back would not help, and coming back
+    # would wait for the next probe.
+    health_network || return 0
+    _h_down=1; _h_wait="${UNBOUND_HEALTH_RETRY:-30}"
+    health_report
+    uptime_now; _h_next=$((_now + _h_wait)); _h_wait=$((_h_wait * 2))
 }
 
 # --- scheduled list refresh -----------------------------------------------------
@@ -353,12 +612,27 @@ daemon_main() {
     # left behind by an earlier run must not point at nothing.
     stop_unbound
     redirect_remove
+    health_clear
+    # A fallback cut short (the phone shut down meanwhile) held the full
+    # blocklist aside: it goes back, unless a list update has written a
+    # newer one since (lists_rebuild drops it then). Without its count, the
+    # fallback had not changed blocklist.conf yet.
+    rm -f "$RUN/blocklist.starting" "$RUN/blocklist.starting.count"
+    if [ -f "$RUN/blocklist.held" ] && lock update; then
+        if [ -f "$RUN/blocklist.held" ] && [ -f "$RUN/blocklist.held.count" ]; then
+            blocklist_install blocklist.held
+            log "lists: the blocklist a cut-short fallback held aside is back"
+        fi
+        rm -f "$RUN/blocklist.held" "$RUN/blocklist.held.count"
+        unlock update
+    fi
 
     _poll="${UNBOUND_POLL:-30}"
     _maint_every="${UNBOUND_MAINT:-300}"
-    _child=""; _applied=0; _pd_done=0; _backoff=5; _next_try=0
+    _child=""; _applied=0; _pd_done=0; _backoff=5; _next_try=0; _bl_cleared=""
     watch_start
     uptime_now; _next_maint="$_now"
+    _h_next=$((_now + ${UNBOUND_HEALTH:-60})); _h_quiet=0
     while [ "$_stop" = 0 ] && [ ! -f "$RUN/stop" ] && ! module_off; do
         uptime_now
         _maint=0
@@ -378,9 +652,11 @@ daemon_main() {
                 log "redirect: removed because Unbound is not running"
             fi
             if [ "$_now" -ge "$_next_try" ]; then
-                if start_unbound; then
+                if start_unbound || blocklist_fallback; then
                     read -r _child < "$RUN/unbound.pid"
-                    _backoff=5
+                    _backoff=5; _bl_cleared=""
+                    # A new Unbound (new settings, perhaps): ask it at once.
+                    [ "$_h_down" = 1 ] && _h_next=0
                 else
                     uptime_now
                     _next_try=$((_now + _backoff))
@@ -393,7 +669,13 @@ daemon_main() {
             setting_var REDIRECT 1
             if [ "$_sv" = 1 ]; then
                 _scope=dns; [ "$_maint" = 1 ] && _scope=all
-                if [ "$_applied" = 0 ]; then
+                health_tick
+                if [ -f "$RUN/bypass" ]; then
+                    if [ "$_applied" = 1 ]; then
+                        redirect_remove; _applied=0
+                        log "redirect: held off while Unbound cannot resolve"
+                    fi
+                elif [ "$_applied" = 0 ]; then
                     redirect_apply && _applied=1
                 elif redirect_missing "$_scope"; then
                     redirect_repair || _applied=0
@@ -401,9 +683,12 @@ daemon_main() {
                 if [ "$_pd_done" = 0 ] && [ "$(getprop sys.boot_completed 2>/dev/null)" = 1 ]; then
                     private_dns_disable && _pd_done=1
                 fi
-            elif [ "$_applied" = 1 ]; then
-                redirect_remove; _applied=0
-                log "redirect: off (turned off by user)"
+            else
+                [ "$_h_down" = 1 ] && health_clear
+                if [ "$_applied" = 1 ]; then
+                    redirect_remove; _applied=0
+                    log "redirect: off (turned off by user)"
+                fi
             fi
             if [ "$_maint" = 1 ] && refresh_due; then
                 log "lists: scheduled refresh"
@@ -446,6 +731,7 @@ daemon_main() {
     fi
     redirect_remove
     stop_unbound
+    health_clear
     if module_off; then
         private_dns_restore
         log "daemon: module disabled or removed"

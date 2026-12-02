@@ -58,8 +58,6 @@ usage: ctl.sh <command> [args]
 EOF
 }
 
-wake_daemon() { daemon_running && kill -USR1 "$(cat "$RUN/daemon.pid")" 2>/dev/null; }
-
 # run_locked NAME TIMEOUT CMD...: wait for a lock, then run CMD.
 run_locked() {
     _n="$1"; _w="$2"; shift 2
@@ -118,9 +116,14 @@ status_json() {
     printf '"blocked":%s,"updating":%s,"last_update":%s,"last_update_ok":%s,' \
         "$(json_num "$(cat "$BLOCK_COUNT" 2>/dev/null)")" "$(locked update && echo true || echo false)" \
         "$(json_num "$(setting_get LAST_UPDATE 0)")" "$(json_bool "$(setting_get LAST_UPDATE_OK 1)")"
-    printf '"refresh_hours":%s,"custom_refused":"%s","error":"%s"}\n' \
+    # Unbound runs but cannot resolve; "bypassed" while the redirect is
+    # held off for it.
+    printf '"bypassed":%s,"health_error":"%s",' "$([ -f "$RUN/bypass" ] && echo true || echo false)" \
+        "$(json_esc "$(cat "$RUN/health.error" 2>/dev/null)")"
+    printf '"refresh_hours":%s,"custom_refused":"%s","blocklist_error":"%s","error":"%s"}\n' \
         "$(json_num "$(setting_get REFRESH_HOURS 24)")" \
-        "$(json_esc "$(cat "$RUN/custom.refused" 2>/dev/null)")" "$(json_esc "$_err")"
+        "$(json_esc "$(cat "$RUN/custom.refused" 2>/dev/null)")" \
+        "$(json_esc "$(cat "$RUN/blocklist.error" 2>/dev/null)")" "$(json_esc "$_err")"
 }
 
 lists_json() {
@@ -198,7 +201,7 @@ restart_and_wait() {
     _t=0
     while [ "$_t" -lt "${UNBOUND_APPLY_TIMEOUT:-30}" ]; do
         if unbound_running && ubctl status >/dev/null 2>&1; then
-            if [ "$(setting_get REDIRECT 1)" != 1 ] || redirect_active; then return 0; fi
+            redirect_settled && return 0
         fi
         if tail -n +"$(( ${_mark:-0} + 1 ))" "$MODLOG" 2>/dev/null \
                 | grep -q 'unbound: failed to start\|unbound: not ready'; then
@@ -479,19 +482,24 @@ cmd_redirect() {
         *) die "usage: redirect on|off|toggle" ;;
     esac
     setting_set REDIRECT "$_want"
+    # Unbound could not resolve (the redirect may be held off): ask it again now.
+    [ "$_want" = 1 ] && [ -f "$RUN/health.error" ] && touch "$RUN/recheck"
     if daemon_running; then
         wake_daemon
         _t=0
-        while [ "$_t" -lt 10 ]; do
+        while [ "$_t" -lt "$(( ${UNBOUND_PROBE_TIMEOUT:-10} + 10 ))" ]; do
             if redirect_active; then _is=1; else _is=0; fi
             [ "$_is" = "$_want" ] && break
             # Without Unbound the redirect cannot come on; switching it off
             # never depends on Unbound, so keep waiting for that.
             [ "$_want" = 1 ] && ! unbound_running && break
+            [ "$_want" = 1 ] && [ -f "$RUN/bypass" ] && [ ! -f "$RUN/recheck" ] && break
             sleep 1; _t=$((_t + 1))
         done
     fi
-    if redirect_active; then echo "redirect: on"; else echo "redirect: off"; fi
+    if redirect_active; then echo "redirect: on"
+    elif [ "$_want" = 1 ] && [ -f "$RUN/bypass" ]; then echo "redirect: held off"
+    else echo "redirect: off"; fi
 }
 
 cmd_stop() {
@@ -504,6 +512,7 @@ cmd_stop() {
     # Whatever happened above, leave the phone with working DNS.
     redirect_remove
     stop_unbound
+    health_clear
     rm -f "$RUN/daemon.pid"
     echo stopped
 }

@@ -83,6 +83,42 @@ local-zone: "own.org." always_nxdomain
 local-zone: "x.own.org." transparent' "$out"
 assert_eq "own block count" "3" "$(cat "$TMP/count")"
 
+# Exceptions in downloaded or local lists (E) undo other lists' blocks...
+out="$(merge 'B ads.org\nE ok.ads.org\nB cdn.ok.ads.org\nB x.test\nE x.test\nE e.org\nB ads.e.org\n')"
+assert_eq "list exceptions undo list blocks" 'server:
+local-zone: "ads.org." always_nxdomain
+local-zone: "ok.ads.org." transparent' "$out"
+
+# ...but never your own blocks: not of the same name, not under a name you
+# block, not even when a list also blocks that name's parent. Your own,
+# more specific block still wins over a list exception.
+out="$(merge 'U example.com\nE example.com\nU own.net\nE sub.own.net\nB list.org\nU mine.list.org\nE ok.mine.list.org\nE e.org\nU ads.e.org\n')"
+assert_eq "list exceptions never undo own blocks" 'server:
+local-zone: "example.com." always_nxdomain
+local-zone: "own.net." always_nxdomain
+local-zone: "ads.e.org." always_nxdomain
+local-zone: "list.org." always_nxdomain' "$out"
+assert_eq "own blocks against exceptions count" "4" "$(cat "$TMP/count")"
+
+# The allowlist (A) still beats everything for its name and below, and
+# your own allow under your own block opens just that name.
+out="$(merge 'A both.org\nU both.org\nE both.org\nB both.org\nU own.net\nE ok.own.net\nA mine.ok.own.net\n')"
+assert_eq "allowlist beats own blocks and exceptions" 'server:
+local-zone: "own.net." always_nxdomain
+local-zone: "mine.ok.own.net." transparent' "$out"
+
+# The parser marks list exceptions "A"; the rebuild hands them over as "E".
+mkdir -p "$TMP/cache"
+printf 'B list.example\nA own.list.example\n' > "$TMP/cache/abc.parsed"
+printf 'abc\t1\tL\thttps://l.example/\n' > "$TMP/sources"
+printf 'own.list.example\n' > "$TMP/block"
+: > "$TMP/allow"
+TAB="$(printf '\t')"
+out="$(SOURCES="$TMP/sources" CACHE="$TMP/cache" LOCAL_LISTS="$TMP/none" ALLOW="$TMP/allow" \
+    OWN_BLOCK="$TMP/block" RUN="$TMP" _all_entries | lists_merge /dev/stdout /dev/null)"
+assert_eq "own block beats a downloaded exception" 'server:
+local-zone: "list.example." always_nxdomain' "$out"
+
 # Blocked names can answer 0.0.0.0 / :: instead of NXDOMAIN.
 printf 'B a.example\nU b.example\n' | lists_merge "$TMP/conf" "$TMP/count" always_null
 assert_eq "always_null block type" 'server:

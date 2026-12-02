@@ -3,6 +3,46 @@
 Notes for module revisions. Releases list the bundled versions on top of
 these notes.
 
+## Unreleased
+
+- Fix: an exception in a downloaded or local list (adblock `@@||name^`)
+  could undo your own block. Blocking `example.com` yourself while a list
+  had `@@||example.com^` left it unblocked, and a list's exception for a
+  name under one you block opened that name. Exceptions in lists still undo
+  other lists' blocks, but never yours; your allowlist still wins over
+  everything.
+- A new blocklist Unbound cannot load is rolled back. `unbound-control
+  reload` answers "ok" before Unbound reads anything, so a blocklist too big
+  for the phone's memory made Unbound exit after the update had been
+  reported as done. Unbound then failed every restart with that same
+  blocklist, and DNS went unfiltered until it was made smaller. The module
+  now waits until Unbound answers after loading a new blocklist; if it does
+  not, the previous one goes back, Unbound is started again with it, and
+  the WebUI says so until a blocklist loads. Such an update is reported as
+  failed, but it is not retried within the hour with the same blocklist.
+- Unbound also starts when its blocklist cannot be loaded. If Unbound does
+  not start, the supervisor tries the last blocklist Unbound loaded (when a
+  new one was written while Unbound was not running), then none at all
+  (when even that no longer fits the memory free now, e.g. after a reboot),
+  and the WebUI says which; the full blocklist is tried again with the next
+  list update. Before, Unbound failed every restart and DNS went to the
+  network unfiltered. If Unbound does not start without a blocklist either,
+  something else is wrong: the blocklist stays as it was.
+- Health check: Unbound can run and still fail every lookup it has not
+  cached, on Wi-Fi that lets DNS through only to its own servers (some
+  hotels, schools and offices), on one that blocks DNS-over-TLS, or with a
+  badly wrong clock. Android still called the network working, as its own
+  checks bypass the redirect, so apps got no DNS until the redirect was
+  turned off by hand. The supervisor now reads Unbound's counters once a
+  minute; when most lookups that needed the network failed, it asks Unbound
+  for a name it cannot have cached (`dropexec probe`, as an unprivileged
+  user). If that fails too and Android has a network, the redirect is held
+  off, so apps use the network's DNS without blocking, and the WebUI says
+  so. It comes back once Unbound answers again: asked after 30 seconds, then
+  less often, up to every 5 minutes, or at once with `ctl.sh redirect on`.
+  A new setting, "Fall back to the network's DNS" (on by default), turns
+  this off: DNS then fails on such a network, and the WebUI says why.
+
 ## v1.26.2-r11
 
 - Fix: removing a folder another user can write (`dropexec clear`) could

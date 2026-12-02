@@ -48,6 +48,10 @@ function renderStatus(s) {
     dot.className = 'dot bad';
     text.textContent = s.daemon ? 'Starting… / not running' : 'Not running';
     $('status-sub').textContent = 'Apps use the network\'s DNS while Unbound is down.';
+  } else if (s.health_error && s.redirect_enabled) {
+    dot.className = 'dot warn';
+    text.textContent = s.bypassed ? 'Using the network\'s DNS' : 'Cannot resolve on this network';
+    $('status-sub').textContent = s.health_error;
   } else if (s.redirect_active) {
     dot.className = 'dot ok';
     text.textContent = 'Protecting all DNS';
@@ -91,6 +95,7 @@ function renderStatus(s) {
     w.push(['warn', 'This kernel cannot redirect IPv6 DNS, so IPv6 DNS servers are used directly.']);
   if (s.custom_refused)
     w.push(['warn', `Your custom.conf is not used: it sets ${s.custom_refused.split(' ').join(', ')}, which the module keeps to hold Unbound chrooted, unprivileged and on this phone only. Remove those lines in Settings → Advanced.`]);
+  if (s.blocklist_error) w.push(['bad', s.blocklist_error]);
   if (s.blocked > 500000)
     w.push(['warn', `${nf.format(s.blocked)} blocked domains use a lot of memory (about ${Math.round(s.blocked * 0.4 / 1024)} MB). Consider fewer or smaller lists.`]);
   $('warnings').replaceChildren(...w.map(([k, m]) => el('p', { class: `notice ${k}` }, m)));
