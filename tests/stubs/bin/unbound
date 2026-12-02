@@ -1,9 +1,15 @@
 #!/bin/sh
-# Fake unbound: fails like the real one on a config containing BROKEN,
-# otherwise "serves" until killed.
+# Fake unbound: fails like the real one on a config containing BROKEN, and
+# on a blocklist blocking too-big.example (as if the phone had no memory for
+# it), otherwise "serves" until killed.
 if grep -q BROKEN "$UNBOUND_DATA/custom.conf" 2>/dev/null; then
     sleep 1   # the real one takes a moment to read its config before failing
     echo "/data/adb/unbound/custom.conf:1: error: syntax error" >&2
+    exit 1
+fi
+if grep -q '"too-big.example\."' "$UNBOUND_DATA/blocklist.conf" 2>/dev/null; then
+    sleep 1
+    echo "fatal error: out of memory" >&2
     exit 1
 fi
 if [ -n "${STUB_UNBOUND_FAIL_IF:-}" ] && grep -q "$STUB_UNBOUND_FAIL_IF" "$UNBOUND_DATA/options.conf" 2>/dev/null; then

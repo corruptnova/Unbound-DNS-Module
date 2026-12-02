@@ -133,6 +133,8 @@ pidfile_alive() { [ -f "$1" ] && alive "$(cat "$1" 2>/dev/null)" "${2:-}"; }
 unbound_pid() { cat "$RUN/unbound.pid" 2>/dev/null; }
 unbound_running() { pidfile_alive "$RUN/unbound.pid" unbound; }
 daemon_running() { pidfile_alive "$RUN/daemon.pid" ctl.sh; }
+# wake_daemon: ask the supervisor to look at everything now.
+wake_daemon() { daemon_running && kill -USR1 "$(cat "$RUN/daemon.pid")" 2>/dev/null; }
 
 ubctl() { "$BIN/unbound-control" -c "$CTRL_CONF" "$@"; }
 

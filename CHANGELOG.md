@@ -11,6 +11,15 @@ these notes.
   name under one you block opened that name. Exceptions in lists still undo
   other lists' blocks, but never yours; your allowlist still wins over
   everything.
+- A new blocklist Unbound cannot load is rolled back. `unbound-control
+  reload` answers "ok" before Unbound reads anything, so a blocklist too big
+  for the phone's memory made Unbound exit after the update had been
+  reported as done. Unbound then failed every restart with that same
+  blocklist, and DNS went unfiltered until it was made smaller. The module
+  now waits until Unbound answers after loading a new blocklist; if it does
+  not, the previous one goes back, Unbound is started again with it, and
+  the WebUI says so until a blocklist loads. Such an update is reported as
+  failed, but it is not retried within the hour with the same blocklist.
 
 ## v1.26.2-r11
 

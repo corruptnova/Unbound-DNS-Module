@@ -248,6 +248,9 @@ stats_reset() {
 stop_unbound() {
     _ub="$(unbound_pid)"
     if alive "$_ub" unbound; then
+        # Stopped on purpose: a reload waiting for this Unbound must not
+        # take its end for a configuration it could not load.
+        echo "$_ub" > "$RUN/unbound.stopped"
         stats_bank
         ubctl stop >/dev/null 2>&1 || kill "$_ub" 2>/dev/null
         _t=0
@@ -260,6 +263,44 @@ stop_unbound() {
     # new Unbound and written its pid.
     [ "$(unbound_pid)" = "$_ub" ] && rm -f "$RUN/unbound.pid"
     return 0
+}
+
+# reload_unbound: have Unbound read its configuration again, keeping its
+# cache, and wait until it answers. "unbound-control reload" says "ok"
+# before Unbound reads anything; when it then cannot load the configuration
+# (or the phone has no memory for it), it exits. Fails if it exits or does
+# not answer within UNBOUND_START_TIMEOUT seconds. Stopped on purpose in the
+# meantime (a restart, a settings change) is no failure: the next start
+# reads the same configuration and reports its own errors.
+reload_unbound() {
+    _rl="$(unbound_pid)"
+    if ubctl reload_keep_cache >/dev/null 2>&1 || ubctl reload >/dev/null 2>&1; then
+        _t=0
+        # Asked while it reloads, Unbound answers once the reload is done.
+        while [ "$_t" -le "${UNBOUND_START_TIMEOUT:-90}" ] && alive "$_rl" unbound; do
+            ubctl status >/dev/null 2>&1 && alive "$_rl" unbound && return 0
+            sleep 1; _t=$((_t + 1))
+        done
+    fi
+    [ "$(cat "$RUN/unbound.stopped" 2>/dev/null)" = "$_rl" ]
+}
+
+# restart_unbound_wait: have the supervisor start Unbound afresh and wait
+# until it answers, with the redirect back if it is on. Whatever Unbound
+# runs or is still starting is stopped first, so the one that answers has
+# read the configuration as it is now.
+restart_unbound_wait() {
+    touch "$RUN/restart"
+    stop_unbound
+    wake_daemon
+    _t=0
+    while [ "$_t" -lt "${UNBOUND_APPLY_TIMEOUT:-30}" ]; do
+        if unbound_running && ubctl status >/dev/null 2>&1; then
+            { [ "$(setting_get REDIRECT 1)" != 1 ] || redirect_active; } && return 0
+        fi
+        sleep 1; _t=$((_t + 1))
+    done
+    return 1
 }
 
 # --- scheduled list refresh -----------------------------------------------------

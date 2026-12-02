@@ -166,6 +166,19 @@ function check(name, ok, detail = '') {
           executed.some((c) => c.includes(`'allow-add' 'x.com'\\''`)));
         check('no command injection', !fs.existsSync('/tmp/pwned-unbound'));
 
+        // A blocklist Unbound cannot load (too-big.example, see the fake
+        // unbound) is rolled back; the page says so until one loads.
+        await page.fill('#own-input', 'too-big.example');
+        await page.press('#own-input', 'Enter');
+        await page.waitForFunction(() => document.getElementById('toast').textContent.includes('previous one'), null, { timeout: 30000 });
+        check('rollback reported in a toast', await page.isVisible('#toast.bad'));
+        await page.waitForFunction(() => document.getElementById('warnings').textContent.includes('could not load the new blocklist'), null, { timeout: 15000 });
+        check('rollback shown as a warning', true);
+        await shot(page, 'blocklist-rollback-light', page.locator('#warnings'));
+        await page.locator('button[aria-label="Remove too-big.example from my blocklist"]').click();
+        await page.waitForFunction(() => !document.getElementById('warnings').textContent.includes('could not load'), null, { timeout: 30000 });
+        check('warning gone once a blocklist loads', true);
+
         // Redirect off and on.
         await page.click('#redirect-btn');
         await page.waitForFunction(() => document.getElementById('status-text').textContent === 'Redirect off', null, { timeout: 15000 });

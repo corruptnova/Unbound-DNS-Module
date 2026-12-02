@@ -135,8 +135,11 @@ block_type() {
     if [ "$(setting_get BLOCK_ANSWER nxdomain)" = null ]; then echo always_null; else echo always_nxdomain; fi
 }
 
-# lists_rebuild [noreload]: regenerate blocklist.conf and reload Unbound
-# (cache kept). "noreload" when the caller restarts Unbound anyway.
+# lists_rebuild [noreload]: regenerate blocklist.conf and have Unbound load
+# it (cache kept). "noreload" when the caller restarts Unbound anyway.
+# Returns 1 when no new blocklist could be made (the old one stays), and 2
+# when Unbound could not load it: the previous one is then back in use, and
+# run/blocklist.error (shown in the WebUI) says so until one loads.
 # shellcheck disable=SC2120  # ctl.sh passes "noreload"
 lists_rebuild() {
     _new="$BLOCK_CONF.new"
@@ -147,19 +150,52 @@ lists_rebuild() {
         rm -f "$_new"; return 1
     fi
     chmod 0644 "$_new"
+    _load=0
+    [ "${1:-}" != noreload ] && unbound_running && _load=1
+    # The blocklist Unbound runs with stays at hand, under a second name in
+    # the root-only run/ (no copy), until Unbound has loaded the new one.
+    rm -f "$RUN/blocklist.prev" "$RUN/blocklist.count.prev"
+    if [ "$_load" = 1 ] && [ -f "$BLOCK_CONF" ]; then
+        ln -f "$BLOCK_CONF" "$RUN/blocklist.prev" && cp -f "$BLOCK_COUNT" "$RUN/blocklist.count.prev"
+    fi
     mv -f "$_new" "$BLOCK_CONF"
     mv -f "$RUN/count.new" "$BLOCK_COUNT"
     log "lists: blocklist rebuilt ($(cat "$BLOCK_COUNT") zones)"
-    if [ "${1:-}" != noreload ] && unbound_running; then
+    if [ "$_load" = 1 ]; then
         stats_bank                      # a reload zeroes Unbound's counters
-        ubctl reload_keep_cache >/dev/null 2>&1 || ubctl reload >/dev/null 2>&1 \
-            || { log "lists: reload failed"; return 1; }
+        if ! reload_unbound; then
+            _blocklist_restore "$(cat "$BLOCK_COUNT")"
+            return 2
+        fi
     fi
+    rm -f "$RUN/blocklist.prev" "$RUN/blocklist.count.prev" "$RUN/blocklist.error"
     return 0
 }
 
+# _blocklist_restore NEWCOUNT: Unbound could not load the blocklist just put
+# in place. Put the previous one back (an empty one if there was none) and
+# have Unbound started afresh with it.
+_blocklist_restore() {
+    if [ -f "$RUN/blocklist.prev" ]; then
+        mv -f "$RUN/blocklist.prev" "$BLOCK_CONF"
+        mv -f "$RUN/blocklist.count.prev" "$BLOCK_COUNT" 2>/dev/null || echo 0 > "$BLOCK_COUNT"
+    else
+        printf 'server:\n' > "$BLOCK_CONF"
+        echo 0 > "$BLOCK_COUNT"
+    fi
+    _msg="Unbound could not load the new blocklist ($1 domains), most likely for lack of memory, so the previous one ($(cat "$BLOCK_COUNT") domains) is in use again. Use fewer or smaller lists."
+    printf '%s\n' "$_msg" > "$RUN/blocklist.error"
+    log "lists: $_msg"
+    restart_unbound_wait \
+        || log "lists: Unbound does not answer yet with the previous blocklist; see the Unbound log"
+    printf 'error: %s\n' "$_msg" >&2
+}
+
 # lists_update [force]: download due (or all, with force) enabled sources,
-# then rebuild. Returns non-zero if any download failed.
+# then rebuild. Returns non-zero if any download failed, or Unbound could
+# not load the result. That alone is no failed update: the next try then
+# comes with the next regular refresh and fresh lists, not within the hour
+# with the very blocklist Unbound just could not load.
 lists_update() {
     _force="${1:-0}"
     lock update || { echo "an update is already running" >&2; return 2; }
@@ -183,9 +219,11 @@ EOR
             download_source "$_id" "$_url" || _failed=1
         done
     fi
-    lists_rebuild || _failed=1
+    lists_rebuild; _rb=$?
+    [ "$_rb" = 0 ] || [ "$_rb" = 2 ] || _failed=1
     setting_set LAST_UPDATE "$(now)"
     setting_set LAST_UPDATE_OK "$([ $_failed = 0 ] && echo 1 || echo 0)"
     unlock update
+    [ "$_rb" = 2 ] && return 1
     return $_failed
 }

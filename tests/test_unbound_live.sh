@@ -138,4 +138,20 @@ for f in "$T"/var/* "$T"/var/.[!.]*; do
 done
 assert_eq "var/ holds only root.key" "" "$others"
 
+# reload_unbound waits until Unbound has loaded a new blocklist, and tells
+# a blocklist it cannot load: "unbound-control reload" says "ok" first and
+# Unbound exits afterwards. Last: that ends this Unbound.
+. "$LIB_DIR/daemon.sh"
+BIN="$TMP"                                  # the copied unbound-control
+echo "$UB" > "$RUN/unbound.pid"
+printf 'U reloaded.example\n' | lists_merge "$T/blocklist.conf" "$T/count"
+assert_ok "reload_unbound: a blocklist that loads" reload_unbound
+assert_contains "reloaded blocklist served" "status: NXDOMAIN" "$(q reloaded.example A)"
+# Big, so that Unbound is still reading it when the reload says "ok", as
+# with a list too big for the phone; the error is at the very end.
+LC_ALL=C awk 'BEGIN { print "server:"; for (i = 0; i < 200000; i++) printf "    local-zone: \"d%d.example.\" always_nxdomain\n", i
+                      print "    local-zone: \"unloadable.example.\" no_such_type" }' > "$T/blocklist.conf"
+assert_fails "reload_unbound: a blocklist Unbound cannot load" reload_unbound
+kill -0 "$UB" 2>/dev/null && fail "Unbound still running after a failed load" || pass
+
 done_testing

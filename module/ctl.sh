@@ -58,8 +58,6 @@ usage: ctl.sh <command> [args]
 EOF
 }
 
-wake_daemon() { daemon_running && kill -USR1 "$(cat "$RUN/daemon.pid")" 2>/dev/null; }
-
 # run_locked NAME TIMEOUT CMD...: wait for a lock, then run CMD.
 run_locked() {
     _n="$1"; _w="$2"; shift 2
@@ -118,9 +116,10 @@ status_json() {
     printf '"blocked":%s,"updating":%s,"last_update":%s,"last_update_ok":%s,' \
         "$(json_num "$(cat "$BLOCK_COUNT" 2>/dev/null)")" "$(locked update && echo true || echo false)" \
         "$(json_num "$(setting_get LAST_UPDATE 0)")" "$(json_bool "$(setting_get LAST_UPDATE_OK 1)")"
-    printf '"refresh_hours":%s,"custom_refused":"%s","error":"%s"}\n' \
+    printf '"refresh_hours":%s,"custom_refused":"%s","blocklist_error":"%s","error":"%s"}\n' \
         "$(json_num "$(setting_get REFRESH_HOURS 24)")" \
-        "$(json_esc "$(cat "$RUN/custom.refused" 2>/dev/null)")" "$(json_esc "$_err")"
+        "$(json_esc "$(cat "$RUN/custom.refused" 2>/dev/null)")" \
+        "$(json_esc "$(cat "$RUN/blocklist.error" 2>/dev/null)")" "$(json_esc "$_err")"
 }
 
 lists_json() {

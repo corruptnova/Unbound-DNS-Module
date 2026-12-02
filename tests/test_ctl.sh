@@ -255,6 +255,50 @@ wait_for 10 new_log_has "redirect: removed because Unbound is not running" \
     && pass || fail "redirect removed when unbound died"
 wait_for 15 jump_present && pass || fail "redirect back after restart"
 
+# A blocklist Unbound cannot load (too-big.example, as if the phone had no
+# memory for it) is rolled back. "unbound-control reload" says "ok" first;
+# Unbound then exits. The previous blocklist goes back and Unbound is
+# started with it before the command returns.
+wait_for 10 jump_present
+good_conf="$(cat "$D/blocklist.conf")"; good_count="$(cat "$D/blocklist.count")"
+old_pid="$(cat "$STUB_STATE/unbound.pid")"
+log_mark="$(wc -l < "$D/log/module.log")"
+out="$(ctl block-add too-big.example 2>&1)" && fail "unloadable blocklist reported as applied" || pass
+assert_contains "error says the previous one is in use" "previous one" "$out"
+assert_eq "previous blocklist back" "$good_conf" "$(cat "$D/blocklist.conf")"
+assert_eq "previous count back" "$good_count" "$(cat "$D/blocklist.count")"
+[ -f "$STUB_STATE/unbound.pid" ] && [ "$(cat "$STUB_STATE/unbound.pid")" != "$old_pid" ] \
+    && ctl status | grep -q '"running":true' && jump_present \
+    && pass || fail "Unbound and the redirect back with the previous blocklist"
+json="$(ctl status)"
+assert_json "status json after a rollback" "$json"
+assert_contains "status reports the rollback" '"blocklist_error":"Unbound could not load the new blocklist' "$json"
+new_log_has "lists: Unbound could not load the new blocklist" && pass || fail "rollback logged"
+# A blocklist that loads ends the report.
+assert_ok "blocklist that loads" ctl block-remove too-big.example
+assert_contains "report gone once a blocklist loads" '"blocklist_error":""' "$(ctl status)"
+# Unbound restarted by someone else (a settings change, "restart") during
+# the reload is no failed load: nothing is rolled back.
+touch "$STUB_STATE/restart-on-reload"
+assert_ok "restart during the reload" ctl block-add restarted.example
+assert_contains "new blocklist kept across that restart" '"restarted.example."' "$(cat "$D/blocklist.conf")"
+assert_contains "no report for that restart" '"blocklist_error":""' "$(ctl status)"
+wait_for 10 jump_present && pass || fail "redirect back after that restart"
+ctl block-remove restarted.example >/dev/null
+# The same from a list update: the update fails, but its downloads were
+# fine, so it is not tried again within the hour with the very blocklist
+# Unbound could not load.
+printf '0.0.0.0 too-big.example\n' > "$STUB_STATE/www/big.txt"
+idb="$(ctl list-add "https://lists.example/big.txt" "Big")"
+assert_fails "update whose blocklist cannot load" ctl update-lists
+json="$(ctl status)"
+assert_contains "its downloads count as fine" '"last_update_ok":true' "$json"
+assert_contains "update rollback reported" '"blocklist_error":"Unbound could not load the new blocklist' "$json"
+assert_not_contains "previous blocklist kept after the update" '"too-big.example."' "$(cat "$D/blocklist.conf")"
+wait_for 10 jump_present && pass || fail "redirect back after the update's rollback"
+ctl list-remove "$idb" >/dev/null
+assert_contains "report gone after removing the list" '"blocklist_error":""' "$(ctl status)"
+
 # User turns the redirect off and on.
 assert_eq "redirect off" "redirect: off" "$(ctl redirect off)"
 jump_absent && pass || fail "rules gone after redirect off"

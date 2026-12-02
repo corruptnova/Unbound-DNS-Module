@@ -3,10 +3,22 @@
 # Counters live in $STUB_STATE/ub.queries and ub.hits; like the real one,
 # "stats" and a reload zero them (a restart does too, see the fake unbound).
 # The cache holds $STUB_STATE/ub.cached answers until a plain "reload".
+# Like the real one, a reload answers "ok" before Unbound reads its
+# configuration; one it cannot load (see the fake unbound) then ends it.
 shift 2   # -c CONF
 echo "unbound-control $*" >> "$STUB_STATE/calls.log"
 pid="$(cat "$STUB_STATE/unbound.pid" 2>/dev/null)"
-up() { [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; }
+up() { [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && ! grep -q '^State:[[:space:]]*Z' "/proc/$pid/status" 2>/dev/null; }
+unloadable() {
+    # Someone restarting Unbound just as the reload was asked for.
+    if [ -f "$STUB_STATE/restart-on-reload" ]; then
+        rm -f "$STUB_STATE/restart-on-reload"
+        sh "$UNBOUND_MODDIR/ctl.sh" restart >/dev/null 2>&1
+    fi
+    if grep -q '"too-big.example\."' "$UNBOUND_DATA/blocklist.conf" 2>/dev/null; then
+        kill -9 "$pid"; rm -f "$STUB_STATE/unbound.pid"
+    fi
+}
 q="$(cat "$STUB_STATE/ub.queries" 2>/dev/null || echo 0)"
 h="$(cat "$STUB_STATE/ub.hits" 2>/dev/null || echo 0)"
 c="$(cat "$STUB_STATE/ub.cached" 2>/dev/null || echo 0)"
@@ -19,8 +31,8 @@ case "$1" in
     stop) up && kill "$pid" ;;
     stats_noreset) up && printf 'total.num.queries=%s\ntotal.num.cachehits=%s\ntime.up=12.5\n' "$q" "$h" && cache ;;
     stats) up && printf 'total.num.queries=%s\ntotal.num.cachehits=%s\ntime.up=12.5\n' "$q" "$h" && cache && zero ;;
-    reload) up && zero && echo 0 > "$STUB_STATE/ub.cached" && echo ok ;;
-    reload_keep_cache) up && zero && echo ok ;;
+    reload) up && zero && echo 0 > "$STUB_STATE/ub.cached" && echo ok && unloadable ;;
+    reload_keep_cache) up && zero && echo ok && unloadable ;;
     get_option)
         case "$2" in msg-cache-size) echo 8388608 ;; rrset-cache-size) echo 16777216 ;; *) exit 1 ;; esac ;;
     log_reopen) up && echo ok ;;
