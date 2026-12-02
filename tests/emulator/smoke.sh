@@ -284,6 +284,17 @@ wait_until 10 "module list says the redirect is off" desc_has "[Redirect off · 
 sh_dev "ASH_STANDALONE=1 /data/adb/ksu/bin/busybox sh $MOD/action.sh" | grep -q "redirect: on" && ok "action turns redirect on" || bad "action on"
 wait_until 10 "module list says running again" desc_has "[Running · "
 
+say "notification (cmd notification post, as the shell user)"
+# A problem has to last 10 minutes before it is posted; post one directly
+# with the supervisor's own function, the way it does.
+out="$(sh_dev "UNBOUND_MODDIR=$MOD /data/adb/ksu/bin/busybox sh -c '. $MOD/lib/common.sh && . $MOD/lib/daemon.sh \
+    && _sdk=\$(getprop ro.build.version.sdk) && notify_post \"Unbound DNS smoke test\" \"Posted by the emulator smoke test.\"; echo rc=\$?'")"
+[ "$out" = "rc=0" ] && ok "posted" || bad "notify_post: $out"
+posted() { sh_dev "dumpsys notification --noredact" | grep 'tag=unbound-dns' | grep -q 'pkg=com.android.shell'; }
+wait_until 10 "Android shows it, from the Shell app, with the module's tag" posted
+sh_dev "dumpsys notification --noredact" | grep -qF "Unbound DNS smoke test" && ok "with its title" \
+    || bad "title not found in dumpsys notification"
+
 say "rules removed by something else"
 # The supervisor looks with iptables-save (no xtables lock); make sure that
 # sees the jump on Android.

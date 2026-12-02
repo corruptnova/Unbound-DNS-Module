@@ -77,6 +77,16 @@ ca_bundle() {
     [ -s "$_ca" ] && printf '%s' "$_ca"
 }
 
+# _meta_failed ID MESSAGE: a download failed. The last good copy stays in
+# use; "failing" keeps when the downloads started failing (for the
+# supervisor's notification about lists that keep failing).
+_meta_failed() {
+    _fs="$(meta_get "$1" failing)"
+    [ -n "$_fs" ] || _fs="$(now)"
+    meta_write "$1" "updated=$(meta_get "$1" updated)" "status=error" \
+        "message=$2" "count=$(meta_get "$1" count)" "failing=$_fs"
+}
+
 # download_source ID URL: fetch + parse into the cache. Keeps the previous
 # copy on any failure.
 #
@@ -86,8 +96,7 @@ ca_bundle() {
 # bundle on fd 3 and takes the download from its stdout into run/.
 download_source() {
     _id="$1"; _url="$2"; _tmp="$RUN/dl.$_id"
-    _ca="$(ca_bundle)" || { meta_write "$_id" "updated=$(meta_get "$_id" updated)" \
-        "status=error" "message=no CA certificates found" "count=$(meta_get "$_id" count)"; return 1; }
+    _ca="$(ca_bundle)" || { _meta_failed "$_id" "no CA certificates found"; return 1; }
     if _err="$("$BIN/dropexec" run "$DL_UID" "$DL_UID" "$UB_UID" \
             "$BIN/curl" -q --fail --silent --show-error --location \
             --proto '=https' --proto-redir '=https' --cacert /proc/self/fd/3 \
@@ -102,8 +111,7 @@ download_source() {
     else
         rm -f "$CACHE/$_id.parsed.new"
         _err="$(printf '%s' "$_err" | tail -n 1 | tr -d '\000-\037' | cut -c1-160)"
-        meta_write "$_id" "updated=$(meta_get "$_id" updated)" "status=error" \
-            "message=${_err:-download failed}" "count=$(meta_get "$_id" count)"
+        _meta_failed "$_id" "${_err:-download failed}"
         log "lists: failed $_url: $_err"
         _rc=1
     fi

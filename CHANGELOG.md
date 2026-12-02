@@ -49,6 +49,15 @@ these notes.
   that did not load, or a failed list update. Before, only the WebUI showed
   these. `module.prop` is only written when the status changes, and once
   the module is disabled its description is back as installed.
+- Notifications for lasting problems: when Unbound keeps failing to start,
+  cannot resolve names on a network for 10 minutes, cannot load the
+  blocklist, or a list has failed to download for a day, Android shows a
+  notification. Each problem is posted once while it lasts, and the same
+  one not again within 6 hours. Root modules have no app of their own, so
+  it comes from the Shell app (`cmd notification post`, run as the shell
+  user), and it stays until swiped away. Android 10 and later. A new
+  setting, "Notify about lasting problems" (on by default), turns it off,
+  without restarting Unbound.
 
 ## v1.26.2-r11
 

@@ -645,6 +645,138 @@ assert_eq "module.prop not rewritten while nothing changes" "$ino" "$(stat -c %i
 ctl stop >/dev/null
 assert_eq "module list: stopped" "[Stopped · Apps use the network's DNS] $BASE" "$(desc)"
 
+# --- daemon: notifications for lasting problems ------------------------------------
+# A problem that lasts UNBOUND_NOTIFY_AFTER seconds (3 here) is posted once
+# with "cmd notification post", as the shell user.
+export UNBOUND_HEALTH=1 UNBOUND_HEALTH_RETRY=1 UNBOUND_NOTIFY_AFTER=3
+posts() { grep -c '^cmd \[notification\] \[post\]' "$STUB_STATE/calls.log"; }
+last_post() { grep '^cmd \[notification\] \[post\]' "$STUB_STATE/calls.log" | tail -n 1; }
+post_line() {  # TITLE TEXT: the call that posts them
+    printf 'cmd [notification] [post] [-S] [bigtext] [-i] [@stat_sys_warning] [-t] [%s] [unbound-dns] [%s]' "$1" "$2"
+}
+posted_more() { [ "$(posts)" -gt "$1" ]; }
+assert_contains "notifications on by default" '"NOTIFY":"1"' "$(ctl settings | grep -o '"settings":{[^}]*}')"
+health_daemon
+n0="$(posts)"
+echo none > "$STUB_STATE/probe"; counts 10 10
+wait_for 10 bypassed || fail "held off (notifications)"
+sleep 1
+assert_eq "not posted before the problem has lasted" "$n0" "$(posts)"
+wait_for 8 posted_more "$n0" && pass || fail "posted once held off has lasted"
+assert_eq "held off: what is posted" \
+    "$(post_line "Blocking is off on this network" "Unbound cannot resolve names on this network, so apps use the network's DNS without blocking until it can again.")" \
+    "$(last_post)"
+grep -q '^dropexec run 2000 2000 - [^ ]*/cmd notification post ' "$STUB_STATE/calls.log" && pass \
+    || fail "posted as the shell user (2000), through cmd"
+new_log_has "notify: Blocking is off on this network" && pass || fail "post logged"
+sleep 4
+assert_eq "posted once while it lasts" "$((n0 + 1))" "$(posts)"
+# Over; the same kind again within 6 hours is not posted again.
+echo 3 > "$STUB_STATE/probe"
+wait_for 10 jump_present
+wait_for 10 not_bypassed || fail "resolves again (notifications)"
+echo none > "$STUB_STATE/probe"; counts 30 30
+wait_for 10 bypassed || fail "held off again (notifications)"
+sleep 5
+assert_eq "the same kind not posted again within 6 hours" "$((n0 + 1))" "$(posts)"
+# Another kind is: DNS fails with falling back off.
+ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
+wait_for 10 posted_more "$((n0 + 1))" && pass || fail "another kind of problem is posted"
+assert_eq "DNS fails: what is posted" \
+    "$(post_line "DNS fails on this network" "Unbound cannot resolve names on this network, and falling back to the network's DNS is off in the module's settings.")" \
+    "$(last_post)"
+echo 3 > "$STUB_STATE/probe"
+ctl redirect on >/dev/null
+ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
+wait_for 10 not_bypassed
+# Turned off: saved without restarting Unbound, and nothing is posted.
+ub_pid="$(cat "$STUB_STATE/unbound.pid")"
+assert_contains "notifications off" '"applied":true' "$(ctl settings-apply NOTIFY=0)"
+assert_eq "Unbound not restarted for it" "$ub_pid" "$(cat "$STUB_STATE/unbound.pid")"
+assert_contains "setting kept" '"NOTIFY":"0"' "$(ctl settings | grep -o '"settings":{[^}]*}')"
+n1="$(posts)"
+ctl block-add too-big.example >/dev/null 2>&1
+wait_for 10 jump_present
+sleep 5
+assert_eq "nothing posted with notifications off" "$n1" "$(posts)"
+ctl block-remove too-big.example >/dev/null
+assert_contains "notifications on again" '"applied":true' "$(ctl settings-apply NOTIFY=1)"
+assert_eq "the default is not stored" "" "$(grep '^NOTIFY=' "$D/settings.conf")"
+# A blocklist that did not load: its report is what is posted.
+ctl block-add too-big.example >/dev/null 2>&1
+wait_for 10 posted_more "$n1" && pass || fail "a blocklist that did not load is posted"
+assert_eq "blocklist: what is posted" \
+    "$(post_line "The blocklist did not load" "$(cat "$D/run/blocklist.error")")" "$(last_post)"
+ctl block-remove too-big.example >/dev/null
+# Unbound that keeps failing to start.
+n1="$(posts)"
+echo BROKEN >> "$D/custom.conf"
+ctl restart >/dev/null
+wait_for 15 posted_more "$n1" && pass || fail "Unbound that does not start is posted"
+assert_eq "not running: what is posted" \
+    "$(post_line "Unbound DNS is not running" "Unbound keeps failing to start, so apps use the network's DNS without blocking. The module's WebUI shows why.")" \
+    "$(last_post)"
+sed -i '/BROKEN/d' "$D/custom.conf"
+ctl restart >/dev/null
+wait_for 10 jump_present
+# Posting refused: logged, and not tried again while the problem lasts.
+ctl stop >/dev/null
+touch "$STUB_STATE/cmd.fail"
+health_daemon
+n1="$(posts)"
+echo none > "$STUB_STATE/probe"; counts 10 10
+wait_for 10 posted_more "$n1" && pass || fail "a post was tried"
+sleep 4
+assert_eq "a refused post is not tried again while it lasts" "$((n1 + 1))" "$(posts)"
+new_log_has "notify: could not post: Blocking is off on this network" && pass || fail "refused post logged"
+rm -f "$STUB_STATE/cmd.fail"; echo 3 > "$STUB_STATE/probe"
+# Android 9 has no command for it: nothing is run.
+ctl stop >/dev/null
+echo 28 > "$STUB_STATE/sdk"
+health_daemon
+n1="$(grep -c 'notification post' "$STUB_STATE/calls.log")"
+echo none > "$STUB_STATE/probe"; counts 10 10
+wait_for 10 new_log_has "notify: not posted, as Android before 10 cannot: Blocking is off" && pass \
+    || fail "Android 9: not posted, and logged"
+assert_eq "Android 9: cmd not run" "$n1" "$(grep -c 'notification post' "$STUB_STATE/calls.log")"
+rm -f "$STUB_STATE/sdk"; echo 3 > "$STUB_STATE/probe"
+ctl stop >/dev/null
+unset UNBOUND_HEALTH UNBOUND_HEALTH_RETRY
+
+# Lists whose downloads keep failing. Each list keeps since when.
+failing_of() { sed -n 's/^failing=//p' "$D/lists/cache/$1.meta"; }
+lid="$(cut -f1 "$D/lists/sources.list" | head -n 1)"
+touch "$STUB_STATE/curl.fail"
+ctl update-lists --force >/dev/null 2>&1
+f1="$(failing_of "$lid")"
+[ -n "$f1" ] && pass || fail "a failed download keeps since when it fails"
+sleep 1
+ctl update-lists --force >/dev/null 2>&1
+assert_eq "and keeps it while it keeps failing" "$f1" "$(failing_of "$lid")"
+# Failing for less than a day: not posted.
+n1="$(posts)"
+sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present
+sleep 5
+assert_eq "lists failing for less than a day: not posted" "$n1" "$(posts)"
+ctl stop >/dev/null
+# For a day (0 seconds here): posted.
+nl="$(grep -c "$(printf '\t1\t')" "$D/lists/sources.list")"
+first="$(grep "$(printf '\t1\t')" "$D/lists/sources.list" | head -n 1 | cut -f3)"
+UNBOUND_NOTIFY_LISTS_AFTER=0 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 posted_more "$n1" && pass || fail "lists failing for a day are posted"
+if [ "$nl" = 1 ]; then
+    want="$(post_line "A blocklist does not download" "\"$first\" has failed to download for a day. The module's WebUI shows why.")"
+else
+    want="$(post_line "$nl blocklists do not download" "\"$first\" and $((nl - 1)) more have failed to download for a day. The module's WebUI shows why.")"
+fi
+assert_eq "lists: what is posted" "$want" "$(last_post)"
+ctl stop >/dev/null
+rm -f "$STUB_STATE/curl.fail"
+ctl update-lists --force >/dev/null 2>&1
+assert_eq "a download that works ends it" "" "$(failing_of "$lid")"
+unset UNBOUND_NOTIFY_AFTER
+
 # --- daemon: kernel without IPv6 NAT ---------------------------------------------
 touch "$STUB_STATE/ip6tables.nonat"
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &

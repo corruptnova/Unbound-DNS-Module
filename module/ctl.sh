@@ -277,7 +277,24 @@ FWLIST
     run_locked apply 120 _do_settings_apply "$@"
 }
 
+# _setting_save KEY VALUE: a default value is not stored.
+_setting_save() {
+    if [ "$2" = "$(setting_default "$1")" ]; then setting_set "$1" ""
+    else setting_set "$1" "$2"; fi
+}
+
 _do_settings_apply() {
+    # Only read by the supervisor: saved without restarting Unbound.
+    _sup_only=1
+    for _kv in "$@"; do
+        case "${_kv%%=*}" in NOTIFY) ;; *) _sup_only=0 ;; esac
+    done
+    if [ "$_sup_only" = 1 ]; then
+        for _kv in "$@"; do _setting_save "${_kv%%=*}" "${_kv#*=}"; done
+        log "settings: applied ($*)"
+        printf '{"ok":true,"applied":true}\n'
+        return 0
+    fi
     _oldblock="$(opt BLOCK_ANSWER)"
     backup_files
     for _kv in "$@"; do
@@ -287,8 +304,7 @@ _do_settings_apply() {
             mv -f "$FORWARDERS.tmp" "$FORWARDERS"
             continue
         fi
-        if [ "$_v" = "$(setting_default "$_k")" ]; then setting_set "$_k" ""
-        else setting_set "$_k" "$_v"; fi
+        _setting_save "$_k" "$_v"
     done
     _rebuild=0
     [ "$(opt BLOCK_ANSWER)" != "$_oldblock" ] && _rebuild=1

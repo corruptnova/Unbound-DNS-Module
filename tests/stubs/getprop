@@ -1,2 +1,5 @@
 #!/bin/sh
-[ "$1" = sys.boot_completed ] && echo 1
+case "$1" in
+    sys.boot_completed) echo 1 ;;
+    ro.build.version.sdk) cat "$STUB_STATE/sdk" 2>/dev/null || echo 34 ;;
+esac
