@@ -290,10 +290,17 @@ say "notification (cmd notification post, as the shell user)"
 out="$(sh_dev "UNBOUND_MODDIR=$MOD /data/adb/ksu/bin/busybox sh -c '. $MOD/lib/common.sh && . $MOD/lib/daemon.sh \
     && _sdk=\$(getprop ro.build.version.sdk) && notify_post \"Unbound DNS smoke test\" \"Posted by the emulator smoke test.\"; echo rc=\$?'")"
 [ "$out" = "rc=0" ] && ok "posted" || bad "notify_post: $out"
-posted() { sh_dev "dumpsys notification --noredact" | grep 'tag=unbound-dns' | grep -q 'pkg=com.android.shell'; }
+# The dump is large: read all of it before looking. grep -q stops reading at
+# the first match, and with pipefail the cut-off adb counts as a failure.
+notif_dump() { sh_dev "dumpsys notification --noredact"; }
+posted() { notif_dump | grep 'tag=unbound-dns' | grep -q 'pkg=com.android.shell'; }
 wait_until 10 "Android shows it, from the Shell app, with the module's tag" posted
-sh_dev "dumpsys notification --noredact" | grep -qF "Unbound DNS smoke test" && ok "with its title" \
-    || bad "title not found in dumpsys notification"
+nd="$(notif_dump)"
+case "$nd" in
+    *"Unbound DNS smoke test"*) ok "with its title" ;;
+    *) bad "title not found in dumpsys notification:
+$(printf '%s\n' "$nd" | grep -A 40 'tag=unbound-dns' | head -n 60)" ;;
+esac
 
 say "rules removed by something else"
 # The supervisor looks with iptables-save (no xtables lock); make sure that
