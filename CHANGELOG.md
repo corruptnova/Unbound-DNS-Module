@@ -3,7 +3,7 @@
 Notes for module revisions. Releases list the bundled versions on top of
 these notes.
 
-## Unreleased
+## v1.26.2-r13
 
 - Fix: an exception in a downloaded or local list (adblock `@@||name^`)
   could undo your own block. Blocking `example.com` yourself while a list
