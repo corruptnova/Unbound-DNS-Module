@@ -3,6 +3,15 @@
 Notes for module revisions. Releases list the bundled versions on top of
 these notes.
 
+## Unreleased
+
+- Fix: an exception in a downloaded or local list (adblock `@@||name^`)
+  could undo your own block. Blocking `example.com` yourself while a list
+  had `@@||example.com^` left it unblocked, and a list's exception for a
+  name under one you block opened that name. Exceptions in lists still undo
+  other lists' blocks, but never yours; your allowlist still wins over
+  everything.
+
 ## v1.26.2-r11
 
 - Fix: removing a folder another user can write (`dropexec clear`) could

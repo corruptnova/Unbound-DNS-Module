@@ -8,12 +8,16 @@ lists_parse() {
 }
 
 # lists_merge OUTCONF COUNTFILE [BLOCKTYPE] < tagged lines
-# Writes Unbound local-zone config and the blocked-zone count. BLOCKTYPE is
+# Lines are "A d" (your allowlist), "U d" (your own block), "E d" (an
+# exception in a list) or "B d" (a list's block); see merge.awk. Writes
+# Unbound local-zone config and the blocked-zone count. BLOCKTYPE is
 # always_nxdomain (default) or always_null (answer 0.0.0.0 / ::).
+# Entries for one name sort strongest first (A, U, E, B): only that one counts.
 lists_merge() {
     LC_ALL=C awk '{ n = split($2, l, "."); r = l[n]
                     for (i = n - 1; i >= 1; i--) r = r "!" l[i]
-                    print r " " $1 }' \
+                    rank = $1 == "A" ? 1 : $1 == "U" ? 2 : $1 == "E" ? 3 : 4
+                    print r " " rank " " $1 }' \
         | LC_ALL=C sort -u \
         | LC_ALL=C awk -v countfile="$2" -v blocktype="${3:-always_nxdomain}" -f "$LIB_DIR/merge.awk" > "$1"
 }
@@ -109,16 +113,20 @@ download_source() {
 
 # --- rebuilding blocklist.conf ------------------------------------------------
 
-# Tagged lines from every enabled source, local file and the allowlist.
+# Tagged lines (see lists_merge) from every enabled source, local file, the
+# allowlist and your own blocklist. A list's exceptions are parsed as "A";
+# they are passed on as "E", so that they never count as your allowlist.
 _all_entries() {
-    [ -f "$SOURCES" ] && while IFS="$TAB" read -r _id _en _name _url; do
-        [ "$_en" = 1 ] && [ -f "$CACHE/$_id.parsed" ] && cat "$CACHE/$_id.parsed"
-    done < "$SOURCES"
-    for _f in "$LOCAL_LISTS"/*; do
-        [ -f "$_f" ] || continue
-        lists_parse "$_f" "$RUN/local.parsed" && cat "$RUN/local.parsed"
-    done
-    rm -f "$RUN/local.parsed"
+    {
+        [ -f "$SOURCES" ] && while IFS="$TAB" read -r _id _en _name _url; do
+            [ "$_en" = 1 ] && [ -f "$CACHE/$_id.parsed" ] && cat "$CACHE/$_id.parsed"
+        done < "$SOURCES"
+        for _f in "$LOCAL_LISTS"/*; do
+            [ -f "$_f" ] || continue
+            lists_parse "$_f" "$RUN/local.parsed" && cat "$RUN/local.parsed"
+        done
+        rm -f "$RUN/local.parsed"
+    } | sed 's/^A /E /'
     [ -f "$ALLOW" ] && sed 's/^/A /' "$ALLOW"
     [ -f "$OWN_BLOCK" ] && sed 's/^/U /' "$OWN_BLOCK"
 }

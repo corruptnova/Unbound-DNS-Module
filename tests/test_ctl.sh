@@ -153,6 +153,13 @@ ctl allow-add example.org >/dev/null
 ctl block-add ads.example.org >/dev/null
 assert_contains "own block beats allowed parent" '"ads.example.org." always_nxdomain' "$(cat "$D/blocklist.conf")"
 ctl allow-remove example.org >/dev/null
+# A downloaded list's exception (@@||safe.example.org^) never undoes your
+# own block of that name.
+assert_contains "list exception applies" '"safe.example.org." transparent' "$(cat "$D/blocklist.conf")"
+ctl block-add safe.example.org >/dev/null
+assert_not_contains "own block beats a list exception" '"safe.example.org." transparent' "$(cat "$D/blocklist.conf")"
+ctl block-remove safe.example.org >/dev/null
+assert_contains "list exception back after block-remove" '"safe.example.org." transparent' "$(cat "$D/blocklist.conf")"
 assert_ok "block-remove" ctl block-remove own-block.example.net
 assert_eq "own block removed" "ads.example.org" "$(cat "$D/lists/block.list")"
 ctl block-remove ads.example.org >/dev/null
