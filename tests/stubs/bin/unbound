@@ -1,17 +1,21 @@
 #!/bin/sh
-# Fake unbound: fails like the real one on a config containing BROKEN, and
-# on a blocklist blocking too-big.example (as if the phone had no memory for
-# it), otherwise "serves" until killed.
+# Fake unbound: fails like the real one on a config containing BROKEN, and,
+# as if the phone had no memory for it, on a blocklist blocking
+# too-big.example or with more blocks than $STUB_STATE/max-zones; otherwise
+# "serves" until killed. $STUB_STATE/start-delay: seconds before it answers.
 if grep -q BROKEN "$UNBOUND_DATA/custom.conf" 2>/dev/null; then
     sleep 1   # the real one takes a moment to read its config before failing
     echo "/data/adb/unbound/custom.conf:1: error: syntax error" >&2
     exit 1
 fi
-if grep -q '"too-big.example\."' "$UNBOUND_DATA/blocklist.conf" 2>/dev/null; then
+_bl="$UNBOUND_DATA/blocklist.conf"
+if grep -q '"too-big.example\."' "$_bl" 2>/dev/null || { [ -f "$STUB_STATE/max-zones" ] \
+        && [ "$(grep -c ' always_' "$_bl")" -gt "$(cat "$STUB_STATE/max-zones")" ]; }; then
     sleep 1
     echo "fatal error: out of memory" >&2
     exit 1
 fi
+[ -f "$STUB_STATE/start-delay" ] && sleep "$(cat "$STUB_STATE/start-delay")"
 if [ -n "${STUB_UNBOUND_FAIL_IF:-}" ] && grep -q "$STUB_UNBOUND_FAIL_IF" "$UNBOUND_DATA/options.conf" 2>/dev/null; then
     echo "/data/adb/unbound/options.conf: error: value out of range" >&2
     exit 1

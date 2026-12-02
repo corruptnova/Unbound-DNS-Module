@@ -21,6 +21,7 @@ CONF="$DATA/unbound.conf"
 CTRL_CONF="$DATA/control.conf"
 BLOCK_CONF="$DATA/blocklist.conf"
 BLOCK_COUNT="$DATA/blocklist.count"
+BLOCK_GOOD="$RUN/blocklist.good"   # the last blocklist Unbound loaded (lists.sh)
 MODLOG="$LOGDIR/module.log"
 UBLOG="$LOGDIR/unbound.log"
 

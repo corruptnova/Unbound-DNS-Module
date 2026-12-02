@@ -311,6 +311,8 @@ jump_absent && pass || fail "rules gone after stop"
 # --- daemon: broken config never redirects ---------------------------------------
 echo BROKEN >> "$D/custom.conf"
 : > "$STUB_STATE/calls.log"
+bl_before="$(cat "$D/blocklist.conf")"
+log_mark="$(wc -l < "$D/log/module.log")"
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 grep -q "unbound: failed to start" "$D/log/module.log" && pass || fail "start failure logged"
 sleep 2
@@ -324,6 +326,12 @@ for i in $(seq 1 25); do
     sleep 0.4
 done
 assert_eq "start error stays visible during retries" "0" "$missing"
+# Unbound does not start without a blocklist either, so the blocklist is
+# not why: it stays, and that is not tried again at every retry.
+assert_eq "blocklist kept when it is not why" "$bl_before" "$(cat "$D/blocklist.conf")"
+assert_eq "tried without a blocklist once" "1" \
+    "$(tail -n +"$((log_mark + 1))" "$D/log/module.log" | grep -c 'trying without one')"
+assert_contains "no blocklist report then" '"blocklist_error":""' "$(ctl status)"
 # Fixing the config and asking for a restart retries at once, not after
 # the back-off.
 sleep 6
@@ -331,6 +339,72 @@ sed -i '/BROKEN/d' "$D/custom.conf"
 ctl restart >/dev/null
 wait_for 4 jump_present && pass || fail "restart retries immediately after a fix"
 ctl stop >/dev/null
+
+# --- daemon: a blocklist Unbound cannot start with --------------------------------
+# One written while Unbound was not running: Unbound starts with the last
+# blocklist it loaded instead.
+sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present
+good_conf="$(cat "$D/blocklist.conf")"; good_count="$(cat "$D/blocklist.count")"
+ctl stop >/dev/null
+ctl block-add too-big.example >/dev/null        # Unbound is stopped: not loaded
+assert_contains "blocklist written while stopped" '"too-big.example."' "$(cat "$D/blocklist.conf")"
+sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 15 jump_present && pass || fail "Unbound and the redirect up with the last blocklist it loaded"
+assert_eq "last loaded blocklist in use" "$good_conf" "$(cat "$D/blocklist.conf")"
+assert_eq "last loaded count in use" "$good_count" "$(cat "$D/blocklist.count")"
+assert_contains "start fallback reported" '"blocklist_error":"Unbound could not load the new blocklist' "$(ctl status)"
+assert_ok "edit that loads" ctl block-remove too-big.example
+assert_contains "report gone once one loads" '"blocklist_error":""' "$(ctl status)"
+# The blocklist Unbound last loaded no longer fits (as if less memory were
+# free now): Unbound runs without one, until one loads again.
+ctl stop >/dev/null
+[ "$good_count" -ge 2 ] && pass || fail "test needs a blocklist of 2 or more"
+echo $((good_count - 1)) > "$STUB_STATE/max-zones"
+sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 15 jump_present && pass || fail "Unbound and the redirect up without a blocklist"
+assert_eq "runs without a blocklist" "0" "$(cat "$D/blocklist.count")"
+assert_eq "empty blocklist" "server:" "$(cat "$D/blocklist.conf")"
+assert_contains "running without one reported" '"blocklist_error":"Unbound could not start with the blocklist' "$(ctl status)"
+rm -f "$STUB_STATE/max-zones"
+assert_ok "rebuild once it fits" ctl rebuild
+assert_eq "blocklist back" "$good_conf" "$(cat "$D/blocklist.conf")"
+assert_contains "report gone after the rebuild" '"blocklist_error":""' "$(ctl status)"
+# A list edit while Unbound is still starting waits for it: no rollback.
+echo 3 > "$STUB_STATE/start-delay"
+ctl restart >/dev/null
+starting() { [ -f "$D/run/unbound.pid" ] && [ ! -f "$STUB_STATE/unbound.pid" ]; }
+wait_for 5 starting && pass || fail "Unbound starting"
+assert_ok "edit while Unbound starts" ctl block-add starting.example
+assert_contains "edit kept" '"starting.example."' "$(cat "$D/blocklist.conf")"
+assert_contains "no report for a start in progress" '"blocklist_error":""' "$(ctl status)"
+rm -f "$STUB_STATE/start-delay"
+ctl block-remove starting.example >/dev/null
+ctl stop >/dev/null
+# A fallback cut short (the phone shut down meanwhile) left the blocklist
+# it held aside: the next start puts it back first.
+full_conf="$(cat "$D/blocklist.conf")"
+ln -f "$D/blocklist.conf" "$D/run/blocklist.held"; cp "$D/blocklist.count" "$D/run/blocklist.held.count"
+printf 'server:\n' > "$D/blocklist.conf.x"; mv -f "$D/blocklist.conf.x" "$D/blocklist.conf"; echo 0 > "$D/blocklist.count"
+sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present
+assert_eq "held blocklist back after a fallback cut short" "$full_conf" "$(cat "$D/blocklist.conf")"
+assert_eq "its count back too" "$good_count" "$(cat "$D/blocklist.count")"
+[ ! -e "$D/run/blocklist.held" ] && pass || fail "held name removed after putting it back"
+ctl stop >/dev/null
+# Cut short before the count was kept: blocklist.conf was not changed yet.
+printf 'server:\n' > "$D/run/blocklist.held"
+sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present
+assert_eq "held blocklist without its count not put back" "$full_conf" "$(cat "$D/blocklist.conf")"
+[ ! -e "$D/run/blocklist.held" ] && pass || fail "held name without a count removed"
+ctl stop >/dev/null
+# A list update since writes a newer blocklist: the held one is dropped.
+printf 'server:\n' > "$D/run/blocklist.held"; echo 0 > "$D/run/blocklist.held.count"
+ctl rebuild >/dev/null 2>&1
+[ ! -e "$D/run/blocklist.held" ] && [ ! -e "$D/run/blocklist.held.count" ] && pass \
+    || fail "a rebuild drops a held blocklist"
+assert_eq "rebuilt blocklist kept" "$full_conf" "$(cat "$D/blocklist.conf")"
 
 # --- daemon: kernel without IPv6 NAT ---------------------------------------------
 touch "$STUB_STATE/ip6tables.nonat"

@@ -20,6 +20,14 @@ these notes.
   not, the previous one goes back, Unbound is started again with it, and
   the WebUI says so until a blocklist loads. Such an update is reported as
   failed, but it is not retried within the hour with the same blocklist.
+- Unbound also starts when its blocklist cannot be loaded. If Unbound does
+  not start, the supervisor tries the last blocklist Unbound loaded (when a
+  new one was written while Unbound was not running), then none at all
+  (when even that no longer fits the memory free now, e.g. after a reboot),
+  and the WebUI says which; the full blocklist is tried again with the next
+  list update. Before, Unbound failed every restart and DNS went to the
+  network unfiltered. If Unbound does not start without a blocklist either,
+  something else is wrong: the blocklist stays as it was.
 
 ## v1.26.2-r11
 

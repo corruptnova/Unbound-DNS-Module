@@ -151,7 +151,8 @@ assert_contains "reloaded blocklist served" "status: NXDOMAIN" "$(q reloaded.exa
 # with a list too big for the phone; the error is at the very end.
 LC_ALL=C awk 'BEGIN { print "server:"; for (i = 0; i < 200000; i++) printf "    local-zone: \"d%d.example.\" always_nxdomain\n", i
                       print "    local-zone: \"unloadable.example.\" no_such_type" }' > "$T/blocklist.conf"
-assert_fails "reload_unbound: a blocklist Unbound cannot load" reload_unbound
+reload_unbound >/dev/null 2>&1; rc=$?
+assert_eq "reload_unbound: a blocklist Unbound cannot load (1)" "1" "$rc"
 kill -0 "$UB" 2>/dev/null && fail "Unbound still running after a failed load" || pass
 
 done_testing

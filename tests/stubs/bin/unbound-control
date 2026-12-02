@@ -15,7 +15,9 @@ unloadable() {
         rm -f "$STUB_STATE/restart-on-reload"
         sh "$UNBOUND_MODDIR/ctl.sh" restart >/dev/null 2>&1
     fi
-    if grep -q '"too-big.example\."' "$UNBOUND_DATA/blocklist.conf" 2>/dev/null; then
+    _bl="$UNBOUND_DATA/blocklist.conf"
+    if grep -q '"too-big.example\."' "$_bl" 2>/dev/null || { [ -f "$STUB_STATE/max-zones" ] \
+            && [ "$(grep -c ' always_' "$_bl")" -gt "$(cat "$STUB_STATE/max-zones")" ]; }; then
         kill -9 "$pid"; rm -f "$STUB_STATE/unbound.pid"
     fi
 }

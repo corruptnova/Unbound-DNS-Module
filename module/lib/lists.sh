@@ -131,6 +131,36 @@ _all_entries() {
     [ -f "$OWN_BLOCK" ] && sed 's/^/U /' "$OWN_BLOCK"
 }
 
+# --- blocklist.conf as Unbound loaded it ----------------------------------------
+# run/blocklist.good is a second name (no copy) for the last blocklist.conf
+# Unbound loaded, at a start or a reload, with its count in .count. It is
+# what goes back when Unbound cannot load a new one (_blocklist_restore,
+# blocklist_fallback in daemon.sh).
+
+# blocklist_id [FILE]: tells one blocklist file from another.
+blocklist_id() { stat -c '%i:%Y:%s' "${1:-$BLOCK_CONF}" 2>/dev/null; }
+
+# blocklist_keep NAME: keep blocklist.conf as it is now as run/NAME, with
+# its count as run/NAME.count, whatever replaces it later.
+blocklist_keep() {
+    ln -f "$BLOCK_CONF" "$RUN/$1" 2>/dev/null && cp -f "$BLOCK_COUNT" "$RUN/$1.count" 2>/dev/null
+}
+
+# blocklist_install NAME: make the kept run/NAME blocklist.conf again.
+blocklist_install() {
+    if [ "$(blocklist_id "$RUN/$1")" != "$(blocklist_id)" ]; then
+        ln -f "$RUN/$1" "$BLOCK_CONF.tmp" && mv -f "$BLOCK_CONF.tmp" "$BLOCK_CONF"
+    fi
+    cp -f "$RUN/$1.count" "$BLOCK_COUNT" 2>/dev/null || echo 0 > "$BLOCK_COUNT"
+}
+
+# blocklist_empty: no blocklist.
+blocklist_empty() {
+    printf 'server:\n' > "$BLOCK_CONF.tmp" && chmod 0644 "$BLOCK_CONF.tmp" \
+        && mv -f "$BLOCK_CONF.tmp" "$BLOCK_CONF"
+    echo 0 > "$BLOCK_COUNT"
+}
+
 block_type() {
     if [ "$(setting_get BLOCK_ANSWER nxdomain)" = null ]; then echo always_null; else echo always_nxdomain; fi
 }
@@ -138,8 +168,8 @@ block_type() {
 # lists_rebuild [noreload]: regenerate blocklist.conf and have Unbound load
 # it (cache kept). "noreload" when the caller restarts Unbound anyway.
 # Returns 1 when no new blocklist could be made (the old one stays), and 2
-# when Unbound could not load it: the previous one is then back in use, and
-# run/blocklist.error (shown in the WebUI) says so until one loads.
+# when Unbound could not load it: the last one it loaded is then back in
+# use, and run/blocklist.error (shown in the WebUI) says so until one loads.
 # shellcheck disable=SC2120  # ctl.sh passes "noreload"
 lists_rebuild() {
     _new="$BLOCK_CONF.new"
@@ -152,37 +182,31 @@ lists_rebuild() {
     chmod 0644 "$_new"
     _load=0
     [ "${1:-}" != noreload ] && unbound_running && _load=1
-    # The blocklist Unbound runs with stays at hand, under a second name in
-    # the root-only run/ (no copy), until Unbound has loaded the new one.
-    rm -f "$RUN/blocklist.prev" "$RUN/blocklist.count.prev"
-    if [ "$_load" = 1 ] && [ -f "$BLOCK_CONF" ]; then
-        ln -f "$BLOCK_CONF" "$RUN/blocklist.prev" && cp -f "$BLOCK_COUNT" "$RUN/blocklist.count.prev"
-    fi
+    # Kept by every start and reload; not by module versions before this one.
+    [ "$_load" = 1 ] && [ ! -f "$BLOCK_GOOD" ] && blocklist_keep blocklist.good
     mv -f "$_new" "$BLOCK_CONF"
     mv -f "$RUN/count.new" "$BLOCK_COUNT"
+    # Newer than one a fallback cut short held aside (daemon_main).
+    rm -f "$RUN/blocklist.held" "$RUN/blocklist.held.count"
+    rm -f "$RUN/blocklist.error"
     log "lists: blocklist rebuilt ($(cat "$BLOCK_COUNT") zones)"
-    if [ "$_load" = 1 ]; then
-        stats_bank                      # a reload zeroes Unbound's counters
-        if ! reload_unbound; then
-            _blocklist_restore "$(cat "$BLOCK_COUNT")"
-            return 2
-        fi
-    fi
-    rm -f "$RUN/blocklist.prev" "$RUN/blocklist.count.prev" "$RUN/blocklist.error"
+    [ "$_load" = 1 ] || return 0
+    stats_bank                          # a reload zeroes Unbound's counters
+    reload_unbound
+    case $? in
+        0) blocklist_keep blocklist.good ;;
+        1) _blocklist_restore "$(cat "$BLOCK_COUNT")"; return 2 ;;
+        # 2: Unbound is not up; it loads the new blocklist when it starts,
+        # and the supervisor falls back if it cannot (blocklist_fallback).
+    esac
     return 0
 }
 
 # _blocklist_restore NEWCOUNT: Unbound could not load the blocklist just put
-# in place. Put the previous one back (an empty one if there was none) and
-# have Unbound started afresh with it.
+# in place. Put the last one it loaded back (an empty one if there is none)
+# and have Unbound started afresh with it.
 _blocklist_restore() {
-    if [ -f "$RUN/blocklist.prev" ]; then
-        mv -f "$RUN/blocklist.prev" "$BLOCK_CONF"
-        mv -f "$RUN/blocklist.count.prev" "$BLOCK_COUNT" 2>/dev/null || echo 0 > "$BLOCK_COUNT"
-    else
-        printf 'server:\n' > "$BLOCK_CONF"
-        echo 0 > "$BLOCK_COUNT"
-    fi
+    if [ -f "$BLOCK_GOOD" ]; then blocklist_install blocklist.good; else blocklist_empty; fi
     _msg="Unbound could not load the new blocklist ($1 domains), most likely for lack of memory, so the previous one ($(cat "$BLOCK_COUNT") domains) is in use again. Use fewer or smaller lists."
     printf '%s\n' "$_msg" > "$RUN/blocklist.error"
     log "lists: $_msg"

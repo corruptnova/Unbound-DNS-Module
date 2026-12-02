@@ -174,6 +174,9 @@ start_unbound() {
     # is looked at when it fails.
     : >> "$UBLOG"
     _mark=$(( $(wc -c < "$UBLOG") + 1 ))
+    # The blocklist this start reads, kept as the last one loaded once it
+    # answers (whatever replaces blocklist.conf meanwhile).
+    blocklist_keep blocklist.starting
     "$BIN/unbound" -d -c "$CONF" >> "$UBLOG" 2>&1 &
     _ub=$!
     echo "$_ub" > "$RUN/unbound.pid"
@@ -188,12 +191,18 @@ start_unbound() {
             [ -n "$_out" ] || _out="Unbound exited during start without a message"
             printf '%s\n' "$_out" | tail -n 2 | tr '\n' ' ' > "$RUN/start_error.new"
             mv -f "$RUN/start_error.new" "$RUN/start_error"
-            rm -f "$RUN/unbound.pid"
+            rm -f "$RUN/unbound.pid" "$RUN/blocklist.starting" "$RUN/blocklist.starting.count"
             return 1
         fi
         if ubctl status >/dev/null 2>&1; then
             rm -f "$RUN/start_error"
             log "unbound: running (pid $_ub)"
+            # Two names for one file cannot be renamed onto each other.
+            if [ "$(blocklist_id "$RUN/blocklist.starting")" != "$(blocklist_id "$BLOCK_GOOD")" ]; then
+                mv -f "$RUN/blocklist.starting" "$BLOCK_GOOD" 2>/dev/null
+            fi
+            mv -f "$RUN/blocklist.starting.count" "$BLOCK_GOOD.count" 2>/dev/null
+            rm -f "$RUN/blocklist.starting"
             return 0
         fi
         sleep 1
@@ -201,7 +210,52 @@ start_unbound() {
     done
     log "unbound: not ready after ${_t}s; stopping it"
     stop_unbound
+    rm -f "$RUN/blocklist.starting" "$RUN/blocklist.starting.count"
     return 1
+}
+
+# blocklist_fallback: Unbound did not start. The blocklist may be why: one
+# written while Unbound was not running, or one too big for the memory free
+# now. Start Unbound with the last blocklist it loaded, if that is another
+# one, else with none; succeeds once Unbound runs. If it does not start
+# without a blocklist either, the blocklist is not why: it goes back, and
+# is not tried without again until it changes or Unbound has started
+# ($_bl_cleared). Never while a settings change or a list update runs:
+# they check what they change themselves.
+blocklist_fallback() {
+    _bid="$(blocklist_id)"
+    _bn="$(json_num "$(cat "$BLOCK_COUNT" 2>/dev/null)")"
+    { [ "$_bn" -gt 0 ] && [ -n "$_bid" ] && [ "$_bid" != "$_bl_cleared" ]; } || return 1
+    lock apply || return 1
+    lock update || { unlock apply; return 1; }
+    blocklist_keep blocklist.held
+    _fb=""
+    if [ -f "$BLOCK_GOOD" ] && [ "$(blocklist_id "$BLOCK_GOOD")" != "$_bid" ]; then
+        log "lists: Unbound did not start with the blocklist ($_bn domains); trying the last one it loaded"
+        blocklist_install blocklist.good
+        start_unbound && _fb=previous
+    fi
+    if [ -z "$_fb" ]; then
+        log "lists: Unbound did not start with the blocklist ($_bn domains); trying without one"
+        blocklist_empty
+        start_unbound && _fb=none
+    fi
+    case "$_fb" in
+        previous) _msg="Unbound could not load the new blocklist ($_bn domains), most likely for lack of memory, so the previous one ($(cat "$BLOCK_COUNT") domains) is in use again. Use fewer or smaller lists." ;;
+        none) _msg="Unbound could not start with the blocklist ($_bn domains), most likely for lack of memory, so it runs without one. Use fewer or smaller lists; the blocklist is tried again with the next list update." ;;
+        *)
+            blocklist_install blocklist.held
+            _bl_cleared="$(blocklist_id)"
+            log "lists: Unbound does not start without a blocklist either, so the blocklist is not why; it is back" ;;
+    esac
+    rm -f "$RUN/blocklist.held" "$RUN/blocklist.held.count"
+    if [ -n "$_fb" ]; then
+        printf '%s\n' "$_msg" > "$RUN/blocklist.error"
+        log "lists: $_msg"
+    fi
+    unlock update
+    unlock apply
+    [ -n "$_fb" ]
 }
 
 # --- statistics that survive restarts -------------------------------------------
@@ -266,14 +320,22 @@ stop_unbound() {
 }
 
 # reload_unbound: have Unbound read its configuration again, keeping its
-# cache, and wait until it answers. "unbound-control reload" says "ok"
-# before Unbound reads anything; when it then cannot load the configuration
-# (or the phone has no memory for it), it exits. Fails if it exits or does
-# not answer within UNBOUND_START_TIMEOUT seconds. Stopped on purpose in the
-# meantime (a restart, a settings change) is no failure: the next start
-# reads the same configuration and reports its own errors.
+# cache, and wait until it answers. Returns 0 once it has loaded it.
+# Returns 1 when it could not: "unbound-control reload" says "ok" before
+# Unbound reads anything, and when Unbound then cannot load the
+# configuration (or the phone has no memory for it), it exits; or it does
+# not answer within UNBOUND_START_TIMEOUT seconds. Returns 2 when there is
+# nothing to judge: Unbound did not get up to be asked, or was stopped on
+# purpose meanwhile (a restart, a settings change). Its next start reads the
+# configuration, and the supervisor deals with one it cannot start with.
 reload_unbound() {
     _rl="$(unbound_pid)"
+    _t=0
+    # Still starting: it answers once it is up.
+    until ubctl status >/dev/null 2>&1; do
+        alive "$_rl" unbound && [ "$_t" -lt "${UNBOUND_START_TIMEOUT:-90}" ] || return 2
+        sleep 1; _t=$((_t + 1))
+    done
     if ubctl reload_keep_cache >/dev/null 2>&1 || ubctl reload >/dev/null 2>&1; then
         _t=0
         # Asked while it reloads, Unbound answers once the reload is done.
@@ -282,7 +344,8 @@ reload_unbound() {
             sleep 1; _t=$((_t + 1))
         done
     fi
-    [ "$(cat "$RUN/unbound.stopped" 2>/dev/null)" = "$_rl" ]
+    [ "$(cat "$RUN/unbound.stopped" 2>/dev/null)" = "$_rl" ] && return 2
+    return 1
 }
 
 # restart_unbound_wait: have the supervisor start Unbound afresh and wait
@@ -394,10 +457,23 @@ daemon_main() {
     # left behind by an earlier run must not point at nothing.
     stop_unbound
     redirect_remove
+    # A fallback cut short (the phone shut down meanwhile) held the full
+    # blocklist aside: it goes back, unless a list update has written a
+    # newer one since (lists_rebuild drops it then). Without its count, the
+    # fallback had not changed blocklist.conf yet.
+    rm -f "$RUN/blocklist.starting" "$RUN/blocklist.starting.count"
+    if [ -f "$RUN/blocklist.held" ] && lock update; then
+        if [ -f "$RUN/blocklist.held" ] && [ -f "$RUN/blocklist.held.count" ]; then
+            blocklist_install blocklist.held
+            log "lists: the blocklist a cut-short fallback held aside is back"
+        fi
+        rm -f "$RUN/blocklist.held" "$RUN/blocklist.held.count"
+        unlock update
+    fi
 
     _poll="${UNBOUND_POLL:-30}"
     _maint_every="${UNBOUND_MAINT:-300}"
-    _child=""; _applied=0; _pd_done=0; _backoff=5; _next_try=0
+    _child=""; _applied=0; _pd_done=0; _backoff=5; _next_try=0; _bl_cleared=""
     watch_start
     uptime_now; _next_maint="$_now"
     while [ "$_stop" = 0 ] && [ ! -f "$RUN/stop" ] && ! module_off; do
@@ -419,9 +495,9 @@ daemon_main() {
                 log "redirect: removed because Unbound is not running"
             fi
             if [ "$_now" -ge "$_next_try" ]; then
-                if start_unbound; then
+                if start_unbound || blocklist_fallback; then
                     read -r _child < "$RUN/unbound.pid"
-                    _backoff=5
+                    _backoff=5; _bl_cleared=""
                 else
                     uptime_now
                     _next_try=$((_now + _backoff))
