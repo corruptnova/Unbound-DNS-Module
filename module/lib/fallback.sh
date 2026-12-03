@@ -108,9 +108,10 @@ write_test_conf() {
 test_unbound_nap() { sleep 0.2 2>/dev/null || sleep 1; }
 
 # test_unbound_check: start the test Unbound, ask it once it listens (twice:
-# one lost packet is no answer), and stop it. Returns 0 if it answered.
-# Gives up when it is not listening within UNBOUND_TEST_START_TIMEOUT (10) s,
-# or when the supervisor is stopping.
+# one lost packet is no answer), and stop it. Returns 0 if it answered, 1 if
+# it did not, 2 if it never listened: it exited (its port taken, say), was
+# not listening within UNBOUND_TEST_START_TIMEOUT (10) s, or the supervisor
+# is stopping.
 test_unbound_check() {
     test_unbound_stop
     write_test_conf || return 1
@@ -119,9 +120,10 @@ test_unbound_check() {
     echo "$_tu" > "$RUN/test-unbound.pid"
     _tu_end=$(( $(now) + ${UNBOUND_TEST_START_TIMEOUT:-10} ))
     _tu_at="$(printf '0100007F:%04X' "$TEST_PORT")"   # 127.0.0.1:5336 in /proc/net/udp
-    _tu_ok=1
+    _tu_ok=2                                        # it never listened
     while alive "$_tu" && [ "${_stop:-0}" != 1 ]; do
         if grep -q "^ *[0-9]*: $_tu_at " "${UNBOUND_PROC_NET_UDP:-/proc/net/udp}" 2>/dev/null; then
+            _tu_ok=1
             if health_probe "$TEST_PORT" || { [ "${_stop:-0}" != 1 ] && health_probe "$TEST_PORT"; }; then
                 _tu_ok=0
             fi
@@ -132,6 +134,13 @@ test_unbound_check() {
     done
     test_unbound_stop
     return "$_tu_ok"
+}
+
+# test_unbound_why: the last line the test Unbound wrote, without its time
+# and process prefix.
+test_unbound_why() {
+    _tw="$(tail -n 1 "$RUN/test-unbound.log" 2>/dev/null | tr -d '\r' | sed 's/^\[[0-9]*\] [^ ]* //' | cut -c1-200)"
+    echo "${_tw:-no output}"
 }
 
 # test_unbound_stop: stop the test Unbound named in run/, if it is one (a

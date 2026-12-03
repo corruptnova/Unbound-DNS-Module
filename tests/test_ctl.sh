@@ -729,6 +729,10 @@ calls_after "$_m" | grep -q '^unbound-control set_option val-permissive-mode: no
 calls_after "$_m" | grep -q '^unbound-control flush_zone \.$' && pass || fail "fallback: cache flushed on the way back"
 jump_present && pass || fail "fallback: redirect still on afterwards"
 new_log_has "health: Unbound resolves again; all DNS goes to it" && pass || fail "fallback: end logged"
+# A recheck asked for just as Unbound resolved again is not waited for.
+touch "$D/run/recheck"; _s="$(date +%s)"
+assert_eq "redirect on: a stale recheck" "redirect: on" "$(ctl redirect on)"
+[ $(( $(date +%s) - _s )) -le 5 ] && pass || fail "redirect on: a stale recheck is not waited for"
 
 # No DNS servers listed for the network: held off, as before.
 rm -f "$STUB_STATE/dns-servers"
@@ -827,9 +831,57 @@ echo 30 > "$STUB_STATE/test-start-delay"
 wait_for 5 test_ub || fail "fallback: a check under way"
 ctl stop >/dev/null
 wait_for 10 eval '! test_ub' && pass || fail "fallback: no test Unbound left after a stop"
+
+# The test Unbound cannot start (something else on port 5336): Unbound itself
+# is asked, on its own upstream, so the fallback still ends.
+into_fallback
+touch "$STUB_STATE/test-start-fails"
+log_mark="$(wc -l < "$D/log/module.log")"; _m="$(calls_mark)"
+ctl redirect on >/dev/null
+calls_after "$_m" | grep -q '^unbound-control forward_remove +i \.$' && pass \
+    || fail "fallback: Unbound itself asked when the test Unbound cannot start"
+wait_for 10 eval 'in_net && in_fallback && ! bypassed' && pass || fail "fallback: back to the network's DNS when Unbound still cannot resolve"
+new_log_has "health: the test Unbound did not start (error: can't bind socket" && pass || fail "fallback: a test Unbound that does not start is logged"
+ctl redirect on >/dev/null
+assert_eq "fallback: logged once" 1 "$(tail -n +"$((log_mark + 1))" "$D/log/module.log" | grep -c 'the test Unbound did not start')"
+echo 3 > "$STUB_STATE/probe"; ctl redirect on >/dev/null
+wait_for 10 eval '[ -z "$(netdns)" ] && not_bypassed' && pass || fail "fallback: ends when the test Unbound cannot start"
+rm -f "$STUB_STATE/test-start-fails"
+
+# Settings applied while held off: the new Unbound is asked, then the
+# network's servers, twice, before the redirect is settled. Slower than a
+# plain restart, and not a failure.
+health_daemon
+echo none > "$STUB_STATE/probe"; echo none > "$STUB_STATE/probe-network"; counts 10 10
+wait_for 10 bypassed || fail "held off (slow checks)"
+echo 4 > "$STUB_STATE/probe-delay"; export UNBOUND_PROBE_TIMEOUT=4
+assert_contains "held off: settings applied though the checks are slow" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
+ctl settings-apply PREFETCH=1 >/dev/null
+rm -f "$STUB_STATE/probe-delay"; unset UNBOUND_PROBE_TIMEOUT
+echo 3 > "$STUB_STATE/probe"; echo 3 > "$STUB_STATE/probe-network"; ctl redirect on >/dev/null
+wait_for 10 not_bypassed || fail "resolves again (slow checks)"
+
+# Stopped during a slow check: the supervisor stops after the probe under
+# way, not after all the probes that would follow.
+health_daemon
+echo 4 > "$STUB_STATE/probe-delay"
+_p="$(probes)"; echo none > "$STUB_STATE/probe"; counts 10 10
+wait_for 10 eval '[ "$(probes)" -gt "$_p" ]' || fail "a slow check under way"
+_s="$(date +%s)"; ctl stop >/dev/null
+[ $(( $(date +%s) - _s )) -le 9 ] && pass || fail "stopped during a slow check: after the probe under way ($(( $(date +%s) - _s )) s)"
+rm -f "$STUB_STATE/probe-delay"
+
 rm -f "$STUB_STATE/dns-servers" "$STUB_STATE/probe-network" "$STUB_STATE/test-start-delay"
 echo 3 > "$STUB_STATE/probe"
 unset UNBOUND_HEALTH UNBOUND_HEALTH_RETRY
+
+# The Action button explains each state it can leave.
+mkdir -p "$TMP/act"; cp "$MOD/action.sh" "$TMP/act/"
+act() { printf '#!/bin/sh\necho "%s"\n' "$1" > "$TMP/act/ctl.sh"; sh "$TMP/act/action.sh"; }
+assert_contains "Action: network DNS fallback explained" "so the network's DNS servers answer" \
+    "$(act 'redirect: on, network DNS fallback (Unbound cannot resolve here)')"
+assert_contains "Action: on explained" "All DNS goes to Unbound again." "$(act 'redirect: on')"
+assert_contains "Action: held off explained" "apps use the network's DNS until it can" "$(act 'redirect: held off')"
 
 # Waiting for a restart (settings), a hold counts only once the supervisor
 # has asked the new Unbound: before, that start may not even be over, and
@@ -968,12 +1020,11 @@ ctl block-add too-big.example >/dev/null 2>&1
 wait_for 10 jump_present
 sleep 5
 assert_eq "nothing posted with notifications off" "$n1" "$(posts)"
-ctl block-remove too-big.example >/dev/null
+# Turned on while the problem lasts: posted then. A blocklist that did not
+# load: its report is what is posted.
 assert_contains "notifications on again" '"applied":true' "$(ctl settings-apply NOTIFY=1)"
 assert_eq "the default is not stored" "" "$(grep '^NOTIFY=' "$D/settings.conf")"
-# A blocklist that did not load: its report is what is posted.
-ctl block-add too-big.example >/dev/null 2>&1
-wait_for 10 posted_more "$n1" && pass || fail "a blocklist that did not load is posted"
+wait_for 10 posted_more "$n1" && pass || fail "a problem that began with notifications off is posted once they are on"
 assert_eq "blocklist: what is posted" \
     "$(post_line "The blocklist did not load" "$(cat "$D/run/blocklist.error")")" "$(last_post)"
 ctl block-remove too-big.example >/dev/null

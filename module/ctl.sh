@@ -199,11 +199,12 @@ regenerate() {
 # answers (with the redirect back, if enabled). Fails early if it cannot start.
 restart_and_wait() {
     _mark="$(wc -l < "$MODLOG" 2>/dev/null)"
+    _lim="$(apply_timeout)"
     touch "$RUN/restart"
     stop_unbound
     wake_daemon
     _t=0
-    while [ "$_t" -lt "${UNBOUND_APPLY_TIMEOUT:-30}" ]; do
+    while [ "$_t" -lt "$_lim" ]; do
         if unbound_running && ubctl status >/dev/null 2>&1; then
             redirect_settled && return 0
         fi

@@ -5,7 +5,8 @@
 # in $STUB_STATE/probe (default 3, NXDOMAIN); "none" there: no answer. On
 # port 5336 (the test Unbound) only while the fake test Unbound runs; on
 # 5335 while it forwards to the network's servers (ub.forward "+i ..."), with
-# the code in $STUB_STATE/probe-network (default 3).
+# the code in $STUB_STATE/probe-network (default 3). $STUB_STATE/probe-delay:
+# seconds each probe takes.
 echo "dropexec $*" >> "$STUB_STATE/calls.log"
 mode="$1"; shift
 case "$mode" in
@@ -21,6 +22,7 @@ case "$mode" in
         find "$d" -mindepth 1 -depth -delete 2>/dev/null   # removes links, never follows them
         [ -z "$(ls -A "$d")" ] || exit 125 ;;
     probe)
+        [ -f "$STUB_STATE/probe-delay" ] && sleep "$(cat "$STUB_STATE/probe-delay")"
         r="$(cat "$STUB_STATE/probe" 2>/dev/null || echo 3)"
         if [ "$4" = 5336 ]; then
             tp="$(cat "$STUB_STATE/unbound-test.pid" 2>/dev/null)"
