@@ -121,7 +121,7 @@ The user picked 2.
 | State | Redirect | Unbound asks | Shown as |
 |---|---|---|---|
 | Normal | on | its configured upstream | as today |
-| **Through the network's DNS** (new) | on | the network's DNS servers, no DNSSEC | see below |
+| **Network DNS fallback** (new) | on | the network's DNS servers, no DNSSEC | see below |
 | Held off (today's, last resort) | off | its configured upstream | as today |
 
 With `NETWORK_FALLBACK=0`, neither fallback is used, as today.
@@ -133,7 +133,7 @@ has a network, `NETWORK_FALLBACK=1`):
 
 1. Read the network's DNS servers (below). None found: held off.
 2. Switch Unbound to them (`forward_add +i .`) and probe Unbound as today.
-3. It answers: **through the network's DNS**. It does not: switch Unbound
+3. It answers: **network DNS fallback**. It does not: switch Unbound
    back to its configured upstream and hold off.
 
 Any `unbound-control` call that fails counts as "it does not answer". On
@@ -152,14 +152,14 @@ main one:
 - It does not, and the state is held off: try entering "through the
   network's DNS" again (steps 1 to 3 above), since the network's servers may
   be known or answering now.
-- It does not, and the state is through the network's DNS: stay.
+- It does not, and the state is network DNS fallback: stay.
 
 The cache is flushed on the way back (`flush_zone .`, plus `flush_bogus`
 and `flush_negative`) because answers from the network's DNS were not
 checked, and login portals answer every name with their own address until
 signed in. It costs a cold cache once per episode.
 
-### While through the network's DNS
+### During the network DNS fallback
 
 - **Network changes:** on each 30-second pass, read the default network
   and its DNS servers (one `dumpsys connectivity`, only in the two fallback
@@ -224,8 +224,8 @@ while it is on.
   the network sees your lookups."
 - **`ctl.sh status`:** a new field for this state and the servers in use;
   `bypassed` keeps meaning held off.
-- **Action button / `ctl.sh redirect on`:** "redirect: on (through the
-  network's DNS)".
+- **Action button / `ctl.sh redirect on`:** "redirect: on, network DNS
+  fallback (Unbound cannot resolve here)".
 - **Notifications:** this state is posted too, once it has lasted 10
   minutes, like the others: "Network DNS fallback", "Unbound cannot resolve
   names on this network, so the network's DNS servers answer. Blocking still
