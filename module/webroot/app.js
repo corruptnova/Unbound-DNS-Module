@@ -49,8 +49,11 @@ function renderStatus(s) {
     text.textContent = s.daemon ? 'Starting… / not running' : 'Not running';
     $('status-sub').textContent = 'Apps use the network\'s DNS while Unbound is down.';
   } else if (s.health_error && s.redirect_enabled) {
-    dot.className = 'dot warn';
-    text.textContent = s.bypassed ? 'Using the network\'s DNS' : 'Cannot resolve on this network';
+    // Still blocking through the network's DNS servers (amber), or not
+    // blocking at all (red): held off, or DNS failing with falling back off.
+    dot.className = s.network_dns ? 'dot warn' : 'dot bad';
+    text.textContent = s.network_dns ? 'Network DNS fallback'
+      : s.bypassed ? 'Not blocking' : 'Cannot resolve on this network';
     $('status-sub').textContent = s.health_error;
   } else if (s.redirect_active) {
     dot.className = 'dot ok';

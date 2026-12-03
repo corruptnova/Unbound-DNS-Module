@@ -375,7 +375,7 @@ assert_eq "previous count back" "$good_count" "$(cat "$D/blocklist.count")"
 json="$(ctl status)"
 assert_json "status json after a rollback" "$json"
 assert_contains "status reports the rollback" '"blocklist_error":"Unbound could not load the new blocklist' "$json"
-wait_desc 5 "$RUNNING · $(blocked_now); the new blocklist did not load · Last list update failed" \
+wait_desc 5 "⚠ $RUNNING · $(blocked_now); the new blocklist did not load · Last list update failed" \
     "module list: the new blocklist did not load"
 new_log_has "lists: Unbound could not load the new blocklist" && pass || fail "rollback logged"
 # A blocklist that loads ends the report.
@@ -423,7 +423,7 @@ bl_before="$(cat "$D/blocklist.conf")"
 log_mark="$(wc -l < "$D/log/module.log")"
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 grep -q "unbound: failed to start" "$D/log/module.log" && pass || fail "start failure logged"
-wait_desc 5 "Not running · Unbound does not start, so apps use the network's DNS" "module list: not running"
+wait_desc 5 "⚠ Not running · Unbound does not start, so apps use the network's DNS" "module list: not running"
 sleep 2
 jump_absent && pass || fail "no redirect while unbound cannot start"
 assert_contains "status shows error" "syntax error" "$(ctl status)"
@@ -463,7 +463,7 @@ wait_for 15 jump_present && pass || fail "Unbound and the redirect up with the l
 assert_eq "last loaded blocklist in use" "$good_conf" "$(cat "$D/blocklist.conf")"
 assert_eq "last loaded count in use" "$good_count" "$(cat "$D/blocklist.count")"
 assert_contains "start fallback reported" '"blocklist_error":"Unbound could not load the new blocklist' "$(ctl status)"
-wait_desc 5 "$RUNNING · $(blocked_now); the new blocklist did not load" "module list: started with the last blocklist it loaded"
+wait_desc 5 "⚠ $RUNNING · $(blocked_now); the new blocklist did not load" "module list: started with the last blocklist it loaded"
 assert_ok "edit that loads" ctl block-remove too-big.example
 assert_contains "report gone once one loads" '"blocklist_error":""' "$(ctl status)"
 # The blocklist Unbound last loaded no longer fits (as if less memory were
@@ -476,7 +476,7 @@ wait_for 15 jump_present && pass || fail "Unbound and the redirect up without a 
 assert_eq "runs without a blocklist" "0" "$(cat "$D/blocklist.count")"
 assert_eq "empty blocklist" "server:" "$(cat "$D/blocklist.conf")"
 assert_contains "running without one reported" '"blocklist_error":"Unbound could not start with the blocklist' "$(ctl status)"
-wait_desc 5 "$RUNNING · Not blocking: the blocklist did not load" "module list: running without a blocklist"
+wait_desc 5 "⚠ $RUNNING · Not blocking: the blocklist did not load" "module list: running without a blocklist"
 rm -f "$STUB_STATE/max-zones"
 assert_ok "rebuild once it fits" ctl rebuild
 assert_eq "blocklist back" "$good_conf" "$(cat "$D/blocklist.conf")"
@@ -603,7 +603,7 @@ assert_eq "asked again only after a while when it answered" "$p1" "$(probes)"
 health_daemon
 echo none > "$STUB_STATE/probe"; counts 10 10
 wait_for 10 bypassed && pass || fail "Unbound cannot resolve: redirect held off"
-wait_desc 5 "Using the network's DNS · Unbound cannot resolve on this network" "module list: held off"
+wait_desc 5 "⚠ Not blocking · Unbound cannot resolve on this network, so apps use the network's DNS" "module list: held off"
 jump_absent && pass || fail "no redirect while Unbound cannot resolve"
 st="$(ctl status)"
 assert_json "status while held off" "$st"
@@ -634,7 +634,7 @@ wait_for 10 jump_present && pass || fail "redirect back with falling back off"
 st="$(ctl status)"
 assert_contains "not held off with falling back off" '"bypassed":false' "$st"
 assert_contains "still reported" "DNS fails until it can again, as falling back to the network's DNS is off" "$st"
-wait_desc 5 "Cannot resolve on this network · DNS lookups fail until Unbound can resolve" "module list: cannot resolve, falling back off"
+wait_desc 5 "⚠ Cannot resolve on this network · DNS lookups fail until Unbound can resolve" "module list: cannot resolve, falling back off"
 echo 3 > "$STUB_STATE/probe"
 # After this many failed probes the next one can be over 10 s away (each
 # wait doubles); "redirect on" asks at once.
@@ -696,6 +696,7 @@ jump_present && pass || fail "fallback: the redirect stays"
 assert_contains "fallback: not held off" '"bypassed":false' "$(ctl status)"
 assert_contains "fallback: says why" "so the network's DNS servers answer. Blocking still works, but DNSSEC is off" "$(ctl status)"
 new_log_has "health: switched to the network's DNS servers (10.0.2.3 10.0.2.4)" && pass || fail "fallback: logged"
+wait_desc 5 "⚠ Network DNS fallback · Unbound cannot resolve here · $(blocked_now | sed 's/ blocked$/ still blocked/')" "module list: network DNS fallback"
 sleep 3
 grep -q '^dropexec probe .* 5336 ' "$STUB_STATE/calls.log" && pass || fail "fallback: checks ask the test Unbound"
 assert_eq "fallback: the main Unbound left alone between checks" 1 "$(fwd '10.0.2.3 10.0.2.4')"
@@ -898,6 +899,24 @@ assert_eq "DNS fails: what is posted" \
 echo 3 > "$STUB_STATE/probe"
 ctl redirect on >/dev/null
 ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
+wait_for 10 not_bypassed
+# The network DNS fallback is a problem of its own (a new supervisor, which
+# has posted nothing yet); held off after it is another kind, posted too.
+printf ' /10.0.2.3 ' > "$STUB_STATE/dns-servers"
+health_daemon
+n0="$(posts)"
+echo none > "$STUB_STATE/probe"; counts 10 10
+wait_for 10 in_fallback || fail "network DNS fallback (notifications)"
+wait_for 8 posted_more "$n0" && pass || fail "network DNS fallback is posted"
+assert_eq "network DNS fallback: what is posted" \
+    "$(post_line "Network DNS fallback" "Unbound cannot resolve names on this network, so the network's DNS servers answer. Blocking still works, but DNSSEC is off and the network sees your lookups.")" \
+    "$(last_post)"
+echo none > "$STUB_STATE/probe-network"; ctl redirect on >/dev/null
+wait_for 10 bypassed || fail "held off after the fallback (notifications)"
+wait_for 8 posted_more "$((n0 + 1))" && pass || fail "held off after the network DNS fallback is posted as well"
+assert_contains "held off after the fallback: what is posted" "[Blocking is off on this network]" "$(last_post)"
+rm -f "$STUB_STATE/dns-servers" "$STUB_STATE/probe-network"
+echo 3 > "$STUB_STATE/probe"; ctl redirect on >/dev/null
 wait_for 10 not_bypassed
 # Turned off: saved without restarting Unbound, and nothing is posted.
 ub_pid="$(cat "$STUB_STATE/unbound.pid")"

@@ -661,26 +661,35 @@ thousands() {
 module_status_line() {
     _pk=""
     if ! child_alive; then
-        _ms="Not running · Unbound does not start, so apps use the network's DNS"
+        _ms="⚠ Not running · Unbound does not start, so apps use the network's DNS"
         _pk=notrunning
         return 0
     fi
+    _mbn=""
+    read -r _mbn 2>/dev/null < "$BLOCK_COUNT"
+    case "$_mbn" in ''|*[!0-9]*) _mbn=0 ;; esac
+    thousands "$_mbn"
     setting_var REDIRECT 1
     if [ "$_sv" != 1 ]; then
         _ms="Redirect off · Unbound runs, but apps use the network's DNS"
     elif [ -f "$RUN/bypass" ]; then
-        _ms="Using the network's DNS · Unbound cannot resolve on this network"
+        _ms="⚠ Not blocking · Unbound cannot resolve on this network, so apps use the network's DNS"
         _pk=heldoff
+    elif [ -f "$RUN/netdns" ]; then
+        # Before health.error, which says why while in the fallback too.
+        case "$_mbn" in
+            0) _mb="No blocklist" ;;
+            1) _mb="1 domain still blocked" ;;
+            *) _mb="$_tg domains still blocked" ;;
+        esac
+        _ms="⚠ Network DNS fallback · Unbound cannot resolve here · $_mb"
+        _pk=netdns
     elif [ -f "$RUN/health.error" ]; then
-        _ms="Cannot resolve on this network · DNS lookups fail until Unbound can resolve"
+        _ms="⚠ Cannot resolve on this network · DNS lookups fail until Unbound can resolve"
         _pk=dnsfail
     elif [ "$_applied" != 1 ]; then
         _ms="Running · Applying the redirect"
     else
-        _mbn=""
-        read -r _mbn 2>/dev/null < "$BLOCK_COUNT"
-        case "$_mbn" in ''|*[!0-9]*) _mbn=0 ;; esac
-        thousands "$_mbn"
         case "$_mbn" in
             0) _mb="No blocklist" ;;
             1) _mb="1 domain blocked" ;;
@@ -691,7 +700,7 @@ module_status_line() {
             else _mb="$_mb; the new blocklist did not load"; fi
             _pk=blocklist
         fi
-        _ms="Running · ${_ms_res:+$_ms_res · }$_mb"
+        _ms="${_pk:+⚠ }Running · ${_ms_res:+$_ms_res · }$_mb"
         setting_var LAST_UPDATE_OK 1
         if [ "$_sv" != 1 ]; then
             _ms="$_ms · Last list update failed"
@@ -703,7 +712,8 @@ module_status_line() {
 # --- notifications for lasting problems ------------------------------------------
 # A problem the module list shows that lasts UNBOUND_NOTIFY_AFTER seconds
 # (10 minutes) is posted as an Android notification as well: Unbound not
-# starting, DNS failing or held off on a network, a blocklist that did not
+# starting, DNS failing, held off or going through the network's DNS
+# servers on a network, a blocklist that did not
 # load, and lists that have failed to download for a day. Once per problem,
 # and the same kind again only after UNBOUND_NOTIFY_AGAIN seconds (6
 # hours), so a network that keeps failing does not keep notifying. Android
@@ -746,6 +756,8 @@ notify_problem() {
     case "$1" in
         notrunning) _nt="Unbound DNS is not running"
             _nx="Unbound keeps failing to start, so apps use the network's DNS without blocking. The module's WebUI shows why." ;;
+        netdns) _nt="Network DNS fallback"
+            _nx="Unbound cannot resolve names on this network, so the network's DNS servers answer. Blocking still works, but DNSSEC is off and the network sees your lookups." ;;
         heldoff) _nt="Blocking is off on this network"
             _nx="Unbound cannot resolve names on this network, so apps use the network's DNS without blocking until it can again." ;;
         dnsfail) _nt="DNS fails on this network"

@@ -4,6 +4,13 @@ Notes for module revisions. Releases list the bundled versions on top of
 these notes. Keep each entry to a line or two about what changed for the
 user; the how and why belong in the commit message.
 
+## Unreleased
+
+- Health check: where Unbound cannot resolve, it now asks the network's DNS
+  servers and keeps blocking, instead of letting apps bypass it. The module
+  list, WebUI and a notification say so; if the network's DNS fails too, it
+  falls back as before.
+
 ## v1.26.2-r13
 
 - Fix: a list's exception (`@@||example.com^`) no longer undoes your own

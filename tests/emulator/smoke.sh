@@ -270,7 +270,7 @@ failing_lookups() {
 wait_until 180 "redirect held off while Unbound cannot resolve" failing_lookups
 redirect_inactive && ok "redirect rules removed meanwhile" || bad "redirect still in place"
 ctl status | grep -q '"health_error":"Unbound cannot resolve' && ok "status says why" || bad "status: $(ctl status)"
-wait_until 10 "module list says Unbound cannot resolve" desc_has "[Using the network's DNS · Unbound cannot resolve on this network] "
+wait_until 10 "module list says Unbound cannot resolve" desc_has "[⚠ Not blocking · Unbound cannot resolve on this network, so apps use the network's DNS] "
 wait_until 30 "apps resolve through the network's DNS meanwhile" resolves www.debian.org
 cut_unbound -D
 wait_until 180 "redirect back once Unbound resolves again" redirect_active
