@@ -247,6 +247,28 @@ echo none > "$STUB_STATE/default-network"
 assert_eq "network DNS: no default network" "rc=1 net= dns=" "$(nd)"
 rm -f "$STUB_STATE/default-network"
 
+# --- switching Unbound's upstream while it runs --------------------------------------
+# A stand-in for a running Unbound: the fake unbound-control only checks the pid.
+up_net() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/daemon.sh"; . "$MOD/lib/fallback.sh"; "$@" ); }
+sleep 300 & echo $! > "$STUB_STATE/unbound.pid"
+up_net upstream_network 10.0.2.3 10.0.2.4 && pass || fail "upstream to the network: ok"
+assert_eq "forwarded with DNSSEC off" "+i . 10.0.2.3 10.0.2.4" "$(cat "$STUB_STATE/ub.forward")"
+up_net upstream_restore && pass || fail "restore (recursive): ok"
+[ ! -e "$STUB_STATE/ub.forward" ] && pass || fail "recursive again"
+assert_eq "restore (recursive): commands" \
+    "unbound-control forward_remove +i .|unbound-control flush_zone .|unbound-control flush_bogus|unbound-control flush_negative|" \
+    "$(tail -n 4 "$STUB_STATE/calls.log" | tr '\n' '|')"
+ctl settings-apply RESOLVER=quad9 >/dev/null
+up_net upstream_network 10.0.2.3 && up_net upstream_restore
+assert_contains "restore (DNS-over-TLS)" "unbound-control forward_add +t . 9.9.9.9@853#dns.quad9.net 149.112.112.112@853#dns.quad9.net 2620:fe::fe@853#dns.quad9.net 2620:fe::9@853#dns.quad9.net" "$(cat "$STUB_STATE/calls.log")"
+assert_eq "DNSSEC on again (DNS-over-TLS)" "unbound-control insecure_remove ." "$(grep -A1 '^unbound-control forward_add +t' "$STUB_STATE/calls.log" | tail -n 1)"
+ctl settings-apply RESOLVER=recursive >/dev/null
+kill "$(cat "$STUB_STATE/unbound.pid")"; wait "$(cat "$STUB_STATE/unbound.pid")" 2>/dev/null
+rm -f "$STUB_STATE/unbound.pid" "$STUB_STATE/ub.forward"
+# Unbound not running: both fail.
+up_net upstream_network 10.0.2.3 && fail "upstream without Unbound" || pass
+up_net upstream_restore && fail "restore without Unbound" || pass
+
 # --- daemon: start, redirect, private DNS ----------------------------------------
 # Left by the SELinux test builds: cleaned up at start.
 mkdir -p "$D/log" "$D/run"

@@ -57,5 +57,10 @@ case "$1" in
     get_option)
         case "$2" in msg-cache-size) echo 8388608 ;; rrset-cache-size) echo 16777216 ;; *) exit 1 ;; esac ;;
     log_reopen) up && echo ok ;;
+    # The upstream, switched while Unbound runs: $STUB_STATE/ub.forward holds
+    # what forward_add was given; none means the configured one.
+    forward_add) up && { shift; echo "$*" > "$STUB_STATE/ub.forward"; } && echo ok ;;
+    forward_remove) up && rm -f "$STUB_STATE/ub.forward" && echo ok ;;
+    insecure_remove|flush_zone|flush_negative) up && echo ok ;;
     *) exit 1 ;;
 esac

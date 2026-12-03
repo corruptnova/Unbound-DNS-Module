@@ -125,6 +125,13 @@ assert_ok "plain reload (Clear DNS cache) over unix socket" "$UCTL" -c "$T/contr
 assert_contains "still blocking after reload" "status: NXDOMAIN" "$(q ads.example.com A)"
 assert_contains "identity hidden" "status: REFUSED" "$(q id.server CH TXT)"
 
+# The network DNS fallback switches the upstream while Unbound runs, and back.
+# (Going back to DNS-over-TLS, "forward_add +t", needs Unbound 1.20 or later.)
+"$UCTL" -c "$T/control.conf" forward_add +i . "127.0.0.1@$((PORT + 1))" >/dev/null && pass || fail "live: forward_add +i ."
+"$UCTL" -c "$T/control.conf" list_forwards | grep -q '^\. IN forward 127\.0\.0\.1' && pass || fail "live: forwarding"
+"$UCTL" -c "$T/control.conf" forward_remove +i . >/dev/null && pass || fail "live: forward_remove +i ."
+[ -z "$("$UCTL" -c "$T/control.conf" list_forwards)" ] && pass || fail "live: recursive again"
+
 # The supervisor's health probe (dropexec probe) against a real Unbound.
 CC="${CC:-$(command -v cc || command -v gcc || command -v clang)}"
 if [ -n "$CC" ] && "$CC" -O2 -o "$TMP/dropexec" "$REPO_DIR/src/dropexec.c" 2>/dev/null; then

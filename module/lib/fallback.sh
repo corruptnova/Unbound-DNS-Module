@@ -46,3 +46,28 @@ EOT
     _nd_dns="${_nd_dns# }"
     [ -n "$_nd_dns" ]
 }
+
+# upstream_network ADDR...: Unbound forwards everything to these servers, with
+# DNSSEC off for them (the network's servers often strip what it needs).
+# Unbound keeps its blocklist and cache. Returns 0 only if Unbound took it.
+upstream_network() {
+    [ "$(ubctl forward_add +i . "$@" 2>/dev/null)" = ok ]
+}
+
+# upstream_restore: back to the upstream the settings name: recursive, or
+# DNS-over-TLS to the configured servers with DNSSEC on again. Then the
+# answers from the network's servers are dropped from the cache, so none
+# outlive the fallback. Returns 0 only if Unbound took the switch back.
+upstream_restore() {
+    if [ "$(opt RESOLVER)" = recursive ]; then
+        _ur="$(ubctl forward_remove +i . 2>/dev/null)"
+    else
+        # shellcheck disable=SC2046  # one server per word
+        _ur="$(ubctl forward_add +t . $(configured_forwarders) 2>/dev/null)"
+        [ "$_ur" = ok ] && _ur="$(ubctl insecure_remove . 2>/dev/null)"
+    fi
+    ubctl flush_zone . >/dev/null 2>&1
+    ubctl flush_bogus >/dev/null 2>&1
+    ubctl flush_negative >/dev/null 2>&1
+    [ "$_ur" = ok ]
+}

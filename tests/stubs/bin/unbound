@@ -20,6 +20,7 @@ if [ -n "${STUB_UNBOUND_FAIL_IF:-}" ] && grep -q "$STUB_UNBOUND_FAIL_IF" "$UNBOU
     echo "/data/adb/unbound/options.conf: error: value out of range" >&2
     exit 1
 fi
+rm -f "$STUB_STATE/ub.forward"   # a new Unbound has the configured upstream
 echo $$ > "$STUB_STATE/unbound.pid"
 for k in queries hits miss servfail; do echo 0 > "$STUB_STATE/ub.$k"; done   # a fresh start counts from zero
 if [ -f "$STUB_STATE/ub.health" ]; then
