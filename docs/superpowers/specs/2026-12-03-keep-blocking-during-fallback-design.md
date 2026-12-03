@@ -205,18 +205,33 @@ are no servers, and the result is held off, which is today's behaviour.
 
 ### What users see
 
-- **Module list:** `[Running · Through the network's DNS servers · 312,456
-  domains blocked]`. Held off stays as today.
-- **WebUI status card:** title "Through the network's DNS", warning color.
-  Text: "Unbound cannot resolve names on this network (...), so it asks the
-  network's DNS servers. Blocking still works; DNSSEC is not checked
-  meanwhile."
+The user wants the fallback to be loud: nothing may read as "all fine"
+while it is on.
+
+- **Module list:** the fallback leads, with a warning sign:
+  `[⚠ Network DNS fallback · Unbound cannot resolve here · 312,456 domains
+  still blocked]`.
+- **Held off says that blocking is off:** today's `[Using the network's DNS
+  · Unbound cannot resolve on this network]` does not say it, and it must be
+  louder than the new state: `[⚠ Not blocking · Unbound cannot resolve on
+  this network, so apps use the network's DNS]`.
+- **Every problem state gets the warning sign:** not running, DNS failing
+  (fallback off), a blocklist that did not load, and the two fallbacks.
+  Not "Redirect off", which the user chose.
+- **WebUI status card:** title "Network DNS fallback", warning color.
+  Text: "Unbound cannot resolve names on this network (...), so the
+  network's DNS servers answer. Blocking still works, but DNSSEC is off and
+  the network sees your lookups."
 - **`ctl.sh status`:** a new field for this state and the servers in use;
   `bypassed` keeps meaning held off.
 - **Action button / `ctl.sh redirect on`:** "redirect: on (through the
   network's DNS)".
-- **Notifications:** none for this state, since blocking works. Held off
-  still notifies.
+- **Notifications:** this state is posted too, once it has lasted 10
+  minutes, like the others: "Network DNS fallback", "Unbound cannot resolve
+  names on this network, so the network's DNS servers answer. Blocking still
+  works, but DNSSEC is off and the network sees your lookups." Held off
+  keeps "Blocking is off on this network". Going from one fallback to the
+  other is a new problem, so it is posted again.
 - **Settings:** "Fall back to the network's DNS" gets a new description:
   "When Unbound cannot resolve names on a network (...), it asks the
   network's DNS servers instead, still blocking but without DNSSEC; if those
@@ -233,7 +248,8 @@ are no servers, and the result is held off, which is today's behaviour.
   pid file for the test instance; `dropexec probe` answers per port, so a
   test can fail normal resolving while forwarding works. Cases:
   - entering the new state with the parsed servers; redirect stays; the
-    status, module list and WebUI text; no notification;
+    status, module list and WebUI text; the notification after 10 minutes;
+  - the warning sign on every problem state, not on "Redirect off";
   - no servers found, or forwarding fails too: held off, as today;
   - checks use the test Unbound and leave the main one alone; the test
     Unbound is always stopped;
@@ -255,12 +271,12 @@ are no servers, and the result is held off, which is today's behaviour.
 
 ## Calls I made (correct any)
 
-- No notification while through the network's DNS.
 - The cache is flushed when normal resolving is back.
 - The same setting (`NETWORK_FALLBACK`) covers both fallbacks; no new
   setting.
 - The network's DNS is re-read every 30 seconds while in a fallback.
-- The module-list and WebUI wording above.
+- The wording above, the warning sign on every problem state, and held
+  off's new module-list text.
 
 ## Left to the builder
 
