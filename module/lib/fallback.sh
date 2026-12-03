@@ -3,28 +3,50 @@
 # shellcheck shell=sh
 
 # netdns_read: the default network's DNS servers, from "dumpsys connectivity".
-# Sets _nd_net (the network's id, empty if there is none) and _nd_dns (at
-# most four, space-separated, in Android's order). IPv6 servers only when
-# Unbound may use IPv6 (ipv6_upstream), never link-local ones. Returns 0 when
-# there is at least one.
+# Sets _nd_net (the network's id, empty if there is none), _nd_none (1 when
+# Android says there is no default network) and _nd_dns (at most four,
+# space-separated, in Android's order). IPv6 servers only when Unbound may
+# use IPv6 (ipv6_upstream), never link-local ones. Returns 0 when there is
+# at least one.
 #
 # Android lists each network as one line, "NetworkAgentInfo{network{100} ...
-# lp{{... DnsAddresses: [ /10.0.2.3,/10.0.2.4 ] ...}} ...}". Its first
-# " DnsAddresses: [" is the network's own (stacked links follow it, and
-# ValidatedPrivateDnsAddresses has no space before "Dns").
+# ni{WIFI CONNECTED extra: "<Wi-Fi name>"} ... lp{{... DnsAddresses: [
+# /10.0.2.3,/10.0.2.4 ] ...}} ...}". The servers are the first
+# " DnsAddresses: [" after " lp{" (stacked links come later, and
+# ValidatedPrivateDnsAddresses has no space before "Dns"), so a Wi-Fi name
+# with that text in it is not read as them. One that has " lp{" in it too
+# could set its own network's servers, which whoever runs that network sets
+# anyway; its 32 bytes are too few to also pass for another network's line
+# and name a server.
 netdns_read() {
-    _nd_net=""; _nd_dns=""; _nd_list=""; _nd_n=0
+    _nd_net=""; _nd_none=0; _nd_dns=""; _nd_list=""; _nd_n=0; _nd_seen=0
     _nd_out="$(dumpsys connectivity 2>/dev/null | sed -n \
-        -e 's/^[[:space:]]*Active default network:[[:space:]]*\([0-9][0-9]*\).*/net \1/p' \
-        -e '/ DnsAddresses: \[/{s/ DnsAddresses: \[\([^]]*\)\]/<nd>\1<dn>/;s/.*network{\([0-9][0-9]*\)}.*<nd>\(.*\)<dn>.*/dns \1 \2/p;}')"
+        -e 's/^[[:space:]]*Active default network:[[:space:]]*/adn /p' \
+        -e '/ lp{/s/^/nai /p')"
     while IFS= read -r _nd_l; do
-        case "$_nd_l" in "net "*) [ -n "$_nd_net" ] || _nd_net="${_nd_l#net }" ;; esac
+        case "$_nd_l" in
+            "adn "*)
+                [ "$_nd_seen" = 0 ] || continue
+                _nd_seen=1; _nd_l="${_nd_l#adn }"
+                case "$_nd_l" in
+                    none) _nd_none=1 ;;
+                    [0-9]*) _nd_net="${_nd_l%%[!0-9]*}" ;;
+                esac ;;
+        esac
     done <<EOT
 $_nd_out
 EOT
     [ -n "$_nd_net" ] || return 1
     while IFS= read -r _nd_l; do
-        case "$_nd_l" in "dns $_nd_net "*) _nd_list="${_nd_l#"dns $_nd_net "}"; break ;; esac
+        case "$_nd_l" in "nai "*) ;; *) continue ;; esac
+        # Its id: the first "network{N}", before its link.
+        _nd_id="${_nd_l%%" lp{"*}"; _nd_id="${_nd_id#*"network{"}"; _nd_id="${_nd_id%%"}"*}"
+        [ "$_nd_id" = "$_nd_net" ] || continue
+        _nd_l="${_nd_l#*" lp{"}"
+        case "$_nd_l" in *" DnsAddresses: ["*) ;; *) break ;; esac
+        _nd_l="${_nd_l#*" DnsAddresses: ["}"
+        _nd_list="${_nd_l%%"]"*}"
+        break
     done <<EOT
 $_nd_out
 EOT
@@ -122,7 +144,7 @@ test_unbound_check() {
     _tu_at="$(printf '0100007F:%04X' "$TEST_PORT")"   # 127.0.0.1:5336 in /proc/net/udp
     _tu_ok=2                                        # it never listened
     while alive "$_tu" && [ "${_stop:-0}" != 1 ]; do
-        if grep -q "^ *[0-9]*: $_tu_at " "${UNBOUND_PROC_NET_UDP:-/proc/net/udp}" 2>/dev/null; then
+        if test_unbound_listens; then
             _tu_ok=1
             if health_probe "$TEST_PORT" || { [ "${_stop:-0}" != 1 ] && health_probe "$TEST_PORT"; }; then
                 _tu_ok=0
@@ -134,6 +156,21 @@ test_unbound_check() {
     done
     test_unbound_stop
     return "$_tu_ok"
+}
+
+# test_unbound_listens: 127.0.0.1:5336 ($_tu_at) is in /proc/net/udp, owned
+# by root (Unbound opens its ports before it switches user) or by the
+# Unbound user. Something else on that port, an app (its own uid), is not
+# the test Unbound.
+test_unbound_listens() {
+    _tl_f="${UNBOUND_PROC_NET_UDP:-/proc/net/udp}"
+    [ -r "$_tl_f" ] || return 1
+    # shellcheck disable=SC2034  # the fields before the uid are only skipped
+    while read -r _tl_sl _tl_la _tl_ra _tl_st _tl_q _tl_tr _tl_rt _tl_uid _tl_rest; do
+        [ "$_tl_la" = "$_tu_at" ] || continue
+        case "$_tl_uid" in 0|"$UB_UID") return 0 ;; esac
+    done < "$_tl_f"
+    return 1
 }
 
 # test_unbound_why: the last line the test Unbound wrote, without its time

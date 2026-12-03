@@ -475,11 +475,13 @@ health_probe() {
 }
 
 # health_network: Android has a network that apps could use instead. Where
-# that cannot be told, it counts as yes.
+# that cannot be told, it counts as yes. Its DNS servers are read with it
+# (netdns_read): health_report uses them if it comes right after.
+# shellcheck disable=SC2154  # _nd_none is set by netdns_read (fallback.sh)
 health_network() {
-    _hn="$(dumpsys connectivity 2>/dev/null \
-        | sed -n 's/^[[:space:]]*Active default network:[[:space:]]*//p' | head -n 1)"
-    [ "$_hn" != none ]
+    netdns_read
+    _nd_fresh=1
+    [ "$_nd_none" != 1 ]
 }
 
 HEALTH_WHY="the network may let DNS through only to its own servers, or the phone's clock may be wrong"
@@ -494,7 +496,8 @@ HEALTH_WHY="the network may let DNS through only to its own servers, or the phon
 health_report() {
     _hr_ok=0; _hr_why=""
     if [ "$(opt NETWORK_FALLBACK)" = 1 ]; then
-        netdns_read
+        [ "${_nd_fresh:-0}" = 1 ] || netdns_read
+        _nd_fresh=0
         _h_netkey="$_nd_net $_nd_dns"
         if [ -z "$_nd_dns" ]; then
             _hr_why="no DNS servers found for this network"

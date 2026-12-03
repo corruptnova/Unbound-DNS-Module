@@ -308,6 +308,27 @@ wait_until 60 "back to normal once Unbound resolves again" status_has '"network_
 status_has '"health_error":""' && ok "nothing reported afterwards" || bad "still reported: $(ctl status)"
 wait_until 10 "module list says running again" desc_has "[Running · "
 
+say "network DNS fallback from DNS-over-TLS, and back (forward_add +t)"
+ubdev() { sh_dev "$MOD/bin/unbound-control -c /data/adb/unbound/control.conf $*"; }
+out="$(ctl settings-apply RESOLVER=quad9)"
+echo "$out" | grep -q '"applied":true' && ok "Quad9 set" || bad "Quad9: $out"
+wait_until 30 "resolves over DNS-over-TLS" resolves www.gnu.org
+cut_unbound_except -I
+wait_until 180 "network DNS fallback from DNS-over-TLS: switched" netdns_lookups
+cut_unbound_except -D
+ctl redirect on >/dev/null
+wait_until 60 "back to DNS-over-TLS once Unbound resolves again" status_has '"network_dns":""'
+ubdev list_forwards | grep -q '9\.9\.9\.9' && ok "forwarding to Quad9 again" \
+    || bad "forwards after the fallback: $(ubdev list_forwards)"
+[ "$(ubdev get_option val-permissive-mode)" = no ] && ok "DNSSEC failures no longer let through" \
+    || bad "val-permissive-mode: $(ubdev get_option val-permissive-mode)"
+sh_dev "grep -c 'did not switch back from the network' /data/adb/unbound/log/module.log" | grep -q '^0$' \
+    && ok "switched back without a restart" || bad "Unbound did not take forward_add +t and was restarted"
+wait_until 30 "resolves over DNS-over-TLS after the fallback" resolves www.fsf.org
+out="$(ctl settings-apply RESOLVER=recursive)"
+echo "$out" | grep -q '"applied":true' && ok "back to recursive" || bad "back to recursive: $out"
+wait_until 30 "resolves recursively again" resolves www.kernel.org
+
 say "Unbound unable to resolve, and the network's DNS does not answer it either (held off)"
 cut_unbound -I
 held_off() { status_has '"bypassed":true'; }
