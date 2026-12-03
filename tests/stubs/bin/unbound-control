@@ -60,7 +60,7 @@ case "$1" in
     # The upstream, switched while Unbound runs: $STUB_STATE/ub.forward holds
     # what forward_add was given; none means the configured one.
     forward_add) up && { shift; echo "$*" > "$STUB_STATE/ub.forward"; } && echo ok ;;
-    forward_remove) up && rm -f "$STUB_STATE/ub.forward" && echo ok ;;
+    forward_remove) up && [ ! -f "$STUB_STATE/forward-remove-fails" ] && rm -f "$STUB_STATE/ub.forward" && echo ok ;;
     insecure_remove|flush_zone|flush_negative) up && echo ok ;;
     *) exit 1 ;;
 esac

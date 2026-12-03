@@ -147,3 +147,24 @@ test_unbound_stop() {
     esac
     rm -f "$RUN/test-unbound.pid"
 }
+
+# --- in and out of the fallback ---------------------------------------------------
+# run/netdns ("PID ADDR...") says which Unbound forwards to which of the
+# network's servers. It exists only in the network DNS fallback.
+
+# netdns_switched: the Unbound running now forwards to the network's servers.
+netdns_switched() {
+    _ns_pid=""
+    read -r _ns_pid _ns_rest 2>/dev/null < "$RUN/netdns"
+    [ -n "$_ns_pid" ] && [ "$_ns_pid" = "${_child:-}" ] && child_alive
+}
+
+# netdns_end: Unbound back to its own upstream. One that does not take it
+# is restarted, so it never stays on the network's servers unnoticed.
+netdns_end() {
+    if netdns_switched && ! upstream_restore; then
+        log "health: Unbound did not switch back from the network's DNS servers; restarting it"
+        stop_unbound
+    fi
+    rm -f "$RUN/netdns"
+}

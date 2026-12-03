@@ -474,13 +474,51 @@ health_network() {
 
 HEALTH_WHY="the network may let DNS through only to its own servers, or the phone's clock may be wrong"
 
-# health_report: Unbound cannot resolve. Hold the redirect off, or only
-# say so, as NETWORK_FALLBACK says now (it may have changed meanwhile).
+# health_report: Unbound cannot resolve. As NETWORK_FALLBACK says now (it
+# may have changed meanwhile): Unbound forwards to the network's DNS
+# servers, so blocking goes on (the network DNS fallback, run/netdns); where
+# that does not work either, the redirect is held off; or, with falling
+# back off, this is only reported. Also called at each check while in the
+# fallback, so the network's servers failing too is found then.
+# shellcheck disable=SC2154  # _nd_net and _nd_dns are set by netdns_read (fallback.sh)
 health_report() {
+    _hr_ok=0; _hr_why=""
     if [ "$(opt NETWORK_FALLBACK)" = 1 ]; then
+        netdns_read
+        _h_netkey="$_nd_net $_nd_dns"
+        if [ -z "$_nd_dns" ]; then
+            _hr_why="no DNS servers found for this network"
+        elif [ "$(cat "$RUN/netdns" 2>/dev/null)" = "$_child $_nd_dns" ]; then
+            if health_probe || health_probe; then _hr_ok=1; fi
+        elif upstream_network $_nd_dns; then
+            # Switched: says so even if the probe below fails, so that
+            # netdns_end switches it back.
+            echo "$_child $_nd_dns" > "$RUN/netdns"
+            if health_probe || health_probe; then
+                _hr_ok=1
+                log "health: switched to the network's DNS servers ($_nd_dns)"
+            fi
+        else
+            _hr_why="Unbound did not take the network's DNS servers"
+        fi
+        [ "$_hr_ok" = 1 ] || [ -n "$_hr_why" ] || _hr_why="the network's DNS servers do not answer either"
+    fi
+    if [ "$_hr_ok" = 1 ]; then
+        rm -f "$RUN/bypass"
+        _h_said=""
+        # What failed before does not count again.
+        health_counters && { _h_m="$_hc_m"; _h_f="$_hc_f"; _h_e="$_hc_e"; }
+        _hm="Unbound cannot resolve names on this network ($HEALTH_WHY), so the network's DNS servers answer. Blocking still works, but DNSSEC is off and the network sees your lookups."
+    elif [ "$(opt NETWORK_FALLBACK)" = 1 ]; then
+        netdns_end
         echo "$_child" > "$RUN/bypass"
+        if [ "$_h_said" != "$_hr_why" ]; then
+            log "health: $_hr_why; redirect held off"
+            _h_said="$_hr_why"
+        fi
         _hm="Unbound cannot resolve names on this network ($HEALTH_WHY), so apps use the network's DNS, without blocking, until it can again."
     else
+        netdns_end
         rm -f "$RUN/bypass"
         _hm="Unbound cannot resolve names on this network ($HEALTH_WHY). DNS fails until it can again, as falling back to the network's DNS is off in Settings."
     fi
@@ -491,9 +529,10 @@ health_report() {
 }
 
 # health_clear: nothing to report (it resolves again, or the redirect was
-# turned off).
+# turned off). Unbound goes back to its own upstream.
 health_clear() {
-    _h_down=0; _h_m=0; _h_f=0; _h_e=0
+    netdns_end
+    _h_down=0; _h_m=0; _h_f=0; _h_e=0; _h_said=""
     rm -f "$RUN/bypass" "$RUN/health.error" "$RUN/recheck"
 }
 
@@ -501,9 +540,24 @@ health_clear() {
 # and the redirect is wanted, before the redirect is put in place.
 health_tick() {
     if [ "$_h_down" = 1 ] && [ -f "$RUN/recheck" ]; then _h_next=0; fi
+    # Another network, or other servers: looked at within a pass, not at the
+    # next check (dumpsys once every UNBOUND_POLL seconds).
+    if [ "$_h_down" = 1 ] && [ "$_now" -ge "$_h_netlook" ] && [ "$(opt NETWORK_FALLBACK)" = 1 ]; then
+        _h_netlook=$((_now + _poll))
+        netdns_read
+        [ "$_nd_net $_nd_dns" = "$_h_netkey" ] || _h_next=0
+    fi
     [ "$_now" -ge "$_h_next" ] || return 0
     if [ "$_h_down" = 1 ]; then
-        if health_probe; then
+        # In the fallback, Unbound itself asks the network's servers: the
+        # test Unbound tells whether it could resolve on its own again.
+        if netdns_switched; then
+            test_unbound_check; _ht=$?
+        else
+            health_probe; _ht=$?
+        fi
+        [ "$_stop" = 1 ] && return 0            # cut short: stopping
+        if [ "$_ht" = 0 ]; then
             health_clear
             # What failed before does not count again.
             health_counters && { _h_m="$_hc_m"; _h_f="$_hc_f"; _h_e="$_hc_e"; }
@@ -826,6 +880,7 @@ daemon_main() {
     watch_start
     uptime_now; _next_maint="$_now"
     _h_next=$((_now + ${UNBOUND_HEALTH:-60})); _h_quiet=0
+    _h_netlook=0; _h_netkey=""; _h_said=""
     while [ "$_stop" = 0 ] && [ ! -f "$RUN/stop" ] && ! module_off; do
         uptime_now
         _maint=0

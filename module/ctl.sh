@@ -118,9 +118,12 @@ status_json() {
         "$(json_num "$(cat "$BLOCK_COUNT" 2>/dev/null)")" "$(locked update && echo true || echo false)" \
         "$(json_num "$(setting_get LAST_UPDATE 0)")" "$(json_bool "$(setting_get LAST_UPDATE_OK 1)")"
     # Unbound runs but cannot resolve; "bypassed" while the redirect is
-    # held off for it.
-    printf '"bypassed":%s,"health_error":"%s",' "$([ -f "$RUN/bypass" ] && echo true || echo false)" \
-        "$(json_esc "$(cat "$RUN/health.error" 2>/dev/null)")"
+    # held off for it, "network_dns" while it forwards to the network's
+    # DNS servers instead.
+    _nd=""
+    read -r _ndp _nd 2>/dev/null < "$RUN/netdns"
+    printf '"bypassed":%s,"health_error":"%s","network_dns":"%s",' "$([ -f "$RUN/bypass" ] && echo true || echo false)" \
+        "$(json_esc "$(cat "$RUN/health.error" 2>/dev/null)")" "$(json_esc "$_nd")"
     printf '"refresh_hours":%s,"custom_refused":"%s","blocklist_error":"%s","error":"%s"}\n' \
         "$(json_num "$(setting_get REFRESH_HOURS 24)")" \
         "$(json_esc "$(cat "$RUN/custom.refused" 2>/dev/null)")" \
@@ -506,7 +509,8 @@ cmd_redirect() {
         _t=0
         while [ "$_t" -lt "$(( ${UNBOUND_PROBE_TIMEOUT:-10} + 10 ))" ]; do
             if redirect_active; then _is=1; else _is=0; fi
-            [ "$_is" = "$_want" ] && break
+            # Asked to look again (above): wait for that look too.
+            [ "$_is" = "$_want" ] && { [ "$_want" = 0 ] || [ ! -f "$RUN/recheck" ]; } && break
             # Without Unbound the redirect cannot come on; switching it off
             # never depends on Unbound, so keep waiting for that.
             [ "$_want" = 1 ] && ! unbound_running && break
@@ -514,7 +518,9 @@ cmd_redirect() {
             sleep 1; _t=$((_t + 1))
         done
     fi
-    if redirect_active; then echo "redirect: on"
+    if redirect_active; then
+        if [ -f "$RUN/netdns" ]; then echo "redirect: on, network DNS fallback (Unbound cannot resolve here)"
+        else echo "redirect: on"; fi
     elif [ "$_want" = 1 ] && [ -f "$RUN/bypass" ]; then echo "redirect: held off"
     else echo "redirect: off"; fi
 }
