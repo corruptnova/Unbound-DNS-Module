@@ -39,6 +39,8 @@ cat >> "$T/custom.conf" <<'EOF'
 server:
     local-data: "ok.ads.example.com. A 192.0.2.1"
     local-data: "ads.example.com. A 192.0.2.2"
+    # The network's DNS server in this test runs on 127.0.0.1.
+    do-not-query-localhost: no
 EOF
 printf 'B ads.example.com\nA ok.ads.example.com\nB other.test\n' | lists_merge "$T/blocklist.conf" "$T/count"
 
@@ -147,12 +149,41 @@ assert_ok "plain reload (Clear DNS cache) over unix socket" "$UCTL" -c "$T/contr
 assert_contains "still blocking after reload" "status: NXDOMAIN" "$(q ads.example.com A)"
 assert_contains "identity hidden" "status: REFUSED" "$(q id.server CH TXT)"
 
-# The network DNS fallback switches the upstream while Unbound runs, and back.
+# The network DNS fallback switches the upstream while Unbound runs, and
+# back, with the module's own calls. The network's DNS server here knows one
+# name and nothing of DNSSEC, like many routers: Unbound, which has the root
+# trust anchor, cannot validate through it.
 # (Going back to DNS-over-TLS, "forward_add +t", needs Unbound 1.20 or later.)
-"$UCTL" -c "$T/control.conf" forward_add +i . "127.0.0.1@$((PORT + 1))" >/dev/null && pass || fail "live: forward_add +i ."
-"$UCTL" -c "$T/control.conf" list_forwards | grep -q '^\. IN forward 127\.0\.0\.1' && pass || fail "live: forwarding"
-"$UCTL" -c "$T/control.conf" forward_remove +i . >/dev/null && pass || fail "live: forward_remove +i ."
-[ -z "$("$UCTL" -c "$T/control.conf" list_forwards)" ] && pass || fail "live: recursive again"
+ubctl() { "$UCTL" -c "$T/control.conf" "$@"; }
+cat > "$TMP/net.conf" <<EOF
+server:
+    interface: 127.0.0.1@$((PORT + 1))
+    username: ""
+    chroot: ""
+    directory: "$TMP"
+    pidfile: ""
+    do-daemonize: no
+    use-syslog: no
+    module-config: "iterator"
+    local-zone: "." static
+    local-data: "net.example.com. A 192.0.2.7"
+EOF
+"$UNBOUND" -d -c "$TMP/net.conf" > "$TMP/net.out" 2>&1 &
+NET=$!
+trap 'kill $UB $NET 2>/dev/null; rm -rf "$TMP"' EXIT
+i=0
+until [ "$(dig +time=1 +tries=1 @127.0.0.1 -p "$((PORT + 1))" +short net.example.com A 2>/dev/null)" = 192.0.2.7 ]; do
+    i=$((i + 1)); [ $i -gt 50 ] && { fail "the network's DNS server did not start: $(cat "$TMP/net.out")"; break; }
+    sleep 0.2
+done
+upstream_network "127.0.0.1@$((PORT + 1))" && pass || fail "live: switched to the network's DNS server"
+ubctl list_forwards | grep -q '^\. IN forward .*127\.0\.0\.1' && pass || fail "live: forwarding"
+assert_eq "live: answers through a network DNS server without DNSSEC" 192.0.2.7 "$(q +short net.example.com A)"
+assert_contains "live: still blocking through the network's DNS server" "status: NXDOMAIN" "$(q ads.example.com A)"
+upstream_restore && pass || fail "live: switched back"
+[ -z "$(ubctl list_forwards)" ] && pass || fail "live: recursive again"
+assert_eq "live: DNSSEC enforced again" no "$(ubctl get_option val-permissive-mode)"
+kill "$NET"; wait "$NET" 2>/dev/null
 
 # The supervisor's health probe (dropexec probe) against a real Unbound.
 CC="${CC:-$(command -v cc || command -v gcc || command -v clang)}"

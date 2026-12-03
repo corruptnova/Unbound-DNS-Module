@@ -71,13 +71,17 @@ stay blocked. The network sees the lookups, as it already does today.
 - **Live switching works in Unbound 1.26.2** (checked in its source,
   `daemon/remote.c`, and with a real Unbound 1.19.2):
   - `unbound-control forward_add +i . ADDR...` replaces the root forward
-    (or adds one in recursive mode); `+i` also adds `domain-insecure: "."`,
-    so nothing is DNSSEC-checked meanwhile.
+    (or adds one in recursive mode). (Erratum, found in review: `+i` adds
+    no `domain-insecure: "."` while the root trust anchor is loaded, so
+    the switch also sets `val-permissive-mode: yes`, and the way back sets
+    it as configured.)
   - Back to recursive: `forward_remove +i .`.
   - Back to DNS-over-TLS: `forward_add +t . ADDR#NAME...` then
     `insecure_remove .`. `+t` is new since 1.19 (Ubuntu's 1.19.2 refuses
     it), so the host test cannot cover this path.
   - No restart and no blocklist reload; the cache and counters stay.
+    (Erratum: any reload, such as a blocklist change or "Clear DNS cache",
+    drops the switch, so the supervisor makes it again after each.)
   - `list_forwards` drops the TLS names, so the way back is built from the
     module's own settings (as `write_options_conf` does), not read back.
 - **DNSSEC must be off while forwarding:** many routers strip DNSSEC data,

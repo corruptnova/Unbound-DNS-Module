@@ -680,6 +680,7 @@ fwd() { grep -c "^unbound-control forward_add +i \. $1\$" "$STUB_STATE/calls.log
 in_fallback() { [ -n "$(netdns)" ]; }
 calls_mark() { wc -l < "$STUB_STATE/calls.log"; }
 calls_after() { tail -n "+$(( $1 + 1 ))" "$STUB_STATE/calls.log"; }
+in_net() { [ "$(cat "$STUB_STATE/ub.forward" 2>/dev/null)" = "+i . 10.0.2.3 10.0.2.4" ]; }
 # into_fallback: a new supervisor; Unbound fails, the network's servers answer.
 into_fallback() {
     printf ' /10.0.2.3,/10.0.2.4 ' > "$STUB_STATE/dns-servers"
@@ -692,6 +693,8 @@ health_daemon
 echo none > "$STUB_STATE/probe"; counts 10 10
 wait_for 10 eval '[ "$(netdns)" = "10.0.2.3 10.0.2.4" ]' && pass || fail "fallback: switched to the network's DNS servers"
 assert_eq "fallback: forwarded once, DNSSEC off" 1 "$(fwd '10.0.2.3 10.0.2.4')"
+grep -q '^unbound-control set_option val-permissive-mode: yes$' "$STUB_STATE/calls.log" && pass \
+    || fail "fallback: DNSSEC failures let through"
 jump_present && pass || fail "fallback: the redirect stays"
 assert_contains "fallback: not held off" '"bypassed":false' "$(ctl status)"
 assert_contains "fallback: says why" "so the network's DNS servers answer. Blocking still works, but DNSSEC is off" "$(ctl status)"
@@ -699,7 +702,7 @@ new_log_has "health: switched to the network's DNS servers (10.0.2.3 10.0.2.4)" 
 wait_desc 5 "⚠ Network DNS fallback · Unbound cannot resolve here · $(blocked_now | sed 's/ blocked$/ still blocked/')" "module list: network DNS fallback"
 sleep 3
 grep -q '^dropexec probe .* 5336 ' "$STUB_STATE/calls.log" && pass || fail "fallback: checks ask the test Unbound"
-assert_eq "fallback: the main Unbound left alone between checks" 1 "$(fwd '10.0.2.3 10.0.2.4')"
+assert_eq "fallback: switched once across checks" 1 "$(grep -c "health: switched to the network's DNS servers" "$D/log/module.log")"
 assert_eq "fallback: redirect on says so" "redirect: on, network DNS fallback (Unbound cannot resolve here)" "$(ctl redirect on)"
 # The network's DNS fails too: held off, Unbound back to its own upstream.
 echo none > "$STUB_STATE/probe-network"; ctl redirect on >/dev/null
@@ -714,6 +717,7 @@ jump_present && pass || fail "fallback: redirect back on with the network's DNS"
 echo 3 > "$STUB_STATE/probe"; _m="$(calls_mark)"; ctl redirect on >/dev/null
 wait_for 10 eval 'not_bypassed && [ -z "$(netdns)" ]' && pass || fail "fallback: over once Unbound resolves"
 calls_after "$_m" | grep -q '^unbound-control forward_remove +i \.$' && pass || fail "fallback: recursive again"
+calls_after "$_m" | grep -q '^unbound-control set_option val-permissive-mode: no$' && pass || fail "fallback: DNSSEC enforced again"
 calls_after "$_m" | grep -q '^unbound-control flush_zone \.$' && pass || fail "fallback: cache flushed on the way back"
 jump_present && pass || fail "fallback: redirect still on afterwards"
 new_log_has "health: Unbound resolves again; all DNS goes to it" && pass || fail "fallback: end logged"
@@ -737,7 +741,32 @@ wait_for 3 eval '[ "$(fwd 192.168.1.1)" = 1 ] && [ "$(netdns)" = 192.168.1.1 ]' 
 into_fallback
 echo 3 > "$STUB_STATE/probe"; printf ' /192.168.5.1 ' > "$STUB_STATE/dns-servers"
 wait_for 3 eval '[ -z "$(netdns)" ] && not_bypassed' && pass || fail "fallback: a working network ends it within a pass"
+
+# A reload (a blocklist change, a cache clear) drops the switch to the
+# network's servers: made again within a pass, not at the next check.
+printf ' /10.0.2.3,/10.0.2.4 ' > "$STUB_STATE/dns-servers"; echo none > "$STUB_STATE/probe"
+into_fallback
+_m="$(calls_mark)"
+ctl block-add reload-test.example >/dev/null
+wait_for 5 eval 'in_net && calls_after "$_m" | grep -q "^unbound-control set_option val-permissive-mode: yes$"' && pass \
+    || fail "fallback: switched again after a blocklist change"
+ctl cache-clear >/dev/null
+wait_for 5 in_net && pass || fail "fallback: switched again after a cache clear"
+in_fallback && ! bypassed && jump_present && pass || fail "fallback: still in the fallback after reloads"
+ctl block-remove reload-test.example >/dev/null
+wait_for 5 in_net || fail "fallback: switched again after the block is removed"
+
+# No network for a moment (between two networks): the fallback goes on.
+echo none > "$STUB_STATE/default-network"; ctl redirect on >/dev/null
+sleep 2
+in_fallback && in_net && ! bypassed && pass || fail "fallback: kept while there is no network"
+rm -f "$STUB_STATE/default-network"
 export UNBOUND_HEALTH_RETRY=1
+
+# Lost some other way: made again at the next check.
+into_fallback
+rm -f "$STUB_STATE/ub.forward"; ctl redirect on >/dev/null
+wait_for 10 eval 'in_net && in_fallback && ! bypassed' && pass || fail "fallback: a lost switch made again at the next check"
 
 # Settings applied meanwhile restart Unbound: the new one is switched too.
 into_fallback

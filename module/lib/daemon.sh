@@ -347,7 +347,7 @@ reload_unbound() {
         _t=0
         # Asked while it reloads, Unbound answers once the reload is done.
         while [ "$_t" -le "${UNBOUND_START_TIMEOUT:-90}" ] && alive "$_rl" unbound; do
-            ubctl status >/dev/null 2>&1 && alive "$_rl" unbound && return 0
+            ubctl status >/dev/null 2>&1 && alive "$_rl" unbound && { netdns_reloaded; return 0; }
             sleep 1; _t=$((_t + 1))
         done
     fi
@@ -488,18 +488,17 @@ health_report() {
         _h_netkey="$_nd_net $_nd_dns"
         if [ -z "$_nd_dns" ]; then
             _hr_why="no DNS servers found for this network"
-        elif [ "$(cat "$RUN/netdns" 2>/dev/null)" = "$_child $_nd_dns" ]; then
-            if health_probe || health_probe; then _hr_ok=1; fi
-        elif upstream_network $_nd_dns; then
-            # Switched: says so even if the probe below fails, so that
-            # netdns_end switches it back.
-            echo "$_child $_nd_dns" > "$RUN/netdns"
-            if health_probe || health_probe; then
-                _hr_ok=1
-                log "health: switched to the network's DNS servers ($_nd_dns)"
-            fi
         else
-            _hr_why="Unbound did not take the network's DNS servers"
+            # Switched again at each check, as a reload drops it. Written
+            # first, so that netdns_end switches back a half-done switch too.
+            _hr_new=1; [ "$(cat "$RUN/netdns" 2>/dev/null)" = "$_child $_nd_dns" ] && _hr_new=0
+            echo "$_child $_nd_dns" > "$RUN/netdns"
+            if ! upstream_network $_nd_dns; then
+                _hr_why="Unbound did not take the network's DNS servers"
+            elif health_probe || health_probe; then
+                _hr_ok=1
+                [ "$_hr_new" = 0 ] || log "health: switched to the network's DNS servers ($_nd_dns)"
+            fi
         fi
         [ "$_hr_ok" = 1 ] || [ -n "$_hr_why" ] || _hr_why="the network's DNS servers do not answer either"
     fi
@@ -533,22 +532,30 @@ health_report() {
 health_clear() {
     netdns_end
     _h_down=0; _h_m=0; _h_f=0; _h_e=0; _h_said=""
-    rm -f "$RUN/bypass" "$RUN/health.error" "$RUN/recheck"
+    rm -f "$RUN/bypass" "$RUN/health.error" "$RUN/recheck" "$RUN/reloaded"
 }
 
 # health_tick: one look, when due. Called on each pass while Unbound runs
 # and the redirect is wanted, before the redirect is put in place.
 health_tick() {
+    [ -f "$RUN/reloaded" ] && netdns_reapply
     if [ "$_h_down" = 1 ] && [ -f "$RUN/recheck" ]; then _h_next=0; fi
     # Another network, or other servers: looked at within a pass, not at the
     # next check (dumpsys once every UNBOUND_POLL seconds).
     if [ "$_h_down" = 1 ] && [ "$_now" -ge "$_h_netlook" ] && [ "$(opt NETWORK_FALLBACK)" = 1 ]; then
         _h_netlook=$((_now + _poll))
         netdns_read
-        [ "$_nd_net $_nd_dns" = "$_h_netkey" ] || _h_next=0
+        [ -z "$_nd_net" ] || [ "$_nd_net $_nd_dns" = "$_h_netkey" ] || _h_next=0
     fi
     [ "$_now" -ge "$_h_next" ] || return 0
     if [ "$_h_down" = 1 ]; then
+        # No network (between two networks): nothing to find out, so all
+        # stays as it is, the fallback too, until the next check.
+        if ! health_network; then
+            rm -f "$RUN/recheck"
+            uptime_now; _h_next=$((_now + _h_wait))
+            return 0
+        fi
         # In the fallback, Unbound itself asks the network's servers: the
         # test Unbound tells whether it could resolve on its own again.
         if netdns_switched; then

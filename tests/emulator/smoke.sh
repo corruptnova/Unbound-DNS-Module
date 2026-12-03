@@ -298,6 +298,9 @@ wait_until 30 "a blocked name stays blocked (example.net)" unresolvable example.
 ctl block-remove example.net >/dev/null
 wait_until 30 "it resolves once unblocked (example.net)" resolves example.net
 wait_until 30 "ordinary names resolve through the network's DNS" resolves www.python.org
+# Each block edit reloaded Unbound, which drops the switch: made again.
+redirect_active && in_netdns && ok "network DNS fallback: kept through reloads" \
+    || bad "network DNS fallback after reloads: $(ctl status)"
 cut_unbound_except -D
 # Checks wait longer each time (up to 5 minutes); "redirect on" asks at once.
 ctl redirect on >/dev/null

@@ -489,6 +489,7 @@ _do_cache_clear() {
     unbound_running || die "Unbound is not running"
     stats_bank
     ubctl reload >/dev/null 2>&1 || die "Unbound did not reload"
+    netdns_reloaded
     rm -f "$RUN/cache.max"
     log "cache: cleared"
     printf '{"ok":true}\n'
