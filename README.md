@@ -22,8 +22,10 @@ behind on security fixes.
   none until the next list update; the WebUI says so.
 - **Health check:** if Unbound runs but cannot resolve names on a network
   (one that lets DNS through only to its own servers, or with a badly wrong
-  clock), apps use the network's DNS, without blocking, until Unbound can
-  again. The WebUI says so, and Settings can turn this off.
+  clock), it asks the network's DNS servers instead and keeps blocking, but
+  without DNSSEC, until it can resolve again. If those fail too, apps use
+  the network's DNS without blocking. The module list, the WebUI and a
+  notification say so, and Settings can turn this off.
 - **Blocklists:**
   - downloaded lists in hosts, domain, adblock, dnsmasq or Unbound format,
     refreshed daily;

@@ -52,10 +52,16 @@ case "$1" in
     stats_noreset) up && counters && cache ;;
     stats) up && counters && cache && zero; r=$?; echo "unbound-control $*" >> "$STUB_STATE/calls.log"; exit "$r" ;;
     flush_infra|flush_bogus) up && echo ok ;;
-    reload) up && zero && echo 0 > "$STUB_STATE/ub.cached" && echo ok && unloadable ;;
-    reload_keep_cache) up && zero && echo ok && unloadable ;;
+    # Like the real one, a reload also drops what was switched while it ran.
+    reload) up && zero && echo 0 > "$STUB_STATE/ub.cached" && rm -f "$STUB_STATE/ub.forward" && echo ok && unloadable ;;
+    reload_keep_cache) up && zero && rm -f "$STUB_STATE/ub.forward" && echo ok && unloadable ;;
     get_option)
         case "$2" in msg-cache-size) echo 8388608 ;; rrset-cache-size) echo 16777216 ;; *) exit 1 ;; esac ;;
     log_reopen) up && echo ok ;;
+    # The upstream, switched while Unbound runs: $STUB_STATE/ub.forward holds
+    # what forward_add was given; none means the configured one.
+    forward_add) up && { shift; echo "$*" > "$STUB_STATE/ub.forward"; } && echo ok ;;
+    forward_remove) up && [ ! -f "$STUB_STATE/forward-remove-fails" ] && rm -f "$STUB_STATE/ub.forward" && echo ok ;;
+    insecure_remove|flush_zone|flush_negative|set_option) up && echo ok ;;
     *) exit 1 ;;
 esac

@@ -18,6 +18,7 @@ ALLOW="$LISTS/allow.list"
 OWN_BLOCK="$LISTS/block.list"
 SETTINGS="$DATA/settings.conf"
 CONF="$DATA/unbound.conf"
+TEST_CONF="$DATA/test.conf"
 CTRL_CONF="$DATA/control.conf"
 BLOCK_CONF="$DATA/blocklist.conf"
 BLOCK_COUNT="$DATA/blocklist.count"
@@ -28,6 +29,7 @@ UBLOG="$LOGDIR/unbound.log"
 UB_UID=3003                # "inet": network access on paranoid-network kernels
 DL_UID=9999                # "nobody": list downloads (curl) run as this user
 UB_PORT=5335
+TEST_PORT=5336             # the test Unbound of the network DNS fallback (fallback.sh)
 TAB="$(printf '\t')"
 NL='
 '

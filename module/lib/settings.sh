@@ -75,6 +75,16 @@ preset_forwarders() {
     esac
 }
 
+# configured_forwarders: the DNS-over-TLS servers options.conf forwards to
+# for the current RESOLVER, one per line (nothing for recursive).
+configured_forwarders() {
+    _cf="$(opt RESOLVER)"
+    [ "$_cf" != recursive ] || return 0
+    preset_forwarders "$_cf" | while read -r _f; do
+        valid_forwarder "$_f" && echo "$_f"
+    done
+}
+
 resolver_label() {
     case "$1" in
         recursive) echo "Recursive (on this phone)" ;;
@@ -140,9 +150,7 @@ write_options_conf() {
             echo "forward-zone:"
             echo '    name: "."'
             echo "    forward-tls-upstream: yes"
-            preset_forwarders "$_resolver" | while read -r _f; do
-                valid_forwarder "$_f" && echo "    forward-addr: $_f"
-            done
+            configured_forwarders | while read -r _f; do echo "    forward-addr: $_f"; done
         fi
     } > "$OPTIONS_CONF.tmp" && mv -f "$OPTIONS_CONF.tmp" "$OPTIONS_CONF"
     chown 0:"$UB_UID" "$OPTIONS_CONF" 2>/dev/null

@@ -18,6 +18,7 @@ UNBOUND_MODDIR="${UNBOUND_MODDIR:-$(cd "${0%/*}" && pwd)}"
 . "$LIB_DIR/redirect.sh"
 . "$LIB_DIR/settings.sh"
 . "$LIB_DIR/daemon.sh"
+. "$LIB_DIR/fallback.sh"
 umask 022
 
 usage() {
@@ -117,9 +118,12 @@ status_json() {
         "$(json_num "$(cat "$BLOCK_COUNT" 2>/dev/null)")" "$(locked update && echo true || echo false)" \
         "$(json_num "$(setting_get LAST_UPDATE 0)")" "$(json_bool "$(setting_get LAST_UPDATE_OK 1)")"
     # Unbound runs but cannot resolve; "bypassed" while the redirect is
-    # held off for it.
-    printf '"bypassed":%s,"health_error":"%s",' "$([ -f "$RUN/bypass" ] && echo true || echo false)" \
-        "$(json_esc "$(cat "$RUN/health.error" 2>/dev/null)")"
+    # held off for it, "network_dns" while it forwards to the network's
+    # DNS servers instead.
+    _nd=""
+    read -r _ndp _nd 2>/dev/null < "$RUN/netdns"
+    printf '"bypassed":%s,"health_error":"%s","network_dns":"%s",' "$([ -f "$RUN/bypass" ] && echo true || echo false)" \
+        "$(json_esc "$(cat "$RUN/health.error" 2>/dev/null)")" "$(json_esc "$_nd")"
     printf '"refresh_hours":%s,"custom_refused":"%s","blocklist_error":"%s","error":"%s"}\n' \
         "$(json_num "$(setting_get REFRESH_HOURS 24)")" \
         "$(json_esc "$(cat "$RUN/custom.refused" 2>/dev/null)")" \
@@ -195,11 +199,12 @@ regenerate() {
 # answers (with the redirect back, if enabled). Fails early if it cannot start.
 restart_and_wait() {
     _mark="$(wc -l < "$MODLOG" 2>/dev/null)"
+    _lim="$(apply_timeout)"
     touch "$RUN/restart"
     stop_unbound
     wake_daemon
     _t=0
-    while [ "$_t" -lt "${UNBOUND_APPLY_TIMEOUT:-30}" ]; do
+    while [ "$_t" -lt "$_lim" ]; do
         if unbound_running && ubctl status >/dev/null 2>&1; then
             redirect_settled && return 0
         fi
@@ -485,6 +490,7 @@ _do_cache_clear() {
     unbound_running || die "Unbound is not running"
     stats_bank
     ubctl reload >/dev/null 2>&1 || die "Unbound did not reload"
+    netdns_reloaded
     rm -f "$RUN/cache.max"
     log "cache: cleared"
     printf '{"ok":true}\n'
@@ -505,7 +511,8 @@ cmd_redirect() {
         _t=0
         while [ "$_t" -lt "$(( ${UNBOUND_PROBE_TIMEOUT:-10} + 10 ))" ]; do
             if redirect_active; then _is=1; else _is=0; fi
-            [ "$_is" = "$_want" ] && break
+            # Asked to look again (above): wait for that look too.
+            [ "$_is" = "$_want" ] && { [ "$_want" = 0 ] || [ ! -f "$RUN/recheck" ]; } && break
             # Without Unbound the redirect cannot come on; switching it off
             # never depends on Unbound, so keep waiting for that.
             [ "$_want" = 1 ] && ! unbound_running && break
@@ -513,7 +520,9 @@ cmd_redirect() {
             sleep 1; _t=$((_t + 1))
         done
     fi
-    if redirect_active; then echo "redirect: on"
+    if redirect_active; then
+        if [ -f "$RUN/netdns" ]; then echo "redirect: on, network DNS fallback (Unbound cannot resolve here)"
+        else echo "redirect: on"; fi
     elif [ "$_want" = 1 ] && [ -f "$RUN/bypass" ]; then echo "redirect: held off"
     else echo "redirect: off"; fi
 }
@@ -528,6 +537,7 @@ cmd_stop() {
     # Whatever happened above, leave the phone with working DNS.
     redirect_remove
     stop_unbound
+    test_unbound_stop
     health_clear
     rm -f "$RUN/daemon.pid"
     echo stopped

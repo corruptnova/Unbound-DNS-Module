@@ -101,7 +101,7 @@
         <h2 id="net-title">Network and blocking</h2>
         <label class="toggle"><span>Use IPv6 to reach DNS servers<span class="muted small block">Turn off if IPv6 on your network is broken.</span></span>
           <span class="switch"><input type="checkbox" name="UPSTREAM_IPV6"><span></span></span></label>
-        <label class="toggle"><span>Fall back to the network's DNS<span class="muted small block">When Unbound cannot resolve names on a network (one that allows only its own DNS servers, or with a wrong clock), apps use the network's DNS, without blocking, until it can again. Off: DNS fails instead.</span></span>
+        <label class="toggle"><span>Fall back to the network's DNS<span class="muted small block">When Unbound cannot resolve names on a network (one that allows only its own DNS servers, or with a wrong clock), it asks the network's DNS servers instead, still blocking but without DNSSEC. If those fail too, apps use the network's DNS without blocking. Off: DNS fails instead.</span></span>
           <span class="switch"><input type="checkbox" name="NETWORK_FALLBACK"><span></span></span></label>
         <label class="toggle"><span>Notify about lasting problems<span class="muted small block">An Android notification (from the Shell app) when Unbound keeps failing to start, cannot resolve on a network for 10 minutes, cannot load the blocklist, or a list fails to download for a day. Android 10 and later.</span></span>
           <span class="switch"><input type="checkbox" name="NOTIFY"><span></span></span></label>

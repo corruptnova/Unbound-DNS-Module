@@ -15,6 +15,7 @@ export STUB_STATE="$TMP/state"
 export UNBOUND_MODDIR="$MOD" UNBOUND_DATA="$TMP/data" UNBOUND_APPDATA="$TMP/appdata"
 export UNBOUND_NO_BUSYBOX_REEXEC=1 UNBOUND_POLL=1 UNBOUND_START_TIMEOUT=5 UNBOUND_APPLY_TIMEOUT=10
 export UNBOUND_IF_INET6="$TMP/if_inet6" UNBOUND_CA_BUNDLE="$TMP/ca.pem"
+export UNBOUND_PROC_NET_UDP="$STUB_STATE/proc_net_udp"
 mkdir -p "$TMP/cg/v2" "$TMP/cg/acct"; : > "$TMP/cg/v2/cgroup.procs"; : > "$TMP/cg/acct/cgroup.procs"
 export UNBOUND_CGROUPS="$TMP/cg/v2 $TMP/cg/acct $TMP/cg/missing"
 export PATH="$TESTS_DIR/stubs:$PATH"
@@ -224,6 +225,51 @@ assert_eq "counts with thousands separators" "0 7 999 1,000 12,345 312,456 1,234
     "$( . "$MOD/lib/common.sh"; . "$MOD/lib/daemon.sh"
         for n in 0 7 999 1000 12345 312456 1234567; do thousands "$n"; printf '%s ' "$_tg"; done | sed 's/ $//')"
 
+# --- the network's DNS servers, read from dumpsys ----------------------------------
+# The stub also lists a second network (192.0.2.99), which must never be read.
+# shellcheck disable=SC2154  # _nd_net and _nd_dns are set by netdns_read (fallback.sh)
+nd() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/daemon.sh"; . "$MOD/lib/fallback.sh"; netdns_read; echo "rc=$? net=$_nd_net dns=$_nd_dns" ); }
+printf ' /10.0.2.3,/10.0.2.4 ' > "$STUB_STATE/dns-servers"
+assert_eq "network DNS: Android 14 format" "rc=0 net=100 dns=10.0.2.3 10.0.2.4" "$(nd)"
+printf '10.0.2.3' > "$STUB_STATE/dns-servers"
+assert_eq "network DNS: without slashes" "rc=0 net=100 dns=10.0.2.3" "$(nd)"
+printf ' /10.0.0.1,/10.0.0.2,/10.0.0.3,/10.0.0.4,/10.0.0.5 ' > "$STUB_STATE/dns-servers"
+assert_eq "network DNS: at most four" "rc=0 net=100 dns=10.0.0.1 10.0.0.2 10.0.0.3 10.0.0.4" "$(nd)"
+printf ' /fe80::1%%wlan0,/2001:db8::53,/10.0.2.3 ' > "$STUB_STATE/dns-servers"
+assert_eq "network DNS: IPv6 kept, link-local left out" "rc=0 net=100 dns=2001:db8::53 10.0.2.3" "$(nd)"
+assert_eq "network DNS: IPv6 left out when IPv6 is off" "rc=0 net=100 dns=10.0.2.3" "$(UNBOUND_IF_INET6=/nonexistent nd)"
+printf ' /fe80::1%%wlan0 ' > "$STUB_STATE/dns-servers"
+assert_eq "network DNS: only link-local: none" "rc=1 net=100 dns=" "$(nd)"
+printf 'garbage' > "$STUB_STATE/dns-servers"
+assert_eq "network DNS: unknown format: none" "rc=1 net=100 dns=" "$(nd)"
+rm -f "$STUB_STATE/dns-servers"
+assert_eq "network DNS: no DnsAddresses: none" "rc=1 net=100 dns=" "$(nd)"
+echo none > "$STUB_STATE/default-network"
+assert_eq "network DNS: no default network" "rc=1 net= dns=" "$(nd)"
+rm -f "$STUB_STATE/default-network"
+
+# --- switching Unbound's upstream while it runs --------------------------------------
+# A stand-in for a running Unbound: the fake unbound-control only checks the pid.
+up_net() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/daemon.sh"; . "$MOD/lib/fallback.sh"; "$@" ); }
+sleep 300 & echo $! > "$STUB_STATE/unbound.pid"
+up_net upstream_network 10.0.2.3 10.0.2.4 && pass || fail "upstream to the network: ok"
+assert_eq "forwarded with DNSSEC off" "+i . 10.0.2.3 10.0.2.4" "$(cat "$STUB_STATE/ub.forward")"
+up_net upstream_restore && pass || fail "restore (recursive): ok"
+[ ! -e "$STUB_STATE/ub.forward" ] && pass || fail "recursive again"
+assert_eq "restore (recursive): commands" \
+    "unbound-control forward_remove +i .|unbound-control set_option val-permissive-mode: no|unbound-control flush_zone .|unbound-control flush_bogus|unbound-control flush_negative|" \
+    "$(tail -n 5 "$STUB_STATE/calls.log" | tr '\n' '|')"
+ctl settings-apply RESOLVER=quad9 >/dev/null
+up_net upstream_network 10.0.2.3 && up_net upstream_restore
+assert_contains "restore (DNS-over-TLS)" "unbound-control forward_add +t . 9.9.9.9@853#dns.quad9.net 149.112.112.112@853#dns.quad9.net 2620:fe::fe@853#dns.quad9.net 2620:fe::9@853#dns.quad9.net" "$(cat "$STUB_STATE/calls.log")"
+assert_eq "DNSSEC on again (DNS-over-TLS)" "unbound-control insecure_remove ." "$(grep -A1 '^unbound-control forward_add +t' "$STUB_STATE/calls.log" | tail -n 1)"
+ctl settings-apply RESOLVER=recursive >/dev/null
+kill "$(cat "$STUB_STATE/unbound.pid")"; wait "$(cat "$STUB_STATE/unbound.pid")" 2>/dev/null
+rm -f "$STUB_STATE/unbound.pid" "$STUB_STATE/ub.forward"
+# Unbound not running: both fail.
+up_net upstream_network 10.0.2.3 && fail "upstream without Unbound" || pass
+up_net upstream_restore && fail "restore without Unbound" || pass
+
 # --- daemon: start, redirect, private DNS ----------------------------------------
 # Left by the SELinux test builds: cleaned up at start.
 mkdir -p "$D/log" "$D/run"
@@ -329,7 +375,7 @@ assert_eq "previous count back" "$good_count" "$(cat "$D/blocklist.count")"
 json="$(ctl status)"
 assert_json "status json after a rollback" "$json"
 assert_contains "status reports the rollback" '"blocklist_error":"Unbound could not load the new blocklist' "$json"
-wait_desc 5 "$RUNNING · $(blocked_now); the new blocklist did not load · Last list update failed" \
+wait_desc 5 "⚠ $RUNNING · $(blocked_now); the new blocklist did not load · Last list update failed" \
     "module list: the new blocklist did not load"
 new_log_has "lists: Unbound could not load the new blocklist" && pass || fail "rollback logged"
 # A blocklist that loads ends the report.
@@ -377,7 +423,7 @@ bl_before="$(cat "$D/blocklist.conf")"
 log_mark="$(wc -l < "$D/log/module.log")"
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 grep -q "unbound: failed to start" "$D/log/module.log" && pass || fail "start failure logged"
-wait_desc 5 "Not running · Unbound does not start, so apps use the network's DNS" "module list: not running"
+wait_desc 5 "⚠ Not running · Unbound does not start, so apps use the network's DNS" "module list: not running"
 sleep 2
 jump_absent && pass || fail "no redirect while unbound cannot start"
 assert_contains "status shows error" "syntax error" "$(ctl status)"
@@ -417,7 +463,7 @@ wait_for 15 jump_present && pass || fail "Unbound and the redirect up with the l
 assert_eq "last loaded blocklist in use" "$good_conf" "$(cat "$D/blocklist.conf")"
 assert_eq "last loaded count in use" "$good_count" "$(cat "$D/blocklist.count")"
 assert_contains "start fallback reported" '"blocklist_error":"Unbound could not load the new blocklist' "$(ctl status)"
-wait_desc 5 "$RUNNING · $(blocked_now); the new blocklist did not load" "module list: started with the last blocklist it loaded"
+wait_desc 5 "⚠ $RUNNING · $(blocked_now); the new blocklist did not load" "module list: started with the last blocklist it loaded"
 assert_ok "edit that loads" ctl block-remove too-big.example
 assert_contains "report gone once one loads" '"blocklist_error":""' "$(ctl status)"
 # The blocklist Unbound last loaded no longer fits (as if less memory were
@@ -430,7 +476,7 @@ wait_for 15 jump_present && pass || fail "Unbound and the redirect up without a 
 assert_eq "runs without a blocklist" "0" "$(cat "$D/blocklist.count")"
 assert_eq "empty blocklist" "server:" "$(cat "$D/blocklist.conf")"
 assert_contains "running without one reported" '"blocklist_error":"Unbound could not start with the blocklist' "$(ctl status)"
-wait_desc 5 "$RUNNING · Not blocking: the blocklist did not load" "module list: running without a blocklist"
+wait_desc 5 "⚠ $RUNNING · Not blocking: the blocklist did not load" "module list: running without a blocklist"
 rm -f "$STUB_STATE/max-zones"
 assert_ok "rebuild once it fits" ctl rebuild
 assert_eq "blocklist back" "$good_conf" "$(cat "$D/blocklist.conf")"
@@ -470,6 +516,48 @@ ctl rebuild >/dev/null 2>&1
 [ ! -e "$D/run/blocklist.held" ] && [ ! -e "$D/run/blocklist.held.count" ] && pass \
     || fail "a rebuild drops a held blocklist"
 assert_eq "rebuilt blocklist kept" "$full_conf" "$(cat "$D/blocklist.conf")"
+
+# --- the test Unbound: does normal resolving work on this network? -----------------
+# A second Unbound on port 5336, without control or blocklist, stopped after
+# each check. The fake one answers the probe only while it runs.
+tu() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/daemon.sh"; . "$MOD/lib/fallback.sh"; "$@" ); }
+test_ub() { pgrep -f "unbound -d -c $D/test\\.conf" >/dev/null; }
+tu write_test_conf
+grep -q 'control\.conf\|blocklist\.conf' "$D/test.conf" && fail "test config: no control or blocklist" || pass
+grep -q 'include: ".*/test-runtime\.conf"' "$D/test.conf" && pass || fail "test config: its own interface"
+grep -q 'trust-anchor-file: ".*/test-root\.key"' "$D/test.conf" && ! grep -q 'auto-trust-anchor-file' "$D/test.conf" && pass || fail "test config: read-only anchor"
+grep -q '^    interface: 127\.0\.0\.1@5336$' "$D/test-runtime.conf" && pass || fail "test config: port 5336"
+grep -q '^    interface: ::1@5336$' "$D/test-runtime.conf" && pass || fail "test config: ::1 like the main one"
+assert_eq "test config: the main one's do-ip6" "$(grep do-ip6 "$D/runtime.conf")" "$(grep do-ip6 "$D/test-runtime.conf")"
+assert_eq "test config: anchor copied" "$(cat "$D/var/root.key")" "$(cat "$D/test-root.key")"
+assert_eq "test config: modes" "640 640 640" "$(stat -c %a "$D/test.conf" "$D/test-runtime.conf" "$D/test-root.key" | tr '\n' ' ' | sed 's/ $//')"
+grep -q 'custom\.conf' "$D/test.conf" && pass || fail "test config: custom.conf used, like the main one"
+echo 3 > "$STUB_STATE/probe"
+_m="$(wc -l < "$STUB_STATE/calls.log")"
+tu test_unbound_check && pass || fail "test Unbound answers"
+tail -n "+$((_m + 1))" "$STUB_STATE/calls.log" | grep -q '^dropexec probe .* 5336 ' && pass || fail "asked on port 5336"
+tail -n "+$((_m + 1))" "$STUB_STATE/calls.log" | grep -q '^unbound-control flush_' && fail "nothing flushed for a fresh test Unbound" || pass
+[ ! -e "$D/run/test-unbound.pid" ] && ! test_ub && pass || fail "test Unbound stopped after the check"
+echo none > "$STUB_STATE/probe"
+tu test_unbound_check && fail "test Unbound cannot resolve" || pass
+! test_ub && pass || fail "test Unbound that cannot resolve stopped"
+echo 3 > "$STUB_STATE/probe"; echo 30 > "$STUB_STATE/test-start-delay"
+start=$(date +%s); UNBOUND_TEST_START_TIMEOUT=2 tu test_unbound_check && fail "slow start counts as not resolving" || pass
+[ $(( $(date +%s) - start )) -le 6 ] && pass || fail "slow start given up after the timeout"
+! test_ub && pass || fail "slow test Unbound stopped"
+rm -f "$STUB_STATE/test-start-delay"
+# A test Unbound left by a crash is stopped when the supervisor starts.
+sh "$MOD/bin/unbound" -d -c "$D/test.conf" & echo $! > "$D/run/test-unbound.pid"
+wait_for 5 test -f "$STUB_STATE/unbound-test.pid"
+ctl start >/dev/null; wait_for 10 jump_present
+wait_for 5 eval '! test_ub' && pass || fail "leftover test Unbound stopped at start"
+[ ! -e "$D/run/test-unbound.pid" ] && pass || fail "leftover's pid file removed"
+ctl stop >/dev/null
+# A process with that pid that is not a test Unbound is left alone.
+sleep 300 & echo $! > "$D/run/test-unbound.pid"; other=$!
+tu test_unbound_stop
+kill -0 "$other" 2>/dev/null && pass || fail "a pid that is not a test Unbound is not killed"
+kill "$other"; wait "$other" 2>/dev/null
 
 # --- daemon: Unbound running but unable to resolve ---------------------------------
 # Counters are read every second here. counts MISS SERVFAIL sets Unbound's
@@ -515,7 +603,7 @@ assert_eq "asked again only after a while when it answered" "$p1" "$(probes)"
 health_daemon
 echo none > "$STUB_STATE/probe"; counts 10 10
 wait_for 10 bypassed && pass || fail "Unbound cannot resolve: redirect held off"
-wait_desc 5 "Using the network's DNS · Unbound cannot resolve on this network" "module list: held off"
+wait_desc 5 "⚠ Not blocking · Unbound cannot resolve on this network, so apps use the network's DNS" "module list: held off"
 jump_absent && pass || fail "no redirect while Unbound cannot resolve"
 st="$(ctl status)"
 assert_json "status while held off" "$st"
@@ -546,7 +634,7 @@ wait_for 10 jump_present && pass || fail "redirect back with falling back off"
 st="$(ctl status)"
 assert_contains "not held off with falling back off" '"bypassed":false' "$st"
 assert_contains "still reported" "DNS fails until it can again, as falling back to the network's DNS is off" "$st"
-wait_desc 5 "Cannot resolve on this network · DNS lookups fail until Unbound can resolve" "module list: cannot resolve, falling back off"
+wait_desc 5 "⚠ Cannot resolve on this network · DNS lookups fail until Unbound can resolve" "module list: cannot resolve, falling back off"
 echo 3 > "$STUB_STATE/probe"
 # After this many failed probes the next one can be over 10 s away (each
 # wait doubles); "redirect on" asks at once.
@@ -580,6 +668,221 @@ jump_present && not_bypassed && pass || fail "without a network, the redirect st
 rm -f "$STUB_STATE/default-network"; echo 3 > "$STUB_STATE/probe"
 ctl stop >/dev/null
 unset UNBOUND_HEALTH UNBOUND_HEALTH_RETRY
+
+# --- daemon: network DNS fallback ---------------------------------------------------
+# Unbound cannot resolve, but the network's DNS servers answer: Unbound
+# forwards to them, so blocking goes on, and a test Unbound checks when it
+# could resolve on its own again. Each check waits twice as long as the one
+# before, so "redirect on" is used to ask at once.
+export UNBOUND_HEALTH=1 UNBOUND_HEALTH_RETRY=1
+netdns() { ctl status | sed -n 's/.*"network_dns":"\([^"]*\)".*/\1/p'; }
+fwd() { grep -c "^unbound-control forward_add +i \. $1\$" "$STUB_STATE/calls.log"; }
+# In it once Unbound answered through the network's servers (run/netdns is
+# written just before the switch).
+in_fallback() { ctl status | grep -q '"health_error":"[^"]*so the network.s DNS servers answer[^"]*","network_dns":"[^"]'; }
+calls_mark() { wc -l < "$STUB_STATE/calls.log"; }
+calls_after() { tail -n "+$(( $1 + 1 ))" "$STUB_STATE/calls.log"; }
+in_net() { [ "$(cat "$STUB_STATE/ub.forward" 2>/dev/null)" = "+i . 10.0.2.3 10.0.2.4" ]; }
+# switched_new OLDPID: Unbound was restarted (a new one starts with its own
+# upstream), and the new one is switched.
+switched_new() {
+    _sn="$(cat "$STUB_STATE/unbound.pid" 2>/dev/null)"
+    [ -n "$_sn" ] && [ "$_sn" != "$1" ] && in_net && [ "$(cut -d' ' -f1 "$D/run/netdns" 2>/dev/null)" = "$_sn" ]
+}
+# into_fallback: a new supervisor; Unbound fails, the network's servers answer.
+into_fallback() {
+    printf ' /10.0.2.3,/10.0.2.4 ' > "$STUB_STATE/dns-servers"
+    health_daemon
+    echo none > "$STUB_STATE/probe"; counts 10 10
+    wait_for 10 in_fallback || fail "into the fallback (log: $(tail -n 3 "$D/log/module.log"))"
+}
+printf ' /10.0.2.3,/10.0.2.4 ' > "$STUB_STATE/dns-servers"
+health_daemon
+echo none > "$STUB_STATE/probe"; counts 10 10
+wait_for 10 eval '[ "$(netdns)" = "10.0.2.3 10.0.2.4" ]' && pass || fail "fallback: switched to the network's DNS servers"
+assert_eq "fallback: forwarded once, DNSSEC off" 1 "$(fwd '10.0.2.3 10.0.2.4')"
+grep -q '^unbound-control set_option val-permissive-mode: yes$' "$STUB_STATE/calls.log" && pass \
+    || fail "fallback: DNSSEC failures let through"
+jump_present && pass || fail "fallback: the redirect stays"
+assert_contains "fallback: not held off" '"bypassed":false' "$(ctl status)"
+assert_contains "fallback: says why" "so the network's DNS servers answer. Blocking still works, but DNSSEC is off" "$(ctl status)"
+new_log_has "health: switched to the network's DNS servers (10.0.2.3 10.0.2.4)" && pass || fail "fallback: logged"
+wait_desc 5 "⚠ Network DNS fallback · Unbound cannot resolve here · $(blocked_now | sed 's/ blocked$/ still blocked/')" "module list: network DNS fallback"
+sleep 3
+grep -q '^dropexec probe .* 5336 ' "$STUB_STATE/calls.log" && pass || fail "fallback: checks ask the test Unbound"
+assert_eq "fallback: switched once across checks" 1 "$(grep -c "health: switched to the network's DNS servers" "$D/log/module.log")"
+assert_eq "fallback: redirect on says so" "redirect: on, network DNS fallback (Unbound cannot resolve here)" "$(ctl redirect on)"
+# The network's DNS fails too: held off, Unbound back to its own upstream.
+echo none > "$STUB_STATE/probe-network"; ctl redirect on >/dev/null
+wait_for 10 bypassed && pass || fail "fallback: held off when the network's DNS fails too"
+grep -q '^unbound-control forward_remove +i \.$' "$STUB_STATE/calls.log" && pass || fail "fallback: switched back before holding off"
+assert_eq "fallback: no servers in use while held off" "" "$(netdns)"
+new_log_has "health: the network's DNS servers do not answer either; redirect held off" && pass || fail "held off logged"
+echo 3 > "$STUB_STATE/probe-network"; ctl redirect on >/dev/null
+wait_for 10 in_fallback && pass || fail "fallback: back to the network's DNS once it answers"
+jump_present && pass || fail "fallback: redirect back on with the network's DNS"
+# Normal resolving back: restored, cache flushed.
+echo 3 > "$STUB_STATE/probe"; _m="$(calls_mark)"; ctl redirect on >/dev/null
+wait_for 10 eval 'not_bypassed && [ -z "$(netdns)" ]' && pass || fail "fallback: over once Unbound resolves"
+calls_after "$_m" | grep -q '^unbound-control forward_remove +i \.$' && pass || fail "fallback: recursive again"
+calls_after "$_m" | grep -q '^unbound-control set_option val-permissive-mode: no$' && pass || fail "fallback: DNSSEC enforced again"
+calls_after "$_m" | grep -q '^unbound-control flush_zone \.$' && pass || fail "fallback: cache flushed on the way back"
+jump_present && pass || fail "fallback: redirect still on afterwards"
+new_log_has "health: Unbound resolves again; all DNS goes to it" && pass || fail "fallback: end logged"
+# A recheck asked for just as Unbound resolved again is not waited for.
+touch "$D/run/recheck"; _s="$(date +%s)"
+assert_eq "redirect on: a stale recheck" "redirect: on" "$(ctl redirect on)"
+[ $(( $(date +%s) - _s )) -le 5 ] && pass || fail "redirect on: a stale recheck is not waited for"
+
+# No DNS servers listed for the network: held off, as before.
+rm -f "$STUB_STATE/dns-servers"
+health_daemon
+_m="$(calls_mark)"
+echo none > "$STUB_STATE/probe"; counts 10 10
+wait_for 10 bypassed && pass || fail "fallback: no DNS servers found: held off"
+assert_eq "fallback: no DNS servers found: none in use" "" "$(netdns)"
+calls_after "$_m" | grep -q '^unbound-control forward_add' && fail "fallback: no DNS servers found: not switched" || pass
+new_log_has "health: no DNS servers found for this network; redirect held off" && pass || fail "fallback: no DNS servers found: logged"
+
+# A new network (or new servers) is looked at within a pass, not at the
+# next check (30 s away here).
+export UNBOUND_HEALTH_RETRY=30
+into_fallback
+printf ' /192.168.1.1 ' > "$STUB_STATE/dns-servers"
+wait_for 3 eval '[ "$(fwd 192.168.1.1)" = 1 ] && [ "$(netdns)" = 192.168.1.1 ]' && pass || fail "fallback: new network's servers used"
+into_fallback
+echo 3 > "$STUB_STATE/probe"; printf ' /192.168.5.1 ' > "$STUB_STATE/dns-servers"
+wait_for 3 eval '[ -z "$(netdns)" ] && not_bypassed' && pass || fail "fallback: a working network ends it within a pass"
+
+# A reload (a blocklist change, a cache clear) drops the switch to the
+# network's servers: made again within a pass, not at the next check.
+printf ' /10.0.2.3,/10.0.2.4 ' > "$STUB_STATE/dns-servers"; echo none > "$STUB_STATE/probe"
+into_fallback
+_m="$(calls_mark)"
+ctl block-add reload-test.example >/dev/null
+wait_for 5 eval 'in_net && calls_after "$_m" | grep -q "^unbound-control set_option val-permissive-mode: yes$"' && pass \
+    || fail "fallback: switched again after a blocklist change"
+ctl cache-clear >/dev/null
+wait_for 5 in_net && pass || fail "fallback: switched again after a cache clear"
+in_fallback && ! bypassed && jump_present && pass || fail "fallback: still in the fallback after reloads"
+ctl block-remove reload-test.example >/dev/null
+wait_for 5 in_net || fail "fallback: switched again after the block is removed"
+
+# No network for a moment (between two networks): the fallback goes on.
+echo none > "$STUB_STATE/default-network"; ctl redirect on >/dev/null
+sleep 2
+in_fallback && in_net && ! bypassed && pass || fail "fallback: kept while there is no network"
+rm -f "$STUB_STATE/default-network"
+export UNBOUND_HEALTH_RETRY=1
+
+# Lost some other way: made again at the next check, never held off.
+into_fallback
+log_mark="$(wc -l < "$D/log/module.log")"
+rm -f "$STUB_STATE/ub.forward"; ctl redirect on >/dev/null
+wait_for 10 eval 'in_net && in_fallback && ! bypassed' && ! new_log_has "redirect held off" && pass \
+    || fail "fallback: a lost switch made again at the next check"
+
+# Settings applied meanwhile restart Unbound: the new one is switched too.
+into_fallback
+_ub="$(cat "$STUB_STATE/unbound.pid")"
+assert_contains "fallback: settings applied" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
+wait_for 10 eval 'switched_new "$_ub" && in_fallback && jump_present' && pass \
+    || fail "fallback: switched again after a restart"
+_ub="$(cat "$STUB_STATE/unbound.pid")"
+assert_contains "fallback: resolver changed" '"applied":true' "$(ctl settings-apply RESOLVER=quad9)"
+wait_for 10 eval 'switched_new "$_ub" && in_fallback' || fail "fallback: switched after the resolver change"
+echo 3 > "$STUB_STATE/probe"; _m="$(calls_mark)"; ctl redirect on >/dev/null
+wait_for 10 eval '[ -z "$(netdns)" ]'
+assert_contains "fallback: a resolver changed meanwhile is restored" \
+    "unbound-control forward_add +t . 9.9.9.9@853#dns.quad9.net 149.112.112.112@853#dns.quad9.net 2620:fe::fe@853#dns.quad9.net 2620:fe::9@853#dns.quad9.net" \
+    "$(calls_after "$_m")"
+assert_eq "fallback: DNSSEC on again for DNS-over-TLS" "unbound-control insecure_remove ." \
+    "$(calls_after "$_m" | grep -A1 '^unbound-control forward_add +t' | tail -n 1)"
+ctl settings-apply RESOLVER=recursive PREFETCH=1 >/dev/null
+
+# Turning the redirect off, or falling back off, ends it.
+into_fallback
+_m="$(calls_mark)"
+assert_eq "fallback: redirect off" "redirect: off" "$(ctl redirect off)"
+wait_for 5 eval '[ -z "$(netdns)" ]' && calls_after "$_m" | grep -q '^unbound-control forward_remove +i \.$' && pass \
+    || fail "fallback: redirect off restores Unbound"
+ctl redirect on >/dev/null; counts 20 20
+wait_for 10 in_fallback && pass || fail "fallback: entered again once the redirect is back on"
+_r="$(ctl settings-apply NETWORK_FALLBACK=0)"
+wait_for 10 eval 'jump_present && [ -z "$(netdns)" ] && ! bypassed && ctl status | grep -q "DNS fails until it can again"' && pass \
+    || fail "fallback: falling back off restores Unbound (apply: $_r; status: $(ctl status | grep -o '"bypassed.*network_dns":"[^"]*"'); log: $(tail -n 4 "$D/log/module.log"))"
+ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
+
+# Unbound does not take its own upstream back: it is restarted, so it never
+# stays on the network's servers unnoticed.
+into_fallback
+old_ub="$(cat "$STUB_STATE/unbound.pid")"
+touch "$STUB_STATE/forward-remove-fails"
+echo 3 > "$STUB_STATE/probe"; ctl redirect on >/dev/null
+wait_for 10 eval '[ -f "$STUB_STATE/unbound.pid" ] && [ "$(cat "$STUB_STATE/unbound.pid")" != "$old_ub" ] && jump_present' && pass \
+    || fail "fallback: Unbound restarted when it does not switch back"
+new_log_has "health: Unbound did not switch back from the network's DNS servers; restarting it" && pass \
+    || fail "fallback: restart logged"
+rm -f "$STUB_STATE/forward-remove-fails"
+
+# Stopped mid-check: the test Unbound goes with the supervisor.
+into_fallback
+echo 30 > "$STUB_STATE/test-start-delay"
+wait_for 5 test_ub || fail "fallback: a check under way"
+ctl stop >/dev/null
+wait_for 10 eval '! test_ub' && pass || fail "fallback: no test Unbound left after a stop"
+
+# The test Unbound cannot start (something else on port 5336): Unbound itself
+# is asked, on its own upstream, so the fallback still ends.
+into_fallback
+touch "$STUB_STATE/test-start-fails"
+log_mark="$(wc -l < "$D/log/module.log")"; _m="$(calls_mark)"
+ctl redirect on >/dev/null
+calls_after "$_m" | grep -q '^unbound-control forward_remove +i \.$' && pass \
+    || fail "fallback: Unbound itself asked when the test Unbound cannot start"
+wait_for 10 eval 'in_net && in_fallback && ! bypassed' && pass || fail "fallback: back to the network's DNS when Unbound still cannot resolve"
+new_log_has "health: the test Unbound did not start (error: can't bind socket" && pass || fail "fallback: a test Unbound that does not start is logged"
+ctl redirect on >/dev/null
+assert_eq "fallback: logged once" 1 "$(tail -n +"$((log_mark + 1))" "$D/log/module.log" | grep -c 'the test Unbound did not start')"
+echo 3 > "$STUB_STATE/probe"; ctl redirect on >/dev/null
+wait_for 10 eval '[ -z "$(netdns)" ] && not_bypassed' && pass || fail "fallback: ends when the test Unbound cannot start"
+rm -f "$STUB_STATE/test-start-fails"
+
+# Settings applied while held off: the new Unbound is asked, then the
+# network's servers, twice, before the redirect is settled. Slower than a
+# plain restart, and not a failure.
+health_daemon
+echo none > "$STUB_STATE/probe"; echo none > "$STUB_STATE/probe-network"; counts 10 10
+wait_for 10 bypassed || fail "held off (slow checks)"
+echo 4 > "$STUB_STATE/probe-delay"; export UNBOUND_PROBE_TIMEOUT=4
+assert_contains "held off: settings applied though the checks are slow" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
+ctl settings-apply PREFETCH=1 >/dev/null
+rm -f "$STUB_STATE/probe-delay"; unset UNBOUND_PROBE_TIMEOUT
+echo 3 > "$STUB_STATE/probe"; echo 3 > "$STUB_STATE/probe-network"; ctl redirect on >/dev/null
+wait_for 10 not_bypassed || fail "resolves again (slow checks)"
+
+# Stopped during a slow check: the supervisor stops after the probe under
+# way, not after all the probes that would follow.
+health_daemon
+echo 4 > "$STUB_STATE/probe-delay"
+_p="$(probes)"; echo none > "$STUB_STATE/probe"; counts 10 10
+wait_for 10 eval '[ "$(probes)" -gt "$_p" ]' || fail "a slow check under way"
+_s="$(date +%s)"; ctl stop >/dev/null
+[ $(( $(date +%s) - _s )) -le 9 ] && pass || fail "stopped during a slow check: after the probe under way ($(( $(date +%s) - _s )) s)"
+rm -f "$STUB_STATE/probe-delay"
+
+rm -f "$STUB_STATE/dns-servers" "$STUB_STATE/probe-network" "$STUB_STATE/test-start-delay"
+echo 3 > "$STUB_STATE/probe"
+unset UNBOUND_HEALTH UNBOUND_HEALTH_RETRY
+
+# The Action button explains each state it can leave.
+mkdir -p "$TMP/act"; cp "$MOD/action.sh" "$TMP/act/"
+act() { printf '#!/bin/sh\necho "%s"\n' "$1" > "$TMP/act/ctl.sh"; sh "$TMP/act/action.sh"; }
+assert_contains "Action: network DNS fallback explained" "so the network's DNS servers answer" \
+    "$(act 'redirect: on, network DNS fallback (Unbound cannot resolve here)')"
+assert_contains "Action: on explained" "All DNS goes to Unbound again." "$(act 'redirect: on')"
+assert_contains "Action: held off explained" "apps use the network's DNS until it can" "$(act 'redirect: held off')"
+
 # Waiting for a restart (settings), a hold counts only once the supervisor
 # has asked the new Unbound: before, that start may not even be over, and
 # a second change would stop it and be taken for a failed start.
@@ -689,6 +992,24 @@ echo 3 > "$STUB_STATE/probe"
 ctl redirect on >/dev/null
 ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
 wait_for 10 not_bypassed
+# The network DNS fallback is a problem of its own (a new supervisor, which
+# has posted nothing yet); held off after it is another kind, posted too.
+printf ' /10.0.2.3 ' > "$STUB_STATE/dns-servers"
+health_daemon
+n0="$(posts)"
+echo none > "$STUB_STATE/probe"; counts 10 10
+wait_for 10 in_fallback || fail "network DNS fallback (notifications)"
+wait_for 8 posted_more "$n0" && pass || fail "network DNS fallback is posted"
+assert_eq "network DNS fallback: what is posted" \
+    "$(post_line "Network DNS fallback" "Unbound cannot resolve names on this network, so the network's DNS servers answer. Blocking still works, but DNSSEC is off and the network sees your lookups.")" \
+    "$(last_post)"
+echo none > "$STUB_STATE/probe-network"; ctl redirect on >/dev/null
+wait_for 10 bypassed || fail "held off after the fallback (notifications)"
+wait_for 8 posted_more "$((n0 + 1))" && pass || fail "held off after the network DNS fallback is posted as well"
+assert_contains "held off after the fallback: what is posted" "[Blocking is off on this network]" "$(last_post)"
+rm -f "$STUB_STATE/dns-servers" "$STUB_STATE/probe-network"
+echo 3 > "$STUB_STATE/probe"; ctl redirect on >/dev/null
+wait_for 10 not_bypassed
 # Turned off: saved without restarting Unbound, and nothing is posted.
 ub_pid="$(cat "$STUB_STATE/unbound.pid")"
 assert_contains "notifications off" '"applied":true' "$(ctl settings-apply NOTIFY=0)"
@@ -699,12 +1020,11 @@ ctl block-add too-big.example >/dev/null 2>&1
 wait_for 10 jump_present
 sleep 5
 assert_eq "nothing posted with notifications off" "$n1" "$(posts)"
-ctl block-remove too-big.example >/dev/null
+# Turned on while the problem lasts: posted then. A blocklist that did not
+# load: its report is what is posted.
 assert_contains "notifications on again" '"applied":true' "$(ctl settings-apply NOTIFY=1)"
 assert_eq "the default is not stored" "" "$(grep '^NOTIFY=' "$D/settings.conf")"
-# A blocklist that did not load: its report is what is posted.
-ctl block-add too-big.example >/dev/null 2>&1
-wait_for 10 posted_more "$n1" && pass || fail "a blocklist that did not load is posted"
+wait_for 10 posted_more "$n1" && pass || fail "a problem that began with notifications off is posted once they are on"
 assert_eq "blocklist: what is posted" \
     "$(post_line "The blocklist did not load" "$(cat "$D/run/blocklist.error")")" "$(last_post)"
 ctl block-remove too-big.example >/dev/null

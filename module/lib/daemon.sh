@@ -4,22 +4,29 @@
 module_version() { sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null; }
 unbound_version() { sed -n 's/^unbound=\([^ ]*\).*/\1/p' "$BIN/BUILDINFO" 2>/dev/null; }
 
+# ipv6_upstream: Unbound may reach servers over IPv6 (the phone has IPv6,
+# and it is wanted).
+ipv6_upstream() { [ -f "${UNBOUND_IF_INET6:-/proc/net/if_inet6}" ] && [ "$(opt UPSTREAM_IPV6)" = 1 ]; }
+
+# write_runtime_conf [PORT FILE]: where Unbound listens (runtime.conf, port
+# 5335, unless given).
+# shellcheck disable=SC2120  # fallback.sh passes them, for the test Unbound
 write_runtime_conf() {
     _if6="${UNBOUND_IF_INET6:-/proc/net/if_inet6}"
+    _rp="${1:-$UB_PORT}"
     {
         echo "# Generated at every start by ctl.sh; do not edit."
         echo "server:"
-        echo "    interface: 127.0.0.1@$UB_PORT"
+        echo "    interface: 127.0.0.1@$_rp"
         if grep -Eq '^0{31}1 .* lo$' "$_if6" 2>/dev/null; then
-            echo "    interface: ::1@$UB_PORT"
+            echo "    interface: ::1@$_rp"
         fi
-        # Reach servers over IPv6 only if the phone has IPv6 and it is wanted.
-        if [ -f "$_if6" ] && [ "$(opt UPSTREAM_IPV6)" = 1 ]; then
+        if ipv6_upstream; then
             echo "    do-ip6: yes"
         else
             echo "    do-ip6: no"
         fi
-    } > "$DATA/runtime.conf"
+    } > "${2:-$DATA/runtime.conf}"
 }
 
 # --- custom.conf ------------------------------------------------------------------
@@ -340,7 +347,7 @@ reload_unbound() {
         _t=0
         # Asked while it reloads, Unbound answers once the reload is done.
         while [ "$_t" -le "${UNBOUND_START_TIMEOUT:-90}" ] && alive "$_rl" unbound; do
-            ubctl status >/dev/null 2>&1 && alive "$_rl" unbound && return 0
+            ubctl status >/dev/null 2>&1 && alive "$_rl" unbound && { netdns_reloaded; return 0; }
             sleep 1; _t=$((_t + 1))
         done
     fi
@@ -353,17 +360,27 @@ reload_unbound() {
 # runs or is still starting is stopped first, so the one that answers has
 # read the configuration as it is now.
 restart_unbound_wait() {
+    _lim="$(apply_timeout)"
     touch "$RUN/restart"
     stop_unbound
     wake_daemon
     _t=0
-    while [ "$_t" -lt "${UNBOUND_APPLY_TIMEOUT:-30}" ]; do
+    while [ "$_t" -lt "$_lim" ]; do
         if unbound_running && ubctl status >/dev/null 2>&1; then
             redirect_settled && return 0
         fi
         sleep 1; _t=$((_t + 1))
     done
     return 1
+}
+
+# apply_timeout: seconds a restart may take until the redirect is settled.
+# While Unbound cannot resolve, the supervisor asks the new one, and then
+# the network's DNS servers twice: up to three probes more.
+apply_timeout() {
+    _at="${UNBOUND_APPLY_TIMEOUT:-30}"
+    [ -f "$RUN/health.error" ] && _at=$((_at + 3 * ${UNBOUND_PROBE_TIMEOUT:-10}))
+    echo "$_at"
 }
 
 # redirect_settled: with Unbound up, the redirect is as it should be: on, off
@@ -440,12 +457,18 @@ health_suspect() {
 # answering for a while, and remembers failed DNSSEC checks; both are
 # forgotten first, so the answer says how things are now. The question is
 # asked as the download user, which may use the network (group inet).
+# health_probe PORT asks the Unbound on that port instead (the test Unbound,
+# fresh, so it has nothing to forget).
+# shellcheck disable=SC2120  # fallback.sh passes it, for the test Unbound
 health_probe() {
-    ubctl flush_infra all >/dev/null 2>&1
-    ubctl flush_bogus >/dev/null 2>&1
+    _hpp="${1:-$UB_PORT}"
+    if [ "$_hpp" = "$UB_PORT" ]; then
+        ubctl flush_infra all >/dev/null 2>&1
+        ubctl flush_bogus >/dev/null 2>&1
+    fi
     _hp="$(od -An -N6 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
     [ -n "$_hp" ] || _hp="p$$x$(now)"
-    _hr="$("$BIN/dropexec" probe "$DL_UID" "$DL_UID" "$UB_UID" "$UB_PORT" \
+    _hr="$("$BIN/dropexec" probe "$DL_UID" "$DL_UID" "$UB_UID" "$_hpp" \
         "$_hp.$HEALTH_ZONE" "${UNBOUND_PROBE_TIMEOUT:-10}" 2>/dev/null)"
     case "$_hr" in 0|3) return 0 ;; esac
     return 1
@@ -461,13 +484,52 @@ health_network() {
 
 HEALTH_WHY="the network may let DNS through only to its own servers, or the phone's clock may be wrong"
 
-# health_report: Unbound cannot resolve. Hold the redirect off, or only
-# say so, as NETWORK_FALLBACK says now (it may have changed meanwhile).
+# health_report: Unbound cannot resolve. As NETWORK_FALLBACK says now (it
+# may have changed meanwhile): Unbound forwards to the network's DNS
+# servers, so blocking goes on (the network DNS fallback, run/netdns); where
+# that does not work either, the redirect is held off; or, with falling
+# back off, this is only reported. Also called at each check while in the
+# fallback, so the network's servers failing too is found then.
+# shellcheck disable=SC2154  # _nd_net and _nd_dns are set by netdns_read (fallback.sh)
 health_report() {
+    _hr_ok=0; _hr_why=""
     if [ "$(opt NETWORK_FALLBACK)" = 1 ]; then
+        netdns_read
+        _h_netkey="$_nd_net $_nd_dns"
+        if [ -z "$_nd_dns" ]; then
+            _hr_why="no DNS servers found for this network"
+        else
+            # Switched again at each check, as a reload drops it. Written
+            # first, so that netdns_end switches back a half-done switch too.
+            _hr_new=1; [ "$(cat "$RUN/netdns" 2>/dev/null)" = "$_child $_nd_dns" ] && _hr_new=0
+            echo "$_child $_nd_dns" > "$RUN/netdns"
+            if ! upstream_network $_nd_dns; then
+                _hr_why="Unbound did not take the network's DNS servers"
+            elif health_probe || { [ "${_stop:-0}" != 1 ] && health_probe; }; then
+                _hr_ok=1
+                [ "$_hr_new" = 0 ] || log "health: switched to the network's DNS servers ($_nd_dns)"
+            fi
+        fi
+        # Stopping: the supervisor's exit puts Unbound back as it was.
+        [ "${_stop:-0}" = 1 ] && return 0
+        [ "$_hr_ok" = 1 ] || [ -n "$_hr_why" ] || _hr_why="the network's DNS servers do not answer either"
+    fi
+    if [ "$_hr_ok" = 1 ]; then
+        rm -f "$RUN/bypass"
+        _h_said=""
+        # What failed before does not count again.
+        health_counters && { _h_m="$_hc_m"; _h_f="$_hc_f"; _h_e="$_hc_e"; }
+        _hm="Unbound cannot resolve names on this network ($HEALTH_WHY), so the network's DNS servers answer. Blocking still works, but DNSSEC is off and the network sees your lookups."
+    elif [ "$(opt NETWORK_FALLBACK)" = 1 ]; then
+        netdns_end
         echo "$_child" > "$RUN/bypass"
+        if [ "$_h_said" != "$_hr_why" ]; then
+            log "health: $_hr_why; redirect held off"
+            _h_said="$_hr_why"
+        fi
         _hm="Unbound cannot resolve names on this network ($HEALTH_WHY), so apps use the network's DNS, without blocking, until it can again."
     else
+        netdns_end
         rm -f "$RUN/bypass"
         _hm="Unbound cannot resolve names on this network ($HEALTH_WHY). DNS fails until it can again, as falling back to the network's DNS is off in Settings."
     fi
@@ -478,19 +540,58 @@ health_report() {
 }
 
 # health_clear: nothing to report (it resolves again, or the redirect was
-# turned off).
+# turned off). Unbound goes back to its own upstream.
 health_clear() {
-    _h_down=0; _h_m=0; _h_f=0; _h_e=0
-    rm -f "$RUN/bypass" "$RUN/health.error" "$RUN/recheck"
+    netdns_end
+    _h_down=0; _h_m=0; _h_f=0; _h_e=0; _h_said=""; _h_tusaid=""
+    rm -f "$RUN/bypass" "$RUN/health.error" "$RUN/recheck" "$RUN/reloaded"
 }
 
 # health_tick: one look, when due. Called on each pass while Unbound runs
 # and the redirect is wanted, before the redirect is put in place.
 health_tick() {
-    if [ "$_h_down" = 1 ] && [ -f "$RUN/recheck" ]; then _h_next=0; fi
+    [ -f "$RUN/reloaded" ] && netdns_reapply
+    if [ "$_h_down" = 1 ]; then
+        [ -f "$RUN/recheck" ] && _h_next=0
+    else
+        rm -f "$RUN/recheck"        # asked for just as it resolved again: nothing to look at
+    fi
+    # Another network, or other servers: looked at within a pass, not at the
+    # next check (dumpsys once every UNBOUND_POLL seconds).
+    if [ "$_h_down" = 1 ] && [ "$_now" -ge "$_h_netlook" ] && [ "$(opt NETWORK_FALLBACK)" = 1 ]; then
+        _h_netlook=$((_now + _poll))
+        netdns_read
+        [ -z "$_nd_net" ] || [ "$_nd_net $_nd_dns" = "$_h_netkey" ] || _h_next=0
+    fi
     [ "$_now" -ge "$_h_next" ] || return 0
     if [ "$_h_down" = 1 ]; then
-        if health_probe; then
+        # No network (between two networks): nothing to find out, so all
+        # stays as it is, the fallback too, until the next check.
+        if ! health_network; then
+            rm -f "$RUN/recheck"
+            uptime_now; _h_next=$((_now + _h_wait))
+            return 0
+        fi
+        # In the fallback, Unbound itself asks the network's servers: the
+        # test Unbound tells whether it could resolve on its own again.
+        if netdns_switched; then
+            test_unbound_check; _ht=$?
+            if [ "$_ht" = 2 ] && [ "$_stop" != 1 ]; then
+                # It did not start (something else has its port, say): Unbound
+                # itself is asked, on its own upstream, for one probe, so the
+                # fallback cannot outlast what caused it.
+                if [ -z "$_h_tusaid" ]; then
+                    log "health: the test Unbound did not start ($(test_unbound_why)); asking Unbound itself"
+                    _h_tusaid=1
+                fi
+                _ht=1
+                upstream_restore && { health_probe; _ht=$?; }
+            fi
+        else
+            health_probe; _ht=$?
+        fi
+        [ "$_stop" = 1 ] && return 0            # cut short: stopping
+        if [ "$_ht" = 0 ]; then
             health_clear
             # What failed before does not count again.
             health_counters && { _h_m="$_hc_m"; _h_f="$_hc_f"; _h_e="$_hc_e"; }
@@ -507,12 +608,14 @@ health_tick() {
     _h_next=$((_now + ${UNBOUND_HEALTH:-60}))
     health_suspect || return 0
     [ "$_now" -ge "$_h_quiet" ] || return 0
-    # Twice, so that one lost packet on the way out does not decide.
-    if health_probe || health_probe; then
+    # Twice, so that one lost packet on the way out does not decide; not a
+    # second time once the supervisor is stopping.
+    if health_probe || { [ "$_stop" != 1 ] && health_probe; }; then
         # Failures of a few names only; probed again in UNBOUND_MAINT at the soonest.
         _h_quiet=$((_now + _maint_every))
         return 0
     fi
+    [ "$_stop" = 1 ] && return 0                # cut short: stopping
     # No network at all: falling back would not help, and coming back
     # would wait for the next probe.
     health_network || return 0
@@ -594,26 +697,35 @@ thousands() {
 module_status_line() {
     _pk=""
     if ! child_alive; then
-        _ms="Not running · Unbound does not start, so apps use the network's DNS"
+        _ms="⚠ Not running · Unbound does not start, so apps use the network's DNS"
         _pk=notrunning
         return 0
     fi
+    _mbn=""
+    read -r _mbn 2>/dev/null < "$BLOCK_COUNT"
+    case "$_mbn" in ''|*[!0-9]*) _mbn=0 ;; esac
+    thousands "$_mbn"
     setting_var REDIRECT 1
     if [ "$_sv" != 1 ]; then
         _ms="Redirect off · Unbound runs, but apps use the network's DNS"
     elif [ -f "$RUN/bypass" ]; then
-        _ms="Using the network's DNS · Unbound cannot resolve on this network"
+        _ms="⚠ Not blocking · Unbound cannot resolve on this network, so apps use the network's DNS"
         _pk=heldoff
+    elif [ -f "$RUN/netdns" ]; then
+        # Before health.error, which says why while in the fallback too.
+        case "$_mbn" in
+            0) _mb="No blocklist" ;;
+            1) _mb="1 domain still blocked" ;;
+            *) _mb="$_tg domains still blocked" ;;
+        esac
+        _ms="⚠ Network DNS fallback · Unbound cannot resolve here · $_mb"
+        _pk=netdns
     elif [ -f "$RUN/health.error" ]; then
-        _ms="Cannot resolve on this network · DNS lookups fail until Unbound can resolve"
+        _ms="⚠ Cannot resolve on this network · DNS lookups fail until Unbound can resolve"
         _pk=dnsfail
     elif [ "$_applied" != 1 ]; then
         _ms="Running · Applying the redirect"
     else
-        _mbn=""
-        read -r _mbn 2>/dev/null < "$BLOCK_COUNT"
-        case "$_mbn" in ''|*[!0-9]*) _mbn=0 ;; esac
-        thousands "$_mbn"
         case "$_mbn" in
             0) _mb="No blocklist" ;;
             1) _mb="1 domain blocked" ;;
@@ -624,7 +736,7 @@ module_status_line() {
             else _mb="$_mb; the new blocklist did not load"; fi
             _pk=blocklist
         fi
-        _ms="Running · ${_ms_res:+$_ms_res · }$_mb"
+        _ms="${_pk:+⚠ }Running · ${_ms_res:+$_ms_res · }$_mb"
         setting_var LAST_UPDATE_OK 1
         if [ "$_sv" != 1 ]; then
             _ms="$_ms · Last list update failed"
@@ -636,7 +748,8 @@ module_status_line() {
 # --- notifications for lasting problems ------------------------------------------
 # A problem the module list shows that lasts UNBOUND_NOTIFY_AFTER seconds
 # (10 minutes) is posted as an Android notification as well: Unbound not
-# starting, DNS failing or held off on a network, a blocklist that did not
+# starting, DNS failing, held off or going through the network's DNS
+# servers on a network, a blocklist that did not
 # load, and lists that have failed to download for a day. Once per problem,
 # and the same kind again only after UNBOUND_NOTIFY_AGAIN seconds (6
 # hours), so a network that keeps failing does not keep notifying. Android
@@ -679,6 +792,8 @@ notify_problem() {
     case "$1" in
         notrunning) _nt="Unbound DNS is not running"
             _nx="Unbound keeps failing to start, so apps use the network's DNS without blocking. The module's WebUI shows why." ;;
+        netdns) _nt="Network DNS fallback"
+            _nx="Unbound cannot resolve names on this network, so the network's DNS servers answer. Blocking still works, but DNSSEC is off and the network sees your lookups." ;;
         heldoff) _nt="Blocking is off on this network"
             _nx="Unbound cannot resolve names on this network, so apps use the network's DNS without blocking until it can again." ;;
         dnsfail) _nt="DNS fails on this network"
@@ -710,9 +825,11 @@ problem_tick() {
     fi
     [ -n "$_pk" ] && [ "$_pk_done" = 0 ] || return 0
     [ $((_now - _pk_since)) -ge "${UNBOUND_NOTIFY_AFTER:-600}" ] || return 0
-    _pk_done=1
+    # Off: looked at again on each pass, so turning notifications on while
+    # the problem lasts still posts it.
     setting_var NOTIFY 1
     [ "$_sv" = 1 ] || return 0
+    _pk_done=1
     # When this kind was last posted (kinds are the fixed names above).
     eval "_pkl=\"\${_pk_at_$_pk:-}\""
     if [ -n "$_pkl" ] && [ $((_now - _pkl)) -lt "${UNBOUND_NOTIFY_AGAIN:-21600}" ]; then
@@ -791,6 +908,7 @@ daemon_main() {
     # left behind by an earlier run must not point at nothing.
     stop_unbound
     redirect_remove
+    test_unbound_stop
     health_clear
     # A fallback cut short (the phone shut down meanwhile) held the full
     # blocklist aside: it goes back, unless a list update has written a
@@ -812,6 +930,7 @@ daemon_main() {
     watch_start
     uptime_now; _next_maint="$_now"
     _h_next=$((_now + ${UNBOUND_HEALTH:-60})); _h_quiet=0
+    _h_netlook=0; _h_netkey=""; _h_said=""; _h_tusaid=""
     while [ "$_stop" = 0 ] && [ ! -f "$RUN/stop" ] && ! module_off; do
         uptime_now
         _maint=0
@@ -851,6 +970,7 @@ daemon_main() {
             if [ "$_sv" = 1 ]; then
                 _scope=dns; [ "$_maint" = 1 ] && _scope=all
                 health_tick
+                [ "$_stop" = 1 ] && break       # stopping: no redirect for an Unbound about to go
                 if [ -f "$RUN/bypass" ]; then
                     if [ "$_applied" = 1 ]; then
                         redirect_remove; _applied=0
@@ -920,6 +1040,7 @@ daemon_main() {
     fi
     redirect_remove
     stop_unbound
+    test_unbound_stop
     health_clear
     if module_off; then
         module_status               # the description alone, as installed

@@ -60,6 +60,7 @@ const env = {
   UNBOUND_IF_INET6: path.join(tmp, 'if_inet6'),
   UNBOUND_APPLY_TIMEOUT: '10',
   UNBOUND_CA_BUNDLE: path.join(tmp, 'ca.pem'),
+  UNBOUND_PROC_NET_UDP: path.join(STATE, 'proc_net_udp'),
 };
 
 const executed = [];
@@ -195,11 +196,20 @@ function check(name, ok, detail = '') {
         fs.writeFileSync(path.join(STATE, 'probe'), 'none\n');
         fs.writeFileSync(path.join(STATE, 'ub.miss'), '50\n');
         fs.writeFileSync(path.join(STATE, 'ub.servfail'), '50\n');
-        await page.waitForFunction(() => document.getElementById('status-text').textContent === "Using the network's DNS", null, { timeout: 20000 });
+        await page.waitForFunction(() => document.getElementById('status-text').textContent === 'Not blocking', null, { timeout: 20000 });
         check('held off shown in the status card', (await page.textContent('#status-sub')).includes('cannot resolve names on this network'));
-        check('held off: amber dot', await page.isVisible('#status-dot.warn'));
+        check('held off: red dot', await page.isVisible('#status-dot.bad'));
         await shot(page, 'cannot-resolve-light', page.locator('#status-text'));
+        // The network's DNS servers appear (the supervisor looks within a
+        // pass): Unbound forwards to them and keeps blocking.
+        fs.writeFileSync(path.join(STATE, 'dns-servers'), ' /10.0.2.3 ');
+        await page.waitForFunction(() => document.getElementById('status-text').textContent === 'Network DNS fallback', null, { timeout: 20000 });
+        check('network DNS fallback: amber dot', await page.isVisible('#status-dot.warn'));
+        check('network DNS fallback: says blocking still works', (await page.textContent('#status-sub')).includes('Blocking still works'));
+        await shot(page, 'network-dns-fallback-light', page.locator('#status-text'));
+        // Unbound resolves again; leaving that network is looked at at once.
         fs.writeFileSync(path.join(STATE, 'probe'), '3\n');
+        fs.unlinkSync(path.join(STATE, 'dns-servers'));
         await page.waitForFunction(() => document.getElementById('status-text').textContent === 'Protecting all DNS', null, { timeout: 20000 });
         check('protecting again once Unbound resolves', true);
 

@@ -260,6 +260,55 @@ cut_unbound() {
         done
     done
 }
+
+say "Unbound unable to resolve, the network's DNS servers answer (network DNS fallback)"
+# The network's DNS servers, read from dumpsys by the module's own function.
+nd_servers="$(sh_dev "UNBOUND_MODDIR=$MOD /data/adb/ksu/bin/busybox sh -c '. $MOD/lib/common.sh && . $MOD/lib/settings.sh \
+    && . $MOD/lib/daemon.sh && . $MOD/lib/fallback.sh && netdns_read && echo \$_nd_dns'")"
+case " $nd_servers " in
+    *" 10.0.2.3 "*) ok "the network's DNS servers read from dumpsys ($nd_servers)" ;;
+    *) bad "network DNS servers from dumpsys: '$nd_servers'"
+       sh_dev "dumpsys connectivity | grep -E 'Active default network|DnsAddresses' | head -10" || true ;;
+esac
+# Unbound may reach only those, as on Wi-Fi that lets DNS through to its
+# own servers only.
+cut_unbound_except() {
+    [ "$1" = -I ] && cut_unbound -I
+    for a in $nd_servers; do
+        case "$a" in *:*) i=ip6tables ;; *) i=iptables ;; esac
+        for p in udp tcp; do
+            sh_dev "$i -w $1 OUTPUT -m owner --uid-owner 3003 -p $p -d $a --dport 53 -j ACCEPT" >/dev/null 2>&1
+        done
+    done
+    [ "$1" = -D ] && cut_unbound -D
+}
+cut_unbound_except -I
+in_netdns() { status_has '"network_dns":"10.0.2.3'; }
+netdns_lookups() {
+    for n in 1 2 3 4 5 6; do sh_dev "ping -c 1 -W 1 n$RANDOM$n.example.com >/dev/null 2>&1; true"; done
+    in_netdns
+}
+wait_until 180 "network DNS fallback: switched" netdns_lookups
+redirect_active && ok "network DNS fallback: the redirect stays" || bad "network DNS fallback: redirect removed"
+status_has '"bypassed":false' && ok "network DNS fallback: not held off" || bad "held off: $(ctl status)"
+wait_until 10 "module list says network DNS fallback" desc_has "[⚠ Network DNS fallback · Unbound cannot resolve here · "
+# Names never looked up before in this test, so no cache answers for Unbound.
+ctl block-add example.net >/dev/null
+wait_until 30 "a blocked name stays blocked (example.net)" unresolvable example.net
+ctl block-remove example.net >/dev/null
+wait_until 30 "it resolves once unblocked (example.net)" resolves example.net
+wait_until 30 "ordinary names resolve through the network's DNS" resolves www.python.org
+# Each block edit reloaded Unbound, which drops the switch: made again.
+redirect_active && in_netdns && ok "network DNS fallback: kept through reloads" \
+    || bad "network DNS fallback after reloads: $(ctl status)"
+cut_unbound_except -D
+# Checks wait longer each time (up to 5 minutes); "redirect on" asks at once.
+ctl redirect on >/dev/null
+wait_until 60 "back to normal once Unbound resolves again" status_has '"network_dns":""'
+status_has '"health_error":""' && ok "nothing reported afterwards" || bad "still reported: $(ctl status)"
+wait_until 10 "module list says running again" desc_has "[Running · "
+
+say "Unbound unable to resolve, and the network's DNS does not answer it either (held off)"
 cut_unbound -I
 held_off() { status_has '"bypassed":true'; }
 # Lookups fail now; the supervisor reads Unbound's counters once a minute.
@@ -270,7 +319,7 @@ failing_lookups() {
 wait_until 180 "redirect held off while Unbound cannot resolve" failing_lookups
 redirect_inactive && ok "redirect rules removed meanwhile" || bad "redirect still in place"
 ctl status | grep -q '"health_error":"Unbound cannot resolve' && ok "status says why" || bad "status: $(ctl status)"
-wait_until 10 "module list says Unbound cannot resolve" desc_has "[Using the network's DNS · Unbound cannot resolve on this network] "
+wait_until 10 "module list says Unbound cannot resolve" desc_has "[⚠ Not blocking · Unbound cannot resolve on this network, so apps use the network's DNS] "
 wait_until 30 "apps resolve through the network's DNS meanwhile" resolves www.debian.org
 cut_unbound -D
 wait_until 180 "redirect back once Unbound resolves again" redirect_active

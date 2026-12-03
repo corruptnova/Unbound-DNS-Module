@@ -39,6 +39,8 @@ cat >> "$T/custom.conf" <<'EOF'
 server:
     local-data: "ok.ads.example.com. A 192.0.2.1"
     local-data: "ads.example.com. A 192.0.2.2"
+    # The network's DNS server in this test runs on 127.0.0.1.
+    do-not-query-localhost: no
 EOF
 printf 'B ads.example.com\nA ok.ads.example.com\nB other.test\n' | lists_merge "$T/blocklist.conf" "$T/count"
 
@@ -77,6 +79,14 @@ if [ -n "$CHECK" ]; then
     mv -f "$T/custom.conf.keep" "$T/custom.conf"
 fi
 
+# The network DNS fallback's test Unbound: the module's own rules applied
+# to this config, on another port, with the shipped trust anchor.
+. "$LIB_DIR/daemon.sh"
+. "$LIB_DIR/fallback.sh"
+ub_read() { cat "$VAR/$1"; }                # root here; the Unbound user on the phone
+TEST_PORT=$((PORT + 2))
+write_test_conf
+
 if [ -n "$UB_USER" ]; then
     chmod 0711 "$TMP"
     chown -R "root:$UB_GROUP" "$T"; chmod -R g+rX,o-rwx "$T"
@@ -85,6 +95,20 @@ if [ -n "$UB_USER" ]; then
 else
     echo "note: no 'nobody' user; Unbound keeps running as root in this test"
 fi
+"$UNBOUND" -d -c "$T/test.conf" > "$TMP/test-unbound.out" 2>&1 &
+TU=$!
+i=0
+until [ "$(dig +time=1 +tries=1 @127.0.0.1 -p "$TEST_PORT" +short localhost. A 2>/dev/null)" = 127.0.0.1 ]; do
+    i=$((i + 1)); [ $i -gt 50 ] && break
+    sleep 0.2
+done
+# custom.conf's answer for a name the blocklist blocks: no blocklist here.
+alive "$TU" && [ ! -e "$T/run/unbound.sock" ] \
+    && [ "$(dig +time=3 +tries=1 @127.0.0.1 -p "$TEST_PORT" +short ads.example.com A)" = 192.0.2.2 ] && pass \
+    || fail "live: test config starts without control or blocklist: $(cat "$TMP/test-unbound.out")"
+assert_eq "live: test config answers" "127.0.0.1" "$(dig +time=3 +tries=1 @127.0.0.1 -p "$TEST_PORT" +short localhost. A)"
+kill "$TU"; wait "$TU" 2>/dev/null
+
 "$UNBOUND" -d -c "$T/unbound.conf" > "$TMP/unbound.out" 2>&1 &
 UB=$!
 trap 'kill $UB 2>/dev/null; rm -rf "$TMP"' EXIT
@@ -124,6 +148,42 @@ assert_eq "cache limit from Unbound" "8388608" "$("$UCTL" -c "$T/control.conf" g
 assert_ok "plain reload (Clear DNS cache) over unix socket" "$UCTL" -c "$T/control.conf" reload
 assert_contains "still blocking after reload" "status: NXDOMAIN" "$(q ads.example.com A)"
 assert_contains "identity hidden" "status: REFUSED" "$(q id.server CH TXT)"
+
+# The network DNS fallback switches the upstream while Unbound runs, and
+# back, with the module's own calls. The network's DNS server here knows one
+# name and nothing of DNSSEC, like many routers: Unbound, which has the root
+# trust anchor, cannot validate through it.
+# (Going back to DNS-over-TLS, "forward_add +t", needs Unbound 1.20 or later.)
+ubctl() { "$UCTL" -c "$T/control.conf" "$@"; }
+cat > "$TMP/net.conf" <<EOF
+server:
+    interface: 127.0.0.1@$((PORT + 1))
+    username: ""
+    chroot: ""
+    directory: "$TMP"
+    pidfile: ""
+    do-daemonize: no
+    use-syslog: no
+    module-config: "iterator"
+    local-zone: "." static
+    local-data: "net.example.com. A 192.0.2.7"
+EOF
+"$UNBOUND" -d -c "$TMP/net.conf" > "$TMP/net.out" 2>&1 &
+NET=$!
+trap 'kill $UB $NET 2>/dev/null; rm -rf "$TMP"' EXIT
+i=0
+until [ "$(dig +time=1 +tries=1 @127.0.0.1 -p "$((PORT + 1))" +short net.example.com A 2>/dev/null)" = 192.0.2.7 ]; do
+    i=$((i + 1)); [ $i -gt 50 ] && { fail "the network's DNS server did not start: $(cat "$TMP/net.out")"; break; }
+    sleep 0.2
+done
+upstream_network "127.0.0.1@$((PORT + 1))" && pass || fail "live: switched to the network's DNS server"
+ubctl list_forwards | grep -q '^\. IN forward .*127\.0\.0\.1' && pass || fail "live: forwarding"
+assert_eq "live: answers through a network DNS server without DNSSEC" 192.0.2.7 "$(q +short net.example.com A)"
+assert_contains "live: still blocking through the network's DNS server" "status: NXDOMAIN" "$(q ads.example.com A)"
+upstream_restore && pass || fail "live: switched back"
+[ -z "$(ubctl list_forwards)" ] && pass || fail "live: recursive again"
+assert_eq "live: DNSSEC enforced again" no "$(ubctl get_option val-permissive-mode)"
+kill "$NET"; wait "$NET" 2>/dev/null
 
 # The supervisor's health probe (dropexec probe) against a real Unbound.
 CC="${CC:-$(command -v cc || command -v gcc || command -v clang)}"
