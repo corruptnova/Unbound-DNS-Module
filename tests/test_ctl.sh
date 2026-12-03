@@ -763,10 +763,12 @@ in_fallback && in_net && ! bypassed && pass || fail "fallback: kept while there 
 rm -f "$STUB_STATE/default-network"
 export UNBOUND_HEALTH_RETRY=1
 
-# Lost some other way: made again at the next check.
+# Lost some other way: made again at the next check, never held off.
 into_fallback
+log_mark="$(wc -l < "$D/log/module.log")"
 rm -f "$STUB_STATE/ub.forward"; ctl redirect on >/dev/null
-wait_for 10 eval 'in_net && in_fallback && ! bypassed' && pass || fail "fallback: a lost switch made again at the next check"
+wait_for 10 eval 'in_net && in_fallback && ! bypassed' && ! new_log_has "redirect held off" && pass \
+    || fail "fallback: a lost switch made again at the next check"
 
 # Settings applied meanwhile restart Unbound: the new one is switched too.
 into_fallback
