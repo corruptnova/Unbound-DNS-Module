@@ -257,8 +257,8 @@ assert_eq "forwarded with DNSSEC off" "+i . 10.0.2.3 10.0.2.4" "$(cat "$STUB_STA
 up_net upstream_restore && pass || fail "restore (recursive): ok"
 [ ! -e "$STUB_STATE/ub.forward" ] && pass || fail "recursive again"
 assert_eq "restore (recursive): commands" \
-    "unbound-control forward_remove +i .|unbound-control flush_zone .|unbound-control flush_bogus|unbound-control flush_negative|" \
-    "$(tail -n 4 "$STUB_STATE/calls.log" | tr '\n' '|')"
+    "unbound-control forward_remove +i .|unbound-control set_option val-permissive-mode: no|unbound-control flush_zone .|unbound-control flush_bogus|unbound-control flush_negative|" \
+    "$(tail -n 5 "$STUB_STATE/calls.log" | tr '\n' '|')"
 ctl settings-apply RESOLVER=quad9 >/dev/null
 up_net upstream_network 10.0.2.3 && up_net upstream_restore
 assert_contains "restore (DNS-over-TLS)" "unbound-control forward_add +t . 9.9.9.9@853#dns.quad9.net 149.112.112.112@853#dns.quad9.net 2620:fe::fe@853#dns.quad9.net 2620:fe::9@853#dns.quad9.net" "$(cat "$STUB_STATE/calls.log")"
@@ -677,7 +677,9 @@ unset UNBOUND_HEALTH UNBOUND_HEALTH_RETRY
 export UNBOUND_HEALTH=1 UNBOUND_HEALTH_RETRY=1
 netdns() { ctl status | sed -n 's/.*"network_dns":"\([^"]*\)".*/\1/p'; }
 fwd() { grep -c "^unbound-control forward_add +i \. $1\$" "$STUB_STATE/calls.log"; }
-in_fallback() { [ -n "$(netdns)" ]; }
+# In it once Unbound answered through the network's servers (run/netdns is
+# written just before the switch).
+in_fallback() { ctl status | grep -q '"health_error":"[^"]*so the network.s DNS servers answer[^"]*","network_dns":"[^"]'; }
 calls_mark() { wc -l < "$STUB_STATE/calls.log"; }
 calls_after() { tail -n "+$(( $1 + 1 ))" "$STUB_STATE/calls.log"; }
 in_net() { [ "$(cat "$STUB_STATE/ub.forward" 2>/dev/null)" = "+i . 10.0.2.3 10.0.2.4" ]; }
