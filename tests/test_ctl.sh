@@ -683,6 +683,12 @@ in_fallback() { ctl status | grep -q '"health_error":"[^"]*so the network.s DNS 
 calls_mark() { wc -l < "$STUB_STATE/calls.log"; }
 calls_after() { tail -n "+$(( $1 + 1 ))" "$STUB_STATE/calls.log"; }
 in_net() { [ "$(cat "$STUB_STATE/ub.forward" 2>/dev/null)" = "+i . 10.0.2.3 10.0.2.4" ]; }
+# switched_new OLDPID: Unbound was restarted (a new one starts with its own
+# upstream), and the new one is switched.
+switched_new() {
+    _sn="$(cat "$STUB_STATE/unbound.pid" 2>/dev/null)"
+    [ -n "$_sn" ] && [ "$_sn" != "$1" ] && in_net && [ "$(cut -d' ' -f1 "$D/run/netdns" 2>/dev/null)" = "$_sn" ]
+}
 # into_fallback: a new supervisor; Unbound fails, the network's servers answer.
 into_fallback() {
     printf ' /10.0.2.3,/10.0.2.4 ' > "$STUB_STATE/dns-servers"
@@ -774,12 +780,13 @@ wait_for 10 eval 'in_net && in_fallback && ! bypassed' && ! new_log_has "redirec
 
 # Settings applied meanwhile restart Unbound: the new one is switched too.
 into_fallback
-_f="$(fwd '10.0.2.3 10.0.2.4')"
+_ub="$(cat "$STUB_STATE/unbound.pid")"
 assert_contains "fallback: settings applied" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
-wait_for 10 eval '[ "$(fwd "10.0.2.3 10.0.2.4")" = "$((_f + 1))" ] && in_fallback && jump_present' && pass \
+wait_for 10 eval 'switched_new "$_ub" && in_fallback && jump_present' && pass \
     || fail "fallback: switched again after a restart"
+_ub="$(cat "$STUB_STATE/unbound.pid")"
 assert_contains "fallback: resolver changed" '"applied":true' "$(ctl settings-apply RESOLVER=quad9)"
-wait_for 10 eval '[ "$(fwd "10.0.2.3 10.0.2.4")" = "$((_f + 2))" ] && in_fallback' || fail "fallback: switched after the resolver change"
+wait_for 10 eval 'switched_new "$_ub" && in_fallback' || fail "fallback: switched after the resolver change"
 echo 3 > "$STUB_STATE/probe"; _m="$(calls_mark)"; ctl redirect on >/dev/null
 wait_for 10 eval '[ -z "$(netdns)" ]'
 assert_contains "fallback: a resolver changed meanwhile is restored" \
@@ -797,9 +804,9 @@ wait_for 5 eval '[ -z "$(netdns)" ]' && calls_after "$_m" | grep -q '^unbound-co
     || fail "fallback: redirect off restores Unbound"
 ctl redirect on >/dev/null; counts 20 20
 wait_for 10 in_fallback && pass || fail "fallback: entered again once the redirect is back on"
-ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
+_r="$(ctl settings-apply NETWORK_FALLBACK=0)"
 wait_for 10 eval 'jump_present && [ -z "$(netdns)" ] && ! bypassed && ctl status | grep -q "DNS fails until it can again"' && pass \
-    || fail "fallback: falling back off restores Unbound"
+    || fail "fallback: falling back off restores Unbound (apply: $_r; status: $(ctl status | grep -o '"bypassed.*network_dns":"[^"]*"'); log: $(tail -n 4 "$D/log/module.log"))"
 ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
 
 # Unbound does not take its own upstream back: it is restarted, so it never
