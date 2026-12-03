@@ -529,6 +529,7 @@ cmd_stop() {
     # Whatever happened above, leave the phone with working DNS.
     redirect_remove
     stop_unbound
+    test_unbound_stop
     health_clear
     rm -f "$RUN/daemon.pid"
     echo stopped

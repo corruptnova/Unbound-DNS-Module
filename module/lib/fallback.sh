@@ -71,3 +71,79 @@ upstream_restore() {
     ubctl flush_negative >/dev/null 2>&1
     [ "$_ur" = ok ]
 }
+
+# --- the test Unbound -------------------------------------------------------------
+# While the main Unbound forwards to the network's servers, whether it could
+# resolve on its own again is asked of a second, short-lived Unbound: the
+# main one's settings and custom.conf, but no control socket and no
+# blocklist (so it starts at once, in about 8 MB), on port 5336, with a copy
+# of the trust anchor it reads but never writes back. It is stopped after
+# every check.
+
+# write_test_conf: test.conf, test-runtime.conf and test-root.key, from the
+# main configuration as it is now.
+write_test_conf() {
+    _tk="$(ub_read root.key 2>/dev/null)"
+    # Without an anchor it would not validate, and so pass where the main
+    # one fails: the shipped one is used instead.
+    [ -n "$_tk" ] || _tk="$(cat "$MODDIR/conf/root.key" 2>/dev/null)"
+    printf '%s\n' "$_tk" > "$DATA/test-root.key" || return 1
+    write_runtime_conf "$TEST_PORT" "$DATA/test-runtime.conf" || return 1
+    sed -e '/^include: "[^"]*\/control\.conf"$/d' \
+        -e '/^include: "[^"]*\/blocklist\.conf"$/d' \
+        -e 's|^include: "\(.*\)/runtime\.conf"$|include: "\1/test-runtime.conf"|' \
+        -e 's|^\([[:space:]]*\)auto-trust-anchor-file:[[:space:]]*"\(.*\)/var/root\.key"|\1trust-anchor-file: "\2/test-root.key"|' \
+        "$CONF" > "$TEST_CONF.tmp" && mv -f "$TEST_CONF.tmp" "$TEST_CONF" || return 1
+    chown 0:"$UB_UID" "$TEST_CONF" "$DATA/test-runtime.conf" "$DATA/test-root.key" 2>/dev/null
+    chmod 0640 "$TEST_CONF" "$DATA/test-runtime.conf" "$DATA/test-root.key"
+}
+
+# test_unbound_nap: a short wait (whole seconds where sleep has no fractions).
+test_unbound_nap() { sleep 0.2 2>/dev/null || sleep 1; }
+
+# test_unbound_check: start the test Unbound, ask it once it listens (twice:
+# one lost packet is no answer), and stop it. Returns 0 if it answered.
+# Gives up when it is not listening within UNBOUND_TEST_START_TIMEOUT (10) s,
+# or when the supervisor is stopping.
+test_unbound_check() {
+    test_unbound_stop
+    write_test_conf || return 1
+    "$BIN/unbound" -d -c "$TEST_CONF" > "$RUN/test-unbound.log" 2>&1 &
+    _tu=$!
+    echo "$_tu" > "$RUN/test-unbound.pid"
+    _tu_end=$(( $(now) + ${UNBOUND_TEST_START_TIMEOUT:-10} ))
+    _tu_at="$(printf '0100007F:%04X' "$TEST_PORT")"   # 127.0.0.1:5336 in /proc/net/udp
+    _tu_ok=1
+    while alive "$_tu" && [ "${_stop:-0}" != 1 ]; do
+        if grep -q "^ *[0-9]*: $_tu_at " "${UNBOUND_PROC_NET_UDP:-/proc/net/udp}" 2>/dev/null; then
+            if health_probe "$TEST_PORT" || { [ "${_stop:-0}" != 1 ] && health_probe "$TEST_PORT"; }; then
+                _tu_ok=0
+            fi
+            break
+        fi
+        [ "$(now)" -lt "$_tu_end" ] || break
+        test_unbound_nap
+    done
+    test_unbound_stop
+    return "$_tu_ok"
+}
+
+# test_unbound_stop: stop the test Unbound named in run/, if it is one (a
+# pid left from before a reboot may be someone else's now).
+test_unbound_stop() {
+    _ts="$(cat "$RUN/test-unbound.pid" 2>/dev/null)"
+    case "$_ts" in
+        ''|*[!0-9]*) ;;
+        *)
+            if alive "$_ts" test.conf; then
+                kill "$_ts" 2>/dev/null
+                _ts_end=$(( $(now) + 5 ))
+                while alive "$_ts" && [ "$(now)" -lt "$_ts_end" ]; do test_unbound_nap; done
+                alive "$_ts" && kill -9 "$_ts" 2>/dev/null
+                wait "$_ts" 2>/dev/null
+            elif ! alive "$_ts"; then
+                wait "$_ts" 2>/dev/null          # collects it, if it was ours
+            fi ;;
+    esac
+    rm -f "$RUN/test-unbound.pid"
+}

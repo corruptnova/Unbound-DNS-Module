@@ -3,22 +3,38 @@
 # as if the phone had no memory for it, on a blocklist blocking
 # too-big.example or with more blocks than $STUB_STATE/max-zones; otherwise
 # "serves" until killed. $STUB_STATE/start-delay: seconds before it answers.
+# Started with test.conf, it is the network DNS fallback's test Unbound: it
+# has no blocklist, waits $STUB_STATE/test-start-delay seconds, then writes
+# $STUB_STATE/unbound-test.pid and "listens" (a line in proc_net_udp), and
+# leaves the main one's state alone.
+case "$*" in *test.conf*) test=1 ;; *) test=0 ;; esac
 if grep -q BROKEN "$UNBOUND_DATA/custom.conf" 2>/dev/null; then
     sleep 1   # the real one takes a moment to read its config before failing
     echo "/data/adb/unbound/custom.conf:1: error: syntax error" >&2
     exit 1
 fi
 _bl="$UNBOUND_DATA/blocklist.conf"
-if grep -q '"too-big.example\."' "$_bl" 2>/dev/null || { [ -f "$STUB_STATE/max-zones" ] \
-        && [ "$(grep -c ' always_' "$_bl")" -gt "$(cat "$STUB_STATE/max-zones")" ]; }; then
+if [ "$test" = 0 ] && { grep -q '"too-big.example\."' "$_bl" 2>/dev/null || { [ -f "$STUB_STATE/max-zones" ] \
+        && [ "$(grep -c ' always_' "$_bl")" -gt "$(cat "$STUB_STATE/max-zones")" ]; }; }; then
     sleep 1
     echo "fatal error: out of memory" >&2
     exit 1
 fi
-[ -f "$STUB_STATE/start-delay" ] && sleep "$(cat "$STUB_STATE/start-delay")"
+if [ "$test" = 1 ]; then
+    [ -f "$STUB_STATE/test-start-delay" ] && sleep "$(cat "$STUB_STATE/test-start-delay")"
+else
+    [ -f "$STUB_STATE/start-delay" ] && sleep "$(cat "$STUB_STATE/start-delay")"
+fi
 if [ -n "${STUB_UNBOUND_FAIL_IF:-}" ] && grep -q "$STUB_UNBOUND_FAIL_IF" "$UNBOUND_DATA/options.conf" 2>/dev/null; then
     echo "/data/adb/unbound/options.conf: error: value out of range" >&2
     exit 1
+fi
+if [ "$test" = 1 ]; then
+    echo $$ > "$STUB_STATE/unbound-test.pid"
+    echo "  12: 0100007F:14D8 00000000:0000 07 00000000:00000000 00:00000000 00000000  3003        0 4242 2 0000000000000000 0" \
+        >> "$STUB_STATE/proc_net_udp"
+    trap 'rm -f "$STUB_STATE/unbound-test.pid"; sed -i "/ 0100007F:14D8 /d" "$STUB_STATE/proc_net_udp"; exit 0' TERM INT
+    while :; do sleep 1; done
 fi
 rm -f "$STUB_STATE/ub.forward"   # a new Unbound has the configured upstream
 echo $$ > "$STUB_STATE/unbound.pid"

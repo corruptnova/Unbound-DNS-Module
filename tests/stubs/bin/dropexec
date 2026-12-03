@@ -2,7 +2,10 @@
 # Test stand-in for dropexec (src/dropexec.c, tested on its own in
 # test_dropexec.sh): records the call, then runs or reads without changing
 # user, since tests do not always run as root. "probe" answers with the code
-# in $STUB_STATE/probe (default 3, NXDOMAIN); "none" there: no answer.
+# in $STUB_STATE/probe (default 3, NXDOMAIN); "none" there: no answer. On
+# port 5336 (the test Unbound) only while the fake test Unbound runs; on
+# 5335 while it forwards to the network's servers (ub.forward "+i ..."), with
+# the code in $STUB_STATE/probe-network (default 3).
 echo "dropexec $*" >> "$STUB_STATE/calls.log"
 mode="$1"; shift
 case "$mode" in
@@ -19,6 +22,14 @@ case "$mode" in
         [ -z "$(ls -A "$d")" ] || exit 125 ;;
     probe)
         r="$(cat "$STUB_STATE/probe" 2>/dev/null || echo 3)"
+        if [ "$4" = 5336 ]; then
+            tp="$(cat "$STUB_STATE/unbound-test.pid" 2>/dev/null)"
+            [ -n "$tp" ] && kill -0 "$tp" 2>/dev/null || r=none
+        else
+            case "$(cat "$STUB_STATE/ub.forward" 2>/dev/null)" in
+                "+i "*) r="$(cat "$STUB_STATE/probe-network" 2>/dev/null || echo 3)" ;;
+            esac
+        fi
         [ "$r" = none ] && { echo "dropexec: no answer" >&2; exit 125; }
         echo "$r" ;;
     *) exit 126 ;;

@@ -8,21 +8,25 @@ unbound_version() { sed -n 's/^unbound=\([^ ]*\).*/\1/p' "$BIN/BUILDINFO" 2>/dev
 # and it is wanted).
 ipv6_upstream() { [ -f "${UNBOUND_IF_INET6:-/proc/net/if_inet6}" ] && [ "$(opt UPSTREAM_IPV6)" = 1 ]; }
 
+# write_runtime_conf [PORT FILE]: where Unbound listens (runtime.conf, port
+# 5335, unless given).
+# shellcheck disable=SC2120  # fallback.sh passes them, for the test Unbound
 write_runtime_conf() {
     _if6="${UNBOUND_IF_INET6:-/proc/net/if_inet6}"
+    _rp="${1:-$UB_PORT}"
     {
         echo "# Generated at every start by ctl.sh; do not edit."
         echo "server:"
-        echo "    interface: 127.0.0.1@$UB_PORT"
+        echo "    interface: 127.0.0.1@$_rp"
         if grep -Eq '^0{31}1 .* lo$' "$_if6" 2>/dev/null; then
-            echo "    interface: ::1@$UB_PORT"
+            echo "    interface: ::1@$_rp"
         fi
         if ipv6_upstream; then
             echo "    do-ip6: yes"
         else
             echo "    do-ip6: no"
         fi
-    } > "$DATA/runtime.conf"
+    } > "${2:-$DATA/runtime.conf}"
 }
 
 # --- custom.conf ------------------------------------------------------------------
@@ -443,12 +447,18 @@ health_suspect() {
 # answering for a while, and remembers failed DNSSEC checks; both are
 # forgotten first, so the answer says how things are now. The question is
 # asked as the download user, which may use the network (group inet).
+# health_probe PORT asks the Unbound on that port instead (the test Unbound,
+# fresh, so it has nothing to forget).
+# shellcheck disable=SC2120  # fallback.sh passes it, for the test Unbound
 health_probe() {
-    ubctl flush_infra all >/dev/null 2>&1
-    ubctl flush_bogus >/dev/null 2>&1
+    _hpp="${1:-$UB_PORT}"
+    if [ "$_hpp" = "$UB_PORT" ]; then
+        ubctl flush_infra all >/dev/null 2>&1
+        ubctl flush_bogus >/dev/null 2>&1
+    fi
     _hp="$(od -An -N6 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
     [ -n "$_hp" ] || _hp="p$$x$(now)"
-    _hr="$("$BIN/dropexec" probe "$DL_UID" "$DL_UID" "$UB_UID" "$UB_PORT" \
+    _hr="$("$BIN/dropexec" probe "$DL_UID" "$DL_UID" "$UB_UID" "$_hpp" \
         "$_hp.$HEALTH_ZONE" "${UNBOUND_PROBE_TIMEOUT:-10}" 2>/dev/null)"
     case "$_hr" in 0|3) return 0 ;; esac
     return 1
@@ -794,6 +804,7 @@ daemon_main() {
     # left behind by an earlier run must not point at nothing.
     stop_unbound
     redirect_remove
+    test_unbound_stop
     health_clear
     # A fallback cut short (the phone shut down meanwhile) held the full
     # blocklist aside: it goes back, unless a list update has written a
@@ -923,6 +934,7 @@ daemon_main() {
     fi
     redirect_remove
     stop_unbound
+    test_unbound_stop
     health_clear
     if module_off; then
         module_status               # the description alone, as installed

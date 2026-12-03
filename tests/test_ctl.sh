@@ -15,6 +15,7 @@ export STUB_STATE="$TMP/state"
 export UNBOUND_MODDIR="$MOD" UNBOUND_DATA="$TMP/data" UNBOUND_APPDATA="$TMP/appdata"
 export UNBOUND_NO_BUSYBOX_REEXEC=1 UNBOUND_POLL=1 UNBOUND_START_TIMEOUT=5 UNBOUND_APPLY_TIMEOUT=10
 export UNBOUND_IF_INET6="$TMP/if_inet6" UNBOUND_CA_BUNDLE="$TMP/ca.pem"
+export UNBOUND_PROC_NET_UDP="$STUB_STATE/proc_net_udp"
 mkdir -p "$TMP/cg/v2" "$TMP/cg/acct"; : > "$TMP/cg/v2/cgroup.procs"; : > "$TMP/cg/acct/cgroup.procs"
 export UNBOUND_CGROUPS="$TMP/cg/v2 $TMP/cg/acct $TMP/cg/missing"
 export PATH="$TESTS_DIR/stubs:$PATH"
@@ -515,6 +516,48 @@ ctl rebuild >/dev/null 2>&1
 [ ! -e "$D/run/blocklist.held" ] && [ ! -e "$D/run/blocklist.held.count" ] && pass \
     || fail "a rebuild drops a held blocklist"
 assert_eq "rebuilt blocklist kept" "$full_conf" "$(cat "$D/blocklist.conf")"
+
+# --- the test Unbound: does normal resolving work on this network? -----------------
+# A second Unbound on port 5336, without control or blocklist, stopped after
+# each check. The fake one answers the probe only while it runs.
+tu() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/daemon.sh"; . "$MOD/lib/fallback.sh"; "$@" ); }
+test_ub() { pgrep -f "unbound -d -c $D/test\\.conf" >/dev/null; }
+tu write_test_conf
+grep -q 'control\.conf\|blocklist\.conf' "$D/test.conf" && fail "test config: no control or blocklist" || pass
+grep -q 'include: ".*/test-runtime\.conf"' "$D/test.conf" && pass || fail "test config: its own interface"
+grep -q 'trust-anchor-file: ".*/test-root\.key"' "$D/test.conf" && ! grep -q 'auto-trust-anchor-file' "$D/test.conf" && pass || fail "test config: read-only anchor"
+grep -q '^    interface: 127\.0\.0\.1@5336$' "$D/test-runtime.conf" && pass || fail "test config: port 5336"
+grep -q '^    interface: ::1@5336$' "$D/test-runtime.conf" && pass || fail "test config: ::1 like the main one"
+assert_eq "test config: the main one's do-ip6" "$(grep do-ip6 "$D/runtime.conf")" "$(grep do-ip6 "$D/test-runtime.conf")"
+assert_eq "test config: anchor copied" "$(cat "$D/var/root.key")" "$(cat "$D/test-root.key")"
+assert_eq "test config: modes" "640 640 640" "$(stat -c %a "$D/test.conf" "$D/test-runtime.conf" "$D/test-root.key" | tr '\n' ' ' | sed 's/ $//')"
+grep -q 'custom\.conf' "$D/test.conf" && pass || fail "test config: custom.conf used, like the main one"
+echo 3 > "$STUB_STATE/probe"
+_m="$(wc -l < "$STUB_STATE/calls.log")"
+tu test_unbound_check && pass || fail "test Unbound answers"
+tail -n "+$((_m + 1))" "$STUB_STATE/calls.log" | grep -q '^dropexec probe .* 5336 ' && pass || fail "asked on port 5336"
+tail -n "+$((_m + 1))" "$STUB_STATE/calls.log" | grep -q '^unbound-control flush_' && fail "nothing flushed for a fresh test Unbound" || pass
+[ ! -e "$D/run/test-unbound.pid" ] && ! test_ub && pass || fail "test Unbound stopped after the check"
+echo none > "$STUB_STATE/probe"
+tu test_unbound_check && fail "test Unbound cannot resolve" || pass
+! test_ub && pass || fail "test Unbound that cannot resolve stopped"
+echo 3 > "$STUB_STATE/probe"; echo 30 > "$STUB_STATE/test-start-delay"
+start=$(date +%s); UNBOUND_TEST_START_TIMEOUT=2 tu test_unbound_check && fail "slow start counts as not resolving" || pass
+[ $(( $(date +%s) - start )) -le 6 ] && pass || fail "slow start given up after the timeout"
+! test_ub && pass || fail "slow test Unbound stopped"
+rm -f "$STUB_STATE/test-start-delay"
+# A test Unbound left by a crash is stopped when the supervisor starts.
+sh "$MOD/bin/unbound" -d -c "$D/test.conf" & echo $! > "$D/run/test-unbound.pid"
+wait_for 5 test -f "$STUB_STATE/unbound-test.pid"
+ctl start >/dev/null; wait_for 10 jump_present
+wait_for 5 eval '! test_ub' && pass || fail "leftover test Unbound stopped at start"
+[ ! -e "$D/run/test-unbound.pid" ] && pass || fail "leftover's pid file removed"
+ctl stop >/dev/null
+# A process with that pid that is not a test Unbound is left alone.
+sleep 300 & echo $! > "$D/run/test-unbound.pid"; other=$!
+tu test_unbound_stop
+kill -0 "$other" 2>/dev/null && pass || fail "a pid that is not a test Unbound is not killed"
+kill "$other"; wait "$other" 2>/dev/null
 
 # --- daemon: Unbound running but unable to resolve ---------------------------------
 # Counters are read every second here. counts MISS SERVFAIL sets Unbound's
