@@ -101,8 +101,12 @@ stay blocked. The network sees the lookups, as it already does today.
 2. **A separate test Unbound (picked).** At each check, start a small second
    Unbound with the user's settings but no blocklist and no control socket,
    ask it, stop it. Apps never notice, and it tests exactly the user's
-   settings (resolver, DNSSEC, TLS, `custom.conf`). More code, and a few MB
-   of memory for a few seconds per check.
+   settings (resolver, DNSSEC, TLS, `custom.conf`). More code, and about
+   8 MB of memory for a few seconds per check. It is the same `unbound`
+   program the module ships, started with another config file, so the zip
+   does not grow (measured with Unbound 1.19.2 and no blocklist: ready in
+   16 ms, 8 MB of its own memory; the program's 9 MB of code is shared with
+   the main Unbound).
 3. Dropped: restarting Unbound into a fallback configuration (drops the
    cache, reloads the blocklist, and a big blocklist can fail to load), and
    probing the upstream directly without Unbound (cannot see DNSSEC or
