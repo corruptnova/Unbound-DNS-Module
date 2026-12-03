@@ -224,6 +224,29 @@ assert_eq "counts with thousands separators" "0 7 999 1,000 12,345 312,456 1,234
     "$( . "$MOD/lib/common.sh"; . "$MOD/lib/daemon.sh"
         for n in 0 7 999 1000 12345 312456 1234567; do thousands "$n"; printf '%s ' "$_tg"; done | sed 's/ $//')"
 
+# --- the network's DNS servers, read from dumpsys ----------------------------------
+# The stub also lists a second network (192.0.2.99), which must never be read.
+# shellcheck disable=SC2154  # _nd_net and _nd_dns are set by netdns_read (fallback.sh)
+nd() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/daemon.sh"; . "$MOD/lib/fallback.sh"; netdns_read; echo "rc=$? net=$_nd_net dns=$_nd_dns" ); }
+printf ' /10.0.2.3,/10.0.2.4 ' > "$STUB_STATE/dns-servers"
+assert_eq "network DNS: Android 14 format" "rc=0 net=100 dns=10.0.2.3 10.0.2.4" "$(nd)"
+printf '10.0.2.3' > "$STUB_STATE/dns-servers"
+assert_eq "network DNS: without slashes" "rc=0 net=100 dns=10.0.2.3" "$(nd)"
+printf ' /10.0.0.1,/10.0.0.2,/10.0.0.3,/10.0.0.4,/10.0.0.5 ' > "$STUB_STATE/dns-servers"
+assert_eq "network DNS: at most four" "rc=0 net=100 dns=10.0.0.1 10.0.0.2 10.0.0.3 10.0.0.4" "$(nd)"
+printf ' /fe80::1%%wlan0,/2001:db8::53,/10.0.2.3 ' > "$STUB_STATE/dns-servers"
+assert_eq "network DNS: IPv6 kept, link-local left out" "rc=0 net=100 dns=2001:db8::53 10.0.2.3" "$(nd)"
+assert_eq "network DNS: IPv6 left out when IPv6 is off" "rc=0 net=100 dns=10.0.2.3" "$(UNBOUND_IF_INET6=/nonexistent nd)"
+printf ' /fe80::1%%wlan0 ' > "$STUB_STATE/dns-servers"
+assert_eq "network DNS: only link-local: none" "rc=1 net=100 dns=" "$(nd)"
+printf 'garbage' > "$STUB_STATE/dns-servers"
+assert_eq "network DNS: unknown format: none" "rc=1 net=100 dns=" "$(nd)"
+rm -f "$STUB_STATE/dns-servers"
+assert_eq "network DNS: no DnsAddresses: none" "rc=1 net=100 dns=" "$(nd)"
+echo none > "$STUB_STATE/default-network"
+assert_eq "network DNS: no default network" "rc=1 net= dns=" "$(nd)"
+rm -f "$STUB_STATE/default-network"
+
 # --- daemon: start, redirect, private DNS ----------------------------------------
 # Left by the SELinux test builds: cleaned up at start.
 mkdir -p "$D/log" "$D/run"

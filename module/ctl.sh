@@ -18,6 +18,7 @@ UNBOUND_MODDIR="${UNBOUND_MODDIR:-$(cd "${0%/*}" && pwd)}"
 . "$LIB_DIR/redirect.sh"
 . "$LIB_DIR/settings.sh"
 . "$LIB_DIR/daemon.sh"
+. "$LIB_DIR/fallback.sh"
 umask 022
 
 usage() {

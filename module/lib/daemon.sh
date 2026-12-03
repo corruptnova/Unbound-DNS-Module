@@ -4,6 +4,10 @@
 module_version() { sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null; }
 unbound_version() { sed -n 's/^unbound=\([^ ]*\).*/\1/p' "$BIN/BUILDINFO" 2>/dev/null; }
 
+# ipv6_upstream: Unbound may reach servers over IPv6 (the phone has IPv6,
+# and it is wanted).
+ipv6_upstream() { [ -f "${UNBOUND_IF_INET6:-/proc/net/if_inet6}" ] && [ "$(opt UPSTREAM_IPV6)" = 1 ]; }
+
 write_runtime_conf() {
     _if6="${UNBOUND_IF_INET6:-/proc/net/if_inet6}"
     {
@@ -13,8 +17,7 @@ write_runtime_conf() {
         if grep -Eq '^0{31}1 .* lo$' "$_if6" 2>/dev/null; then
             echo "    interface: ::1@$UB_PORT"
         fi
-        # Reach servers over IPv6 only if the phone has IPv6 and it is wanted.
-        if [ -f "$_if6" ] && [ "$(opt UPSTREAM_IPV6)" = 1 ]; then
+        if ipv6_upstream; then
             echo "    do-ip6: yes"
         else
             echo "    do-ip6: no"
