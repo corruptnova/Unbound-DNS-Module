@@ -10,6 +10,9 @@ user; the how and why belong in the commit message.
   servers and keeps blocking, instead of letting apps bypass it. The module
   list, WebUI and a notification say so; if the network's DNS fails too, it
   falls back as before.
+- Fix: the health check could miss an answer Unbound took over 2 seconds
+  to find (as right after a network outage) and wrongly decide it could
+  not resolve.
 - Fix: turning notifications on while a problem lasts now posts it.
 
 ## v1.26.2-r13

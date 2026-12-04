@@ -32,9 +32,12 @@
  *       Ask the DNS server on 127.0.0.1 port PORT for the A records of NAME,
  *       with UID:GID's rights (GROUPS as for run), and print the response
  *       code of its answer (0 NOERROR, 2 SERVFAIL, 3 NXDOMAIN, ...). Waits
- *       up to SECONDS (1-60). Only a reply from that address and port that
- *       carries the query's id and question counts. The module asks the
- *       local Unbound this way to find out whether it can resolve.
+ *       up to SECONDS (1-60), asking the same question again every second,
+ *       as a DNS client does: Unbound drops its reply to a question that
+ *       took it longer than discard-timeout (1.9 s) to resolve, and answers
+ *       the repeat from its cache. Only a reply from that address and port
+ *       that carries the query's id and question counts. The module asks
+ *       the local Unbound this way to find out whether it can resolve.
  *
  * Exit status: 0 done, 125 file refused (read), not everything removed
  * (clear) or no answer (probe), 126 bad use or setup error, 127 PROG could
@@ -406,13 +409,15 @@ static long long now_ms(void)
     return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+#define PROBE_RESEND_MS 1000
+
 static int do_probe(char **a)  /* UID GID GROUPS PORT NAME SECONDS */
 {
     unsigned long port = number(a[3], 65535), secs = number(a[5], 60);
     unsigned char q[12 + 255 + 4], r[4096];
     unsigned short qid = (unsigned short)(getpid() ^ time(NULL));
     struct sockaddr_in sa;
-    long long deadline;
+    long long deadline, resend;
     size_t qlen, i;
     int fd, u;
 
@@ -444,20 +449,24 @@ static int do_probe(char **a)  /* UID GID GROUPS PORT NAME SECONDS */
     /* Connected: the kernel passes on only what comes from that port. */
     if (connect(fd, (struct sockaddr *)&sa, sizeof sa) != 0)
         die(126, "connect");
-    if (send(fd, q, qlen, 0) != (ssize_t)qlen)
-        die(125, "send");
     deadline = now_ms() + (long long)secs * 1000;
+    resend = 0;                         /* asked at once */
     for (;;) {
-        long long left = deadline - now_ms();
+        long long t = now_ms();
         struct pollfd pfd;
         ssize_t n;
 
-        if (left <= 0)
+        if (t >= deadline)
             fail(125, "no answer");
+        if (t >= resend) {
+            if (send(fd, q, qlen, 0) != (ssize_t)qlen)
+                die(125, "send");
+            resend = t + PROBE_RESEND_MS;
+        }
         pfd.fd = fd;
         pfd.events = POLLIN;
         pfd.revents = 0;
-        if (poll(&pfd, 1, (int)left) < 0) {
+        if (poll(&pfd, 1, (int)((resend < deadline ? resend : deadline) - t)) < 0) {
             if (errno == EINTR)
                 continue;
             die(126, "poll");
