@@ -3,7 +3,8 @@
 # $STUB_STATE/default-network: the default network's id, or "none".
 # $STUB_STATE/dns-servers: what Android lists between the brackets of the
 # default network's DnsAddresses. Other networks are listed too (one whose id
-# starts with the default's), and must never be read.
+# starts with the default's), and must never be read. $STUB_STATE/ssid: the
+# default network's Wi-Fi name, which Android lists before its link.
 echo "dumpsys $*" >> "$STUB_STATE/calls.log"
 [ "$1" = connectivity ] || exit 1
 net="$(cat "$STUB_STATE/default-network" 2>/dev/null || echo 100)"
@@ -13,9 +14,10 @@ echo "Current Networks:"
 case "$net" in ''|*[!0-9]*) exit 0 ;; esac
 lp() { printf '{InterfaceName: %s LinkAddresses: [ 10.0.2.16/24 ] DnsAddresses: [%s] Domains: null MTU: 0 TcpBufferSizes: 1,2,3,4,5,6 Routes: [ 0.0.0.0/0 -> 10.0.2.2 wlan0 ] ValidatedPrivateDnsAddresses: [ /192.0.2.98 ] Stacked: [ {InterfaceName: v4-%s DnsAddresses: [ ] } ]}' "$1" "$2" "$1"; }
 echo "  NetworkAgentInfo{network{${net}0}  handle{1}  ni{WIFI CONNECTED extra: }  lp{$(lp wlan1 ' /192.0.2.99 ')}  nc{[ Transports: WIFI ]}}"
+ssid=""; [ -f "$STUB_STATE/ssid" ] && ssid="\"$(cat "$STUB_STATE/ssid")\""
 if [ -f "$STUB_STATE/dns-servers" ]; then
-    echo "  NetworkAgentInfo{network{$net}  handle{2}  ni{WIFI CONNECTED extra: }  lp{$(lp wlan0 "$(cat "$STUB_STATE/dns-servers")")}  nc{[ Transports: WIFI ]}}"
+    echo "  NetworkAgentInfo{network{$net}  handle{2}  ni{WIFI CONNECTED extra: $ssid}  lp{$(lp wlan0 "$(cat "$STUB_STATE/dns-servers")")}  nc{[ Transports: WIFI ]}}"
 else
-    echo "  NetworkAgentInfo{network{$net}  handle{2}  ni{WIFI CONNECTED extra: }  lp{{InterfaceName: wlan0 LinkAddresses: [ ] Domains: null}}  nc{[ Transports: WIFI ]}}"
+    echo "  NetworkAgentInfo{network{$net}  handle{2}  ni{WIFI CONNECTED extra: $ssid}  lp{{InterfaceName: wlan0 LinkAddresses: [ ] Domains: null}}  nc{[ Transports: WIFI ]}}"
 fi
 echo "  NetworkAgentInfo{network{$((net + 1))}  handle{3}  ni{MOBILE CONNECTED extra: }  lp{$(lp rmnet0 ' /192.0.2.99 ')}  nc{[ Transports: CELLULAR ]}}"

@@ -242,6 +242,10 @@ printf ' /fe80::1%%wlan0 ' > "$STUB_STATE/dns-servers"
 assert_eq "network DNS: only link-local: none" "rc=1 net=100 dns=" "$(nd)"
 printf 'garbage' > "$STUB_STATE/dns-servers"
 assert_eq "network DNS: unknown format: none" "rc=1 net=100 dns=" "$(nd)"
+# The Wi-Fi's name is listed before its link: only the link's servers count.
+printf ' /10.0.2.3 ' > "$STUB_STATE/dns-servers"; printf ' DnsAddresses: [ /6.6.6.6 ]' > "$STUB_STATE/ssid"
+assert_eq "network DNS: a Wi-Fi name is not read as servers" "rc=0 net=100 dns=10.0.2.3" "$(nd)"
+rm -f "$STUB_STATE/ssid"
 rm -f "$STUB_STATE/dns-servers"
 assert_eq "network DNS: no DnsAddresses: none" "rc=1 net=100 dns=" "$(nd)"
 echo none > "$STUB_STATE/default-network"
@@ -545,6 +549,13 @@ echo 3 > "$STUB_STATE/probe"; echo 30 > "$STUB_STATE/test-start-delay"
 start=$(date +%s); UNBOUND_TEST_START_TIMEOUT=2 tu test_unbound_check && fail "slow start counts as not resolving" || pass
 [ $(( $(date +%s) - start )) -le 6 ] && pass || fail "slow start given up after the timeout"
 ! test_ub && pass || fail "slow test Unbound stopped"
+# Something else on 127.0.0.1:5336, an app (its own uid), is not taken for
+# the test Unbound, which is root's or Unbound's.
+echo "   7: 0100007F:14D8 00000000:0000 07 00000000:00000000 00:00000000 00000000 10123        0 999 2 0000000000000000 0" \
+    >> "$STUB_STATE/proc_net_udp"
+echo 2 > "$STUB_STATE/test-start-delay"
+tu test_unbound_check && pass || fail "test Unbound: an app on its port is not taken for it"
+sed -i '/ 10123 /d' "$STUB_STATE/proc_net_udp"
 rm -f "$STUB_STATE/test-start-delay"
 # A test Unbound left by a crash is stopped when the supervisor starts.
 sh "$MOD/bin/unbound" -d -c "$D/test.conf" & echo $! > "$D/run/test-unbound.pid"
@@ -831,6 +842,17 @@ echo 30 > "$STUB_STATE/test-start-delay"
 wait_for 5 test_ub || fail "fallback: a check under way"
 ctl stop >/dev/null
 wait_for 10 eval '! test_ub' && pass || fail "fallback: no test Unbound left after a stop"
+
+# Entering it reads dumpsys once, not twice in a row.
+health_daemon
+_m="$(calls_mark)"
+echo none > "$STUB_STATE/probe"; counts 10 10
+wait_for 10 in_fallback || fail "into the fallback (dumpsys)"
+assert_eq "fallback: dumpsys read once on entry" 1 \
+    "$(calls_after "$_m" | awk '/^unbound-control forward_add/ { exit } /^dropexec probe/ { n = 0; next } /^dumpsys connectivity/ { n++ } END { print n + 0 }')"
+# Diagnostics show what the test Unbound wrote at the last check.
+echo "test-unbound-diag-line" > "$D/run/test-unbound.log"
+assert_contains "diagnostics: the test Unbound's output" "test-unbound-diag-line" "$(ctl diag)"
 
 # The test Unbound cannot start (something else on port 5336): Unbound itself
 # is asked, on its own upstream, so the fallback still ends.

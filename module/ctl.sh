@@ -479,6 +479,10 @@ cmd_diag() {
     tail -n 40 "$MODLOG" 2>/dev/null
     _sec "unbound log (last 40)"
     tail -n 40 "$UBLOG" 2>/dev/null
+    if [ -f "$RUN/test-unbound.log" ]; then
+        _sec "test Unbound log (the network DNS fallback's last check)"
+        tail -n 20 "$RUN/test-unbound.log" 2>/dev/null
+    fi
 }
 
 # cache-clear: empty Unbound's DNS cache. A reload drops every cached

@@ -11,4 +11,8 @@ permissions:
 
 jobs:
   build:
+    # A pull request from a branch of this repository was already built by
+    # the push (its checks show on the pull request): only one from a fork
+    # needs a run of its own.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     uses: ./.github/workflows/build.yml

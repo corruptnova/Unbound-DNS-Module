@@ -103,7 +103,7 @@ rm -rf "$W"; mkdir -p "$W/$deep"; echo x > "$W/${deep}f"; chown -R 9999:9999 "$W
 assert_ok "nested 300 deep with 16 descriptors" sh -c 'ulimit -n 16 && exec "$0" clear 9999 9999 "$1"' "$DX" "$W"
 assert_eq "with 16 descriptors: nothing left" "" "$(ls -A "$W")"
 
-# probe: one question to a DNS server on loopback, with the user's rights.
+# probe: a question to a DNS server on loopback, with the user's rights.
 assert_fails "probe refuses uid 0" "$DX" probe 0 9999 - 53 example.com 1
 assert_fails "probe refuses port 0" "$DX" probe 9999 9999 - 0 example.com 1
 assert_fails "probe refuses 0 seconds" "$DX" probe 9999 9999 - 53 example.com 0
@@ -118,7 +118,10 @@ assert_eq "probe: nothing listening is no answer" 125 "$?"
 if command -v python3 >/dev/null 2>&1; then
     # A server that first sends what must be ignored (another id, another
     # question, a query), then answers 3 (NXDOMAIN) if the question came
-    # from a socket of uid 9999, else 2. "silent" never answers.
+    # from a socket of uid 9999, else 2. "silent" never answers. "repeat"
+    # answers only when the same question comes again, as Unbound does after
+    # a slow lookup: it drops the reply to a question that took it over
+    # discard-timeout (1.9 s) and answers the next one from its cache.
     cat > "$TMP/responder.py" <<'EOF'
 import socket, sys
 port, mode, ready = int(sys.argv[1]), sys.argv[2], sys.argv[3]
@@ -127,7 +130,13 @@ s.bind(('127.0.0.1', port))
 open(ready, 'w').close()
 q, peer = s.recvfrom(512)
 if mode == 'silent':
-    s.recvfrom(512)
+    while True:
+        s.recvfrom(512)
+if mode == 'repeat':
+    while True:
+        again, peer = s.recvfrom(512)
+        if again == q:
+            break
 uid = None
 for line in open('/proc/net/udp').read().splitlines()[1:]:
     f = line.split()
@@ -151,6 +160,12 @@ EOF
     assert_eq "probe: the answer's code, as the user, ignoring replies that do not match" \
         3 "$("$DX" probe 9999 9999 3003 "$PORT" Www.Example.com 5 2>&1)"
     wait "$_r"
+    responder repeat
+    _t0="$(date +%s)"
+    assert_eq "probe: asks again until answered (Unbound drops a slow lookup's reply)" \
+        3 "$("$DX" probe 9999 9999 3003 "$PORT" www.example.com 5 2>&1)"
+    [ $(( $(date +%s) - _t0 )) -le 3 ] && pass || fail "probe asked again only after $(( $(date +%s) - _t0 )) s"
+    kill "$_r" 2>/dev/null; wait "$_r" 2>/dev/null
     responder silent
     _t0="$(date +%s)"
     "$DX" probe 9999 9999 3003 "$PORT" www.example.com 2 >/dev/null 2>&1
