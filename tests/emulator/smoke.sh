@@ -351,6 +351,25 @@ out="$(ctl settings-apply RESOLVER=recursive)"
 echo "$out" | grep -q '"applied":true' && ok "back to recursive" || bad "back to recursive: $out"
 wait_until 30 "resolves recursively again" resolves www.kernel.org
 
+# Unbound was just restarted (back to recursive): cut off at once, it once
+# took the network's DNS after the cut was lifted instead of resolving.
+say "held off right after a restart, and Unbound itself once the cut is lifted"
+cut_unbound -I
+wait_until 180 "redirect held off (just after a restart)" failing_lookups
+cut_unbound -D
+inflight() {
+    echo "-- $1: $(ubdev stats_noreset | grep -E '^total\.requestlist\.(current\.all|exceeded|overwritten)=' | tr '\n' ' ')"
+    ubdev dump_requestlist | sed -n '1,8p'
+}
+inflight "in flight as the cut is lifted"
+sleep 15
+inflight "15 s later"
+wait_until 180 "redirect back (just after a restart)" redirect_active
+status_has '"health_error":""' && status_has '"network_dns":""' \
+    && ok "Unbound itself resolves again, not the network's DNS" \
+    || bad "after a restart, not back to Unbound itself: $(ctl status)"
+wait_until 30 "resolves through Unbound again (just after a restart)" resolves www.kernel.org
+
 say "redirect toggle (Action button)"
 sh_dev "ASH_STANDALONE=1 /data/adb/ksu/bin/busybox sh $MOD/action.sh" | grep -q "redirect: off" && ok "action turns redirect off" || bad "action off"
 redirect_inactive && ok "rules removed" || bad "rules still there"
