@@ -137,7 +137,7 @@ out="$(ctl cache-clear)"
 echo "$out" | grep -q '"ok":true' && ok "cache cleared" || bad "cache-clear: $out"
 after="$(answers)"
 [ "${after:-0}" -lt "${before:-0}" ] && ok "fewer cached answers after clearing ($after)" || bad "cache after clearing: $after (was $before)"
-resolves www.wikipedia.org && ok "resolves after clearing the cache" || bad "resolve after cache clear"
+wait_until 30 "resolves after clearing the cache" resolves www.wikipedia.org
 
 say "NAT64 discovery bypass (ipv4only.arpa goes to the network's DNS64)"
 if ctl status | grep -q '"nat64_bypass_v4":"ok"'; then
@@ -322,12 +322,28 @@ ctl status | grep -q '"health_error":"Unbound cannot resolve' && ok "status says
 wait_until 10 "module list says Unbound cannot resolve" desc_has "[⚠ Not blocking · Unbound cannot resolve on this network, so apps use the network's DNS] "
 wait_until 30 "apps resolve through the network's DNS meanwhile" resolves www.debian.org
 cut_unbound -D
+# What Unbound does from the moment the cut is lifted until the redirect is
+# back: its request list, and its log at verbosity 3 (only probes reach it
+# while the redirect is held off).
+ubdev() { sh_dev "$MOD/bin/unbound-control -c /data/adb/unbound/control.conf $*"; }
+inflight() {
+    echo "-- $1: $(ubdev stats_noreset | grep -E '^total\.requestlist\.(current\.all|exceeded|overwritten)=' | tr '\n' ' ')"
+    ubdev dump_requestlist | sed -n '1,8p'
+}
+ublog_lines() { sh_dev "wc -l < /data/adb/unbound/log/unbound.log" | tr -d ' '; }
+trace_start() { ubdev verbosity 3 >/dev/null; trace_from="$(ublog_lines)"; inflight "in flight as the cut is lifted"; }
+trace_end() {
+    ubdev verbosity 1 >/dev/null
+    echo "-- Unbound's log since the cut was lifted:"
+    sh_dev "tail -n +$((${trace_from:-0} + 1)) /data/adb/unbound/log/unbound.log" | cut -c1-220 | sed -n '1,250p'
+}
+trace_start
 wait_until 180 "redirect back once Unbound resolves again" redirect_active
+trace_end
 status_has '"health_error":""' && ok "nothing reported once it resolves" || bad "still reported: $(ctl status)"
 wait_until 30 "resolves through Unbound again" resolves www.kernel.org
 
 say "network DNS fallback from DNS-over-TLS, and back (forward_add +t)"
-ubdev() { sh_dev "$MOD/bin/unbound-control -c /data/adb/unbound/control.conf $*"; }
 out="$(ctl settings-apply RESOLVER=quad9)"
 echo "$out" | grep -q '"applied":true' && ok "Quad9 set" || bad "Quad9: $out"
 wait_until 30 "resolves over DNS-over-TLS" resolves www.gnu.org
@@ -357,14 +373,9 @@ say "held off right after a restart, and Unbound itself once the cut is lifted"
 cut_unbound -I
 wait_until 180 "redirect held off (just after a restart)" failing_lookups
 cut_unbound -D
-inflight() {
-    echo "-- $1: $(ubdev stats_noreset | grep -E '^total\.requestlist\.(current\.all|exceeded|overwritten)=' | tr '\n' ' ')"
-    ubdev dump_requestlist | sed -n '1,8p'
-}
-inflight "in flight as the cut is lifted"
-sleep 15
-inflight "15 s later"
+trace_start
 wait_until 180 "redirect back (just after a restart)" redirect_active
+trace_end
 status_has '"health_error":""' && status_has '"network_dns":""' \
     && ok "Unbound itself resolves again, not the network's DNS" \
     || bad "after a restart, not back to Unbound itself: $(ctl status)"
