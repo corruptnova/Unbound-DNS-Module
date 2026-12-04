@@ -136,8 +136,8 @@ key in `keys/` (see `keys/README.md`) and match the sha256 pinned in
 `versions.env`. GitHub Actions are pinned to commit hashes.
 
 **Releases:**
-- **ci** runs on every push: lint, tests, builds for all three
-  architectures, and an Android emulator smoke test.
+- **ci** runs on every push, and on pull requests from forks: lint, tests,
+  builds for all three architectures, and an Android emulator smoke test.
 - **check-updates** runs daily on `main`. It pins new upstream versions
   whose signatures check out, then builds, tests and publishes a release.
   A release signed with an unknown key stops it until `keys/` is updated.
