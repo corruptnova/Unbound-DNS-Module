@@ -17,9 +17,10 @@ behind on security fixes.
   blocked.
 - **Fail-safe:** the redirect only exists while Unbound answers. If Unbound
   stops, the phone falls back to normal DNS until Unbound is restarted. A
-  blocklist Unbound cannot load (usually one too big for the phone's memory)
-  is replaced by the last one it loaded, or, if even that no longer fits, by
-  none until the next list update; the WebUI says so.
+  blocklist Unbound cannot start with three times in a row (usually one too
+  big for the phone's memory) is replaced by the last one it loaded, or, if
+  even that no longer fits, by none until the next list update; the WebUI
+  says so.
 - **Health check:** if Unbound runs but cannot resolve names on a network
   (one that lets DNS through only to its own servers, or with a badly wrong
   clock), it asks the network's DNS servers instead and keeps blocking, but

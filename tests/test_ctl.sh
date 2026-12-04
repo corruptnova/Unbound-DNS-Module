@@ -356,6 +356,7 @@ assert_eq "cache limit not asked for again" "$_g1" "$(grep -c '^unbound-control 
 # Unbound dies -> redirect removed, Unbound restarted, redirect back.
 log_mark="$(wc -l < "$D/log/module.log")"
 new_log_has() { tail -n +"$((log_mark + 1))" "$D/log/module.log" | grep -q "$1"; }
+new_log_count() { tail -n +"$((log_mark + 1))" "$D/log/module.log" | grep -c "$1"; }
 kill "$(cat "$STUB_STATE/unbound.pid")"
 wait_for 10 new_log_has "redirect: removed because Unbound is not running" \
     && pass || fail "redirect removed when unbound died"
@@ -439,11 +440,16 @@ for i in $(seq 1 25); do
     sleep 0.4
 done
 assert_eq "start error stays visible during retries" "0" "$missing"
-# Unbound does not start without a blocklist either, so the blocklist is
-# not why: it stays, and that is not tried again at every retry.
+# Without a blocklist is tried only once three starts in a row have failed
+# (one may fail for a reason that passes). Unbound does not start without
+# one either, so the blocklist is not why: it stays, and that is not tried
+# again at every retry.
+wait_for 30 new_log_has 'trying without one' || fail "tried without a blocklist"
+assert_eq "tried without a blocklist after three failed starts" 3 \
+    "$(sed -n "$((log_mark + 1)),\$p" "$D/log/module.log" | sed '/trying without one/q' | grep -c 'unbound: failed to start')"
+wait_for 30 eval '[ "$(new_log_count "unbound: failed to start")" -ge 5 ]' || fail "retries go on"
 assert_eq "blocklist kept when it is not why" "$bl_before" "$(cat "$D/blocklist.conf")"
-assert_eq "tried without a blocklist once" "1" \
-    "$(tail -n +"$((log_mark + 1))" "$D/log/module.log" | grep -c 'trying without one')"
+assert_eq "tried without a blocklist once" "1" "$(new_log_count 'trying without one')"
 assert_contains "no blocklist report then" '"blocklist_error":""' "$(ctl status)"
 # Fixing the config and asking for a restart retries at once, not after
 # the back-off.
@@ -460,10 +466,39 @@ sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present
 good_conf="$(cat "$D/blocklist.conf")"; good_count="$(cat "$D/blocklist.count")"
 ctl stop >/dev/null
+# A start that fails for a reason that passes (memory short for a moment
+# at boot, Unbound's port not free yet) is no reason to drop the blocklist
+# until the next list update: it is tried again.
+log_mark="$(wc -l < "$D/log/module.log")"
+echo 1 > "$STUB_STATE/start-fails"
+sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 15 jump_present && pass || fail "up after a start that failed once"
+assert_eq "a start that failed once: blocklist kept" "$good_conf" "$(cat "$D/blocklist.conf")"
+assert_eq "a start that failed once: its count kept" "$good_count" "$(cat "$D/blocklist.count")"
+assert_eq "a start that failed once: not tried without one" 0 "$(new_log_count 'trying without one')"
+assert_contains "a start that failed once: no blocklist report" '"blocklist_error":""' "$(ctl status)"
+ctl stop >/dev/null
+# Nor for a new blocklist, written while Unbound was not running, after two.
+ctl block-add newer.example >/dev/null
+new_conf="$(cat "$D/blocklist.conf")"
+log_mark="$(wc -l < "$D/log/module.log")"
+echo 2 > "$STUB_STATE/start-fails"
+sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 25 jump_present && pass || fail "up after two failed starts"
+assert_eq "two failed starts: the new blocklist kept" "$new_conf" "$(cat "$D/blocklist.conf")"
+assert_eq "two failed starts: not tried with the last one loaded" 0 "$(new_log_count 'trying the last one it loaded')"
+assert_contains "two failed starts: no blocklist report" '"blocklist_error":""' "$(ctl status)"
+rm -f "$STUB_STATE/start-fails"
+ctl block-remove newer.example >/dev/null
+assert_eq "blocklist as before" "$good_conf" "$(cat "$D/blocklist.conf")"
+ctl stop >/dev/null
 ctl block-add too-big.example >/dev/null        # Unbound is stopped: not loaded
 assert_contains "blocklist written while stopped" '"too-big.example."' "$(cat "$D/blocklist.conf")"
+log_mark="$(wc -l < "$D/log/module.log")"
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
-wait_for 15 jump_present && pass || fail "Unbound and the redirect up with the last blocklist it loaded"
+wait_for 30 jump_present && pass || fail "Unbound and the redirect up with the last blocklist it loaded"
+assert_eq "the last one loaded tried after three failed starts" 3 \
+    "$(sed -n "$((log_mark + 1)),\$p" "$D/log/module.log" | sed '/trying the last one it loaded/q' | grep -c 'unbound: failed to start')"
 assert_eq "last loaded blocklist in use" "$good_conf" "$(cat "$D/blocklist.conf")"
 assert_eq "last loaded count in use" "$good_count" "$(cat "$D/blocklist.count")"
 assert_contains "start fallback reported" '"blocklist_error":"Unbound could not load the new blocklist' "$(ctl status)"
@@ -476,7 +511,7 @@ ctl stop >/dev/null
 [ "$good_count" -ge 2 ] && pass || fail "test needs a blocklist of 2 or more"
 echo $((good_count - 1)) > "$STUB_STATE/max-zones"
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
-wait_for 15 jump_present && pass || fail "Unbound and the redirect up without a blocklist"
+wait_for 30 jump_present && pass || fail "Unbound and the redirect up without a blocklist"
 assert_eq "runs without a blocklist" "0" "$(cat "$D/blocklist.count")"
 assert_eq "empty blocklist" "server:" "$(cat "$D/blocklist.conf")"
 assert_contains "running without one reported" '"blocklist_error":"Unbound could not start with the blocklist' "$(ctl status)"

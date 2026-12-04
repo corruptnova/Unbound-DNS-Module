@@ -221,14 +221,30 @@ start_unbound() {
     return 1
 }
 
-# blocklist_fallback: Unbound did not start. The blocklist may be why: one
-# written while Unbound was not running, or one too big for the memory free
-# now. Start Unbound with the last blocklist it loaded, if that is another
-# one, else with none; succeeds once Unbound runs. If it does not start
-# without a blocklist either, the blocklist is not why: it goes back, and
-# is not tried without again until it changes or Unbound has started
-# ($_bl_cleared). Never while a settings change or a list update runs:
-# they check what they change themselves.
+# start_failed_again: Unbound did not start. True once it has failed three
+# times in a row with the same blocklist, the supervisor's back-off apart
+# (5 s, then 10 s): only then is the blocklist blamed (blocklist_fallback),
+# which keeps it out until the next list update. A start can fail for a
+# reason that passes: memory short for a moment at boot, its port not free
+# yet.
+start_failed_again() {
+    _sf_id="$(blocklist_id)"
+    if [ "$_sf_id" = "$_sf_last" ]; then
+        _sf_count=$((_sf_count + 1))
+    else
+        _sf_last="$_sf_id"; _sf_count=1
+    fi
+    [ "$_sf_count" -ge 3 ]
+}
+
+# blocklist_fallback: Unbound did not start, again (start_failed_again).
+# The blocklist may be why: one written while Unbound was not running, or
+# one too big for the memory free now. Start Unbound with the last
+# blocklist it loaded, if that is another one, else with none; succeeds
+# once Unbound runs. If it does not start without a blocklist either, the
+# blocklist is not why: it goes back, and is not tried without again until
+# it changes or Unbound has started ($_bl_cleared). Never while a settings
+# change or a list update runs: they check what they change themselves.
 blocklist_fallback() {
     _bid="$(blocklist_id)"
     _bn="$(json_num "$(cat "$BLOCK_COUNT" 2>/dev/null)")"
@@ -238,12 +254,12 @@ blocklist_fallback() {
     blocklist_keep blocklist.held
     _fb=""
     if [ -f "$BLOCK_GOOD" ] && [ "$(blocklist_id "$BLOCK_GOOD")" != "$_bid" ]; then
-        log "lists: Unbound did not start with the blocklist ($_bn domains); trying the last one it loaded"
+        log "lists: Unbound did not start with the blocklist ($_bn domains) three times; trying the last one it loaded"
         blocklist_install blocklist.good
         start_unbound && _fb=previous
     fi
     if [ -z "$_fb" ]; then
-        log "lists: Unbound did not start with the blocklist ($_bn domains); trying without one"
+        log "lists: Unbound did not start with the blocklist ($_bn domains) three times; trying without one"
         blocklist_empty
         start_unbound && _fb=none
     fi
@@ -930,6 +946,7 @@ daemon_main() {
     _poll="${UNBOUND_POLL:-30}"
     _maint_every="${UNBOUND_MAINT:-300}"
     _child=""; _applied=0; _pd_done=0; _backoff=5; _next_try=0; _bl_cleared=""
+    _sf_last=""; _sf_count=0
     watch_start
     uptime_now; _next_maint="$_now"
     _h_next=$((_now + ${UNBOUND_HEALTH:-60})); _h_quiet=0
@@ -953,9 +970,9 @@ daemon_main() {
                 log "redirect: removed because Unbound is not running"
             fi
             if [ "$_now" -ge "$_next_try" ]; then
-                if start_unbound || blocklist_fallback; then
+                if start_unbound || { start_failed_again && blocklist_fallback; }; then
                     read -r _child < "$RUN/unbound.pid"
-                    _backoff=5; _bl_cleared=""
+                    _backoff=5; _bl_cleared=""; _sf_count=0
                     # Only a restart changes the resolver (settings apply).
                     _ms_res="$(resolver_label "$(opt RESOLVER)")"
                     # A new Unbound (new settings, perhaps): ask it at once.

@@ -4,6 +4,12 @@ Notes for module revisions. Releases list the bundled versions on top of
 these notes. Keep each entry to a line or two about what changed for the
 user; the how and why belong in the commit message.
 
+## Unreleased
+
+- Fix: Unbound failing to start once (as when memory is short for a moment
+  at boot) no longer drops the blocklist until the next list update. The
+  blocklist is set aside only after three failed starts in a row.
+
 ## v1.26.2-r14
 
 - Health check: where Unbound cannot resolve, it now asks the network's DNS

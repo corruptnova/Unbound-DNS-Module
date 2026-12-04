@@ -3,6 +3,8 @@
 # as if the phone had no memory for it, on a blocklist blocking
 # too-big.example or with more blocks than $STUB_STATE/max-zones; otherwise
 # "serves" until killed. $STUB_STATE/start-delay: seconds before it answers.
+# $STUB_STATE/start-fails N: the next N starts fail for a passing reason
+# (its port not free yet), whatever the blocklist.
 # Started with test.conf, it is the network DNS fallback's test Unbound: it
 # has no blocklist, waits $STUB_STATE/test-start-delay seconds, then writes
 # $STUB_STATE/unbound-test.pid and "listens" (a line in proc_net_udp), and
@@ -15,6 +17,14 @@ if grep -q BROKEN "$UNBOUND_DATA/custom.conf" 2>/dev/null; then
     exit 1
 fi
 _bl="$UNBOUND_DATA/blocklist.conf"
+if [ "$test" = 0 ] && [ -f "$STUB_STATE/start-fails" ]; then
+    _sf="$(cat "$STUB_STATE/start-fails")"
+    if [ "$_sf" -gt 0 ]; then
+        echo $((_sf - 1)) > "$STUB_STATE/start-fails"
+        echo "[1764800000] unbound[4242:0] error: can't bind socket: Address already in use for 127.0.0.1 port 5335" >&2
+        exit 1
+    fi
+fi
 if [ "$test" = 0 ] && { grep -q '"too-big.example\."' "$_bl" 2>/dev/null || { [ -f "$STUB_STATE/max-zones" ] \
         && [ "$(grep -c ' always_' "$_bl")" -gt "$(cat "$STUB_STATE/max-zones")" ]; }; }; then
     sleep 1
