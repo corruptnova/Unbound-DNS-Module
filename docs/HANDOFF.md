@@ -1,0 +1,262 @@
+# Handoff: state of the work, and what is left
+
+Written 2026-12-05 for the next agent working on this repository. It covers
+one long working session (2026-12-02 to 2026-12-05). Read the README first
+for what the module does; this file is about where things stand.
+
+## Where things stand
+
+- **main** is at `5327f97` (merge of PR #5). It is released as
+  **v1.26.2-r14** (published 2026-12-04, built and tested by the `release`
+  workflow on that commit).
+- **Branch `claude/affectionate-mccarthy-vhps8n`** is one commit ahead of
+  main: `f0bbc7e` "Retry a blocklist three times before blaming it for a
+  failed start" (review finding #1, below). All local tests and the CI run
+  on it (emulator included) passed. **The owner asked to hold it: no PR,
+  no merge, until they say.** This handoff file is committed on top of it.
+- `CHANGELOG.md` has an `## Unreleased` section with that fix's entry.
+- No open pull requests. No scheduled tasks or PR subscriptions are left
+  running from this session.
+
+## What was done in this session
+
+In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
+
+1. **List exceptions never undo your own blocks** (`26ad200`). A list's
+   `@@||name^` used to share the allowlist's tag and so beat your own
+   `block-add`. List exceptions are now tag `E`, ranked below `A` (your
+   allowlist) and `U` (your blocks); see `module/lib/merge.awk`.
+2. **Blocklist rollback** (`89190c1`): when a reload with a new blocklist
+   fails, the last loaded one (`run/blocklist.good`) goes back.
+3. **Start fallback** (`978648f`): when Unbound cannot start, try the last
+   loaded blocklist, then none (`blocklist_fallback` in
+   `module/lib/daemon.sh`).
+4. **Health check** (`e630edb`): while the redirect is on, the supervisor
+   watches Unbound's counters; when lookups fail, it probes a random
+   `.com` name (`dropexec probe`). If Unbound cannot resolve, the redirect
+   is held off (`run/bypass`). Items 1 to 4 were PR #2.
+5. **Module list status** (`c00ee0d`): the supervisor rewrites
+   `module.prop`'s `description=` with the state, e.g.
+   `[Running · Recursive (on this phone) · 312,456 domains blocked]`.
+6. **Notifications for lasting problems** (`73060f6`): posted via
+   `cmd notification post` as the shell user after 10 minutes, once per
+   problem, same kind again only after 6 hours. Items 5 and 6 were PR #3,
+   with the version bump; released as **r13** from its merge (`d3479ce`).
+7. **Shorter changelog entries** (`0d26bbc`); the CHANGELOG header now
+   says to keep each entry to a line or two.
+8. **Network DNS fallback** (PR #4, merge `03da8f0`). Design:
+   `docs/superpowers/specs/2026-12-03-keep-blocking-during-fallback-design.md`;
+   plan: `docs/superpowers/plans/2026-12-03-keep-blocking-during-fallback.md`.
+   When Unbound cannot resolve on a network, it forwards to the network's
+   DNS servers (read from `dumpsys connectivity`) with
+   `val-permissive-mode: yes`, so blocking continues. A short-lived "test
+   Unbound" (same binary, `test.conf`, port 5336, no blocklist, no control)
+   checks whether normal resolving works again; then Unbound switches back
+   and its cache is flushed. If the network's servers fail too, the
+   redirect is held off as before. Code: `module/lib/fallback.sh`, with
+   `health_*` in `module/lib/daemon.sh`.
+9. **Code review fixes** (`bfceb6a`): findings #2, #3, #5 to #8 of the
+   review (see "Open review findings" for the rest).
+10. **Smaller fallback fixes** (`7085b94`, `8eb2f25`): diagnostics include
+    the test Unbound's log; only root or the Unbound user on port 5336
+    counts as the test Unbound; the network's server list is read from the
+    default network's own link details (a Wi-Fi name can't inject servers);
+    `dumpsys` runs once on entry; an emulator stage covers switching back
+    to DNS-over-TLS.
+11. **Probe fix** (`ed999ef`): `dropexec probe` now repeats the question
+    every second. Unbound drops its reply to a query that took longer than
+    `discard-timeout` (1900 ms) to resolve, expecting the client to retry;
+    a single-send probe then timed out and falsely reported "cannot
+    resolve", typically right after a network outage.
+12. **Release r14** (`e701f26`) and **CI double runs** (`5ecc0d6`): `ci.yml`
+    skips `pull_request` runs for branches of this repository (the push run
+    already covers them). PR #5 merged as `5327f97`; r14 published.
+13. **Review finding #1** (`f0bbc7e`, on the branch, not merged): the
+    supervisor counts failed starts with the same blocklist
+    (`start_failed_again` in `daemon.sh`) and calls `blocklist_fallback`
+    only after three in a row (5 s, then 10 s apart). Before, one passing
+    failure (memory short at boot, port not free yet) dropped the
+    blocklist until the next list update. Trade-off: if Unbound hangs
+    instead of failing, each try waits 90 s, so up to about 4.5 minutes
+    before the fallback.
+
+## What is left
+
+### Waiting on the owner's decision
+
+- **`f0bbc7e`**: PR and merge, or ship with the next release. Held.
+- **README edits** (proposed, not made):
+  1. "Module list" bullet: add the network DNS fallback state
+     (`⚠ Network DNS fallback · Unbound cannot resolve here · N domains
+     still blocked`) and "Cannot resolve on this network" (shown when the
+     fallback setting is off).
+  2. "Health check" bullet: say what turning the setting off does. DNS
+     then fails on such a network until Unbound can resolve again (no
+     fallback, redirect stays on).
+  3. "Releases": `release` can also be run by hand from the Actions tab
+     (`workflow_dispatch`), not only by pushing a tag.
+  4. Optional: lists refresh daily *by default*; 1 to 168 hours via
+     `ctl.sh set refresh_hours N`.
+- **Repository description and topics** are empty on GitHub. Proposed
+  description: "KernelSU, Magisk and APatch module that runs Unbound on
+  Android as a private, DNSSEC-validating resolver for every app, with
+  blocklists and a WebUI." Topics: kernelsu, magisk, apatch, android, root,
+  unbound, dns, dnssec, dns-over-tls, adblock, blocklist, privacy. Set only
+  if the owner asks (`gh api -X PATCH repos/OWNER/REPO -f description=...`,
+  `gh api -X PUT repos/OWNER/REPO/topics -f 'names[]=...'`).
+
+### Open review findings (the owner said "leave the rest for now")
+
+- **#4 / M2: a `custom.conf` upstream is lost after the fallback.** If
+  `custom.conf` sets its own `forward-zone "."`, `upstream_restore`
+  (`fallback.sh`) puts back the upstream the settings name instead, until
+  Unbound restarts. A full reload would fix it but re-reads the blocklist,
+  which can fail on low memory. Narrow option: reload only when
+  `custom.conf` sets a forward zone for `.`, `domain-insecure` or
+  `val-permissive-mode`. A design choice; ask before building.
+- **M6: `ctl.sh redirect on` may print the old state.** `cmd_redirect`
+  (`module/ctl.sh`) waits `UNBOUND_PROBE_TIMEOUT + 10` = 20 s, but a check
+  during the fallback can take about 55 s (test Unbound start up to 10 s,
+  plus up to four probes of 10 s). The check still finishes; only the
+  printed line is stale. Fix: wait longer while `run/netdns` exists.
+- **M5: a test Unbound with Unbound's defaults for up to 10 s.**
+  `write_main_conf` (`daemon.sh`) writes `unbound.conf` in two steps
+  (`cp -f`, then `sed -i`). `write_test_conf` (`fallback.sh`) reads it. In
+  the supervisor both run in one process, so the race needs a writer from
+  outside: `ctl.sh setup` (`setup_data`), which runs at module install or
+  update while the old supervisor may be in the fallback. A half-written
+  config gives an empty `test.conf`. Fix: write `unbound.conf` to a temp
+  file and `mv` it; optionally refuse a `test.conf` without its
+  `test-runtime.conf` include. (An earlier note blamed settings changes;
+  they do not write this file.)
+- **Stale comment**: the block comment above `HEALTH_ZONE` in `daemon.sh`
+  still says a failed check holds the redirect off; with
+  `NETWORK_FALLBACK=1` the network DNS fallback comes first.
+
+### Limits accepted on purpose during the review
+
+Not bugs to fix unless the owner asks; listed so they are not rediscovered
+as new:
+- A VPN as the default network: its DNS servers are used, nothing special.
+- A `custom.conf` setting its own `auto-trust-anchor-file`: both Unbounds
+  may write it during a check.
+- A network whose IPv6 server list keeps changing triggers a check every
+  30 s.
+- Out-of-range addresses such as `999.1.1.1` can pass the server parser;
+  the result is the redirect held off, as before.
+- A Wi-Fi name containing ` lp{` could set its own network's servers (no
+  gain for an attacker: whoever runs the network already picks them).
+- `dumpsys` runs every 30 s while Unbound cannot resolve.
+
+### Ideas suggested earlier, not started
+
+From the session's suggestion lists; none is in the code yet:
+- "Show what's blocked" for a few minutes (`log-local-actions`, WebUI list
+  with an Allow button).
+- Local network names (`*.lan`, `home.arpa`, the network's own domain,
+  private reverse zones) sent to the router; can reuse `netdns_read`.
+- Rebinding protection: `settings.sh` (`REBIND_PROTECT`) lacks
+  `127.0.0.0/8`, `0.0.0.0/8`, `::1/128`, `::/128`; plus a
+  `private-domain` exceptions field.
+- Opt-in fail-closed mode for DoT users while Unbound is down.
+- Hardening: `unwanted-reply-threshold` in `module/conf/unbound.conf`;
+  honour CAs disabled in Android settings (`/data/misc/user/0/cacerts-removed`)
+  in `ca_bundle`; resource limits for curl and `unbound-anchor` in
+  `src/dropexec.c`; build provenance attestations for releases.
+- Later: app picker for redirect exemptions, settings/list export and
+  import, one-tap suggested lists.
+- Blocklist merging already removes duplicates across lists and
+  subdomains covered by a blocked parent. Per-list "adds N unique domains"
+  was offered and declined.
+
+## How to work here
+
+### Tests
+
+```sh
+sh tests/run.sh                    # all shell tests, ~8 min (busybox ash if present)
+sh tests/run.sh test_ctl.sh        # one file; test_ctl takes most of the time
+node tests/webui/webui.test.cjs    # WebUI (Playwright)
+shellcheck -S warning -s dash -x module/ctl.sh module/lib/*.sh module/service.sh \
+    module/action.sh module/uninstall.sh module/customize.sh tests/*.sh \
+    tests/stubs/getprop tests/stubs/getevent tests/stubs/inotifyd tests/stubs/iptables \
+    tests/stubs/iptables-save tests/stubs/settings tests/stubs/dumpsys tests/stubs/cmd \
+    tests/stubs/bin/*
+shellcheck -S warning -x -P scripts scripts/*.sh tests/emulator/smoke.sh
+```
+
+Counts at `f0bbc7e`: blocklist 21, ctl 565, dropexec 60, install 29,
+signatures 9, live Unbound 45 (729), and the WebUI test passes.
+
+- `tests/stubs/` fakes Android tools and the module's binaries
+  (`tests/stubs/bin/unbound`, `unbound-control`, `dropexec`, `curl`). They
+  are steered by files in `$STUB_STATE` (e.g. `start-fails N`, `max-zones`,
+  `start-delay`, `probe`, `dns-servers`, `test-start-fails`); each stub's
+  header comment lists its options.
+- `module/` reads `UNBOUND_*` environment variables for timings and paths
+  (`UNBOUND_POLL`, `UNBOUND_HEALTH`, `UNBOUND_PROBE_TIMEOUT`,
+  `UNBOUND_START_TIMEOUT`, ...); the tests use them to run fast.
+- `test_ctl.sh` copies `module/` at its start, so editing module files
+  while it runs is safe; editing `tests/test_ctl.sh` itself is not.
+- The Android emulator smoke test (`tests/emulator/smoke.sh`) runs only in
+  CI (`build.yml`, job `emulator`, ~25 min). It runs under
+  `set -uo pipefail`: `grep -c` exits 1 on a zero count, so compare counts
+  as text, not via the exit status.
+- Fix bugs test-first: write the check, watch it fail on the old code for
+  the expected reason, then fix.
+
+### CI and releases
+
+- `ci` (push to any branch, PRs from forks, manual) calls `build.yml`:
+  versions, test, builds for three ABIs, package, emulator. About 40 min.
+- `check-updates` (daily, main only) pins new upstream versions whose
+  signatures check out, then builds and publishes. It uses the
+  `## Unreleased` notes when there is no section for the new version.
+- `release` (tag `v*` or manual) builds, tests and publishes the version in
+  `versions.env`; notes come from the CHANGELOG section of that version.
+- To release by hand: bump `MODULE_REVISION` in `versions.env`, rename
+  `## Unreleased` to `## v<unbound>-r<rev>` in `CHANGELOG.md` (see
+  `e701f26`), merge to main, then start `release` on main:
+  `gh api -X POST repos/corruptnova/Unbound-DNS-Module/actions/workflows/release.yml/dispatches -f ref=main`.
+  In this session's cloud environment pushing a tag was refused by the
+  egress proxy (HTTP 403), so the manual run was used.
+- In that environment only `gh api` (REST) worked; `gh pr` and GraphQL did
+  not.
+
+### The owner's preferences seen so far
+
+- Open a PR, merge or release only when asked. They often merge
+  themselves; they asked for r14 to be merged and released in one go.
+- Plain, short wording in user-facing text. Changelog entries are one or
+  two lines about what changed for the user; the how and why go in the
+  commit message.
+- Commit messages: a short imperative subject, then prose explaining what
+  and why.
+- They review designs before building larger features
+  (`docs/superpowers/specs/`, then a plan in `docs/superpowers/plans/`).
+
+## Key facts about the code
+
+- `module/ctl.sh` is the command line and the supervisor (`ctl.sh daemon`,
+  `daemon_main` in `module/lib/daemon.sh`). Unbound runs in the foreground
+  under it, chrooted in `/data/adb/unbound`, as uid 3003, on
+  `127.0.0.1@5335`; iptables redirects port 53 to it (`module/lib/redirect.sh`).
+- State lives in `/data/adb/unbound/run/`: `bypass` (redirect held off),
+  `health.error`, `recheck`, `netdns` ("PID ADDR..." while in the network
+  DNS fallback), `reloaded`, `test-unbound.pid`, `test-unbound.log`,
+  `blocklist.good` (+`.count`), `blocklist.starting`, `blocklist.held`,
+  `blocklist.error`, `start_error`.
+- Switching upstream at runtime: `upstream_network` =
+  `forward_add +i . ADDRS` + `set_option val-permissive-mode: yes`;
+  `upstream_restore` = `forward_remove +i .` (recursive) or
+  `forward_add +t . ...` + `insecure_remove .` (DoT), then the DNSSEC
+  setting, then flushes. A reload undoes the switch, so the supervisor
+  redoes it (`netdns_reloaded`, `netdns_reapply`).
+- Settings: `module/lib/settings.sh` (`SETTING_KEYS`); `NETWORK_FALLBACK`
+  (default 1) turns both fallbacks off; `NOTIFY` (default 1).
+- Blocklists: `module/lib/blocklist.awk` parses any list format to
+  `B`/`A` lines; `lists_merge` (`module/lib/lists.sh`) and
+  `module/lib/merge.awk` dedupe across lists, drop subdomains of blocked
+  names, and apply the allowlist and list exceptions.
+- `src/dropexec.c` runs curl and `unbound-anchor` unprivileged and
+  provides `probe` (one DNS question, asked again every second).
