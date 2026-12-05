@@ -12,6 +12,12 @@ user; the how and why belong in the commit message.
 - Fix: after the network DNS fallback, settings in `custom.conf` for the
   root (its own forward zone, `domain-insecure: "."` or
   `val-permissive-mode`) come back at once, not only when Unbound restarts.
+- Lighter on the phone: the WebUI's status (read every 3 seconds while it
+  is open) and the supervisor's checks start fewer processes.
+- After an unclean stop, apps get the network's DNS back as soon as the
+  module starts again, not only once the old Unbound has stopped.
+- Removed the cleanup for the SELinux test builds, which were never
+  released.
 
 ## v1.26.2-r14
 
