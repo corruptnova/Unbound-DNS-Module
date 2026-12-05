@@ -20,10 +20,9 @@ for what the module does; this file is about where things stand.
   `custom_sets_root` (one is broad on purpose, the other exact), and
   dropping the test Unbound (each fallback check would put Unbound back on
   its failing upstream for up to about 20 s).
-- **Branch `claude/affectionate-mccarthy-vhps8n`** is main plus this
-  update of the handoff file.
-- `CHANGELOG.md` has no `## Unreleased` section; start one for the next
-  change.
+- **Branch `claude/affectionate-mccarthy-vhps8n`**: main plus the M6 fix.
+- After r15, M6 was fixed on the branch (below); `CHANGELOG.md` has its
+  entry under `## Unreleased`. Not on main, not released.
 - No open pull requests. No scheduled tasks or PR subscriptions are left
   running from this session.
 
@@ -125,11 +124,15 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
   `custom.conf` wins over the one in `options.conf` (Unbound keeps the last
   and logs "duplicate forward zone . ignored"), so this applied to every
   resolver setting, not only recursive.
-- **M6: `ctl.sh redirect on` may print the old state.** `cmd_redirect`
-  (`module/ctl.sh`) waits `UNBOUND_PROBE_TIMEOUT + 10` = 20 s, but a check
-  during the fallback can take about 55 s (test Unbound start up to 10 s,
-  plus up to four probes of 10 s). The check still finishes; only the
-  printed line is stale. Fix: wait longer while `run/netdns` exists.
+- **M6: fixed (2026-12-05).** `ctl.sh redirect` printed a stale state
+  after a slow health look. Three causes: `cmd_redirect` waited 20 s, but a
+  look can take `look_timeout` (test Unbound start plus four probes, 50 s);
+  the supervisor lost a wake (USR1) that came during a pass, so it acted
+  only after its next sleep (`UNBOUND_POLL`, 30 s); and a look that ended
+  held off could be printed as "on" just before the redirect came off.
+  Now `cmd_redirect` waits `look_timeout + 10`, a wake during a pass skips
+  the next sleep (`_woken` in `daemon_main`), and the line says "held off"
+  whenever `run/bypass` is there.
 - **M5: a test Unbound with Unbound's defaults for up to 10 s.**
   `write_main_conf` (`daemon.sh`) writes `unbound.conf` in two steps
   (`cp -f`, then `sed -i`). `write_test_conf` (`fallback.sh`) reads it. In

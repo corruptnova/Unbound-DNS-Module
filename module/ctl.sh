@@ -484,8 +484,10 @@ cmd_redirect() {
     [ "$_want" = 1 ] && [ -f "$RUN/health.error" ] && touch "$RUN/recheck"
     if daemon_running; then
         wake_daemon
+        # Through a health look under way or asked for, then a pass.
+        _lim=$(( $(look_timeout) + 10 ))
         _t=0
-        while [ "$_t" -lt "$(( ${UNBOUND_PROBE_TIMEOUT:-10} + 10 ))" ]; do
+        while [ "$_t" -lt "$_lim" ]; do
             if redirect_active; then _is=1; else _is=0; fi
             # Asked to look again (above): wait for that look too.
             [ "$_is" = "$_want" ] && { [ "$_want" = 0 ] || [ ! -f "$RUN/recheck" ]; } && break
@@ -496,10 +498,11 @@ cmd_redirect() {
             sleep 1; _t=$((_t + 1))
         done
     fi
-    if redirect_active; then
+    # Held off: the supervisor takes the redirect away in the same pass.
+    if [ "$_want" = 1 ] && [ -f "$RUN/bypass" ]; then echo "redirect: held off"
+    elif redirect_active; then
         if [ -f "$RUN/netdns" ]; then echo "redirect: on, network DNS fallback (Unbound cannot resolve here)"
         else echo "redirect: on"; fi
-    elif [ "$_want" = 1 ] && [ -f "$RUN/bypass" ]; then echo "redirect: held off"
     else echo "redirect: off"; fi
 }
 

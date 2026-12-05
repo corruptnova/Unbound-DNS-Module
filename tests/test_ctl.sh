@@ -869,6 +869,30 @@ touch "$D/run/recheck"; _s="$(date +%s)"
 assert_eq "redirect on: a stale recheck" "redirect: on" "$(ctl redirect on)"
 [ $(( $(date +%s) - _s )) -le 5 ] && pass || fail "redirect on: a stale recheck is not waited for"
 
+# A look in the fallback can take long: the test Unbound's start, two
+# probes of it, then two of the network's servers. "redirect" waits for it
+# and says how it ended. The supervisor sleeps UNBOUND_POLL seconds (30
+# here) between passes; a wake during a long look is not lost.
+export UNBOUND_POLL=30 UNBOUND_HEALTH_RETRY=30
+health_daemon
+echo none > "$STUB_STATE/probe"; counts 10 10
+sleep 2; ctl redirect on >/dev/null     # wakes it: it finds Unbound cannot resolve
+wait_for 10 in_fallback || fail "slow look: into the fallback"
+echo 5 > "$STUB_STATE/test-start-delay"; echo 3 > "$STUB_STATE/probe-delay"
+echo none > "$STUB_STATE/probe-network"; export UNBOUND_PROBE_TIMEOUT=3
+assert_eq "slow look: redirect on waits for it" "redirect: held off" "$(ctl redirect on)"
+rm -f "$STUB_STATE/test-start-delay" "$STUB_STATE/probe-delay"; echo 3 > "$STUB_STATE/probe-network"
+assert_eq "slow look: back in the fallback" "redirect: on, network DNS fallback (Unbound cannot resolve here)" "$(ctl redirect on)"
+# Turned off during a look that keeps the fallback: off once the look is over.
+echo 5 > "$STUB_STATE/test-start-delay"; echo 3 > "$STUB_STATE/probe-delay"
+touch "$D/run/recheck"; kill -USR1 "$(cat "$D/run/daemon.pid")"
+sleep 2
+assert_eq "slow look: redirect off waits for it" "redirect: off" "$(ctl redirect off)"
+jump_absent && pass || fail "slow look: the redirect is off"
+rm -f "$STUB_STATE/test-start-delay" "$STUB_STATE/probe-delay"; unset UNBOUND_PROBE_TIMEOUT
+echo 3 > "$STUB_STATE/probe"; ctl redirect on >/dev/null
+export UNBOUND_POLL=1 UNBOUND_HEALTH_RETRY=1
+
 # No DNS servers listed for the network: held off, as before.
 rm -f "$STUB_STATE/dns-servers"
 health_daemon

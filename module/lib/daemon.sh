@@ -438,6 +438,13 @@ apply_timeout() {
     echo "$_at"
 }
 
+# look_timeout: seconds one health look may take at the most. The longest
+# is in the network DNS fallback: the test Unbound's start and two probes
+# of it, then two probes of the network's servers.
+look_timeout() {
+    echo $(( ${UNBOUND_TEST_START_TIMEOUT:-10} + 4 * ${UNBOUND_PROBE_TIMEOUT:-10} ))
+}
+
 # redirect_settled: with Unbound up, the redirect is as it should be: on, off
 # by choice, or held off because this very Unbound cannot resolve
 # (health_tick asks a new one at once and writes its pid to run/bypass; a
@@ -938,7 +945,7 @@ daemon_main() {
     rm -f "$RUN/stop"
     _stop=0
     trap '_stop=1' TERM INT
-    trap ':' USR1                       # "something changed": look now
+    trap '_woken=1' USR1                # "something changed": look now
     trap ':' CHLD                       # Unbound or a list update exited: look now
     log "daemon: started ($(module_version), unbound $(unbound_version))"
     _ms_shown="Starting"; _ms_res=""
@@ -972,6 +979,7 @@ daemon_main() {
     _h_next=$((_now + ${UNBOUND_HEALTH:-60})); _h_quiet=0
     _h_netlook=0; _h_netkey=""; _h_said=""; _h_tusaid=""
     while [ "$_stop" = 0 ] && [ ! -f "$RUN/stop" ] && ! module_off; do
+        _woken=0                                # this pass looks at everything
         uptime_now
         _maint=0
         if [ "$_now" -ge "$_next_maint" ]; then
@@ -1060,7 +1068,9 @@ daemon_main() {
         fi
 
         # Sleep until the next poll, a retry is due, a signal arrives or a
-        # child exits, whichever comes first.
+        # child exits, whichever comes first. Not at all when woken during
+        # this pass (a long health look, say): that wake would be lost.
+        [ "$_woken" = 1 ] && continue
         _wait="$_poll"
         if ! child_alive; then
             uptime_now
