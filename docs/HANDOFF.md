@@ -6,23 +6,24 @@ for what the module does; this file is about where things stand.
 
 ## Where things stand
 
-- **main** is at `5327f97` (merge of PR #5). It is released as
-  **v1.26.2-r14** (published 2026-12-04, built and tested by the `release`
-  workflow on that commit).
-- **Branch `claude/affectionate-mccarthy-vhps8n`** is one commit ahead of
-  main: `f0bbc7e` "Retry a blocklist three times before blaming it for a
-  failed start" (review finding #1, below). All local tests and the CI run
-  on it (emulator included) passed. **The owner asked to hold it: no PR,
-  no merge, until they say.** This handoff file is committed on top of it,
-  then `8f7b13c` (finding #4 / M2, below) and a complexity pass: no change
-  in behaviour, except a fix to `8f7b13c` itself ("Update lists" with no
-  lists added counted the reload as failed; never released). The owner
-  then had the SELinux test builds' start-time cleanup removed, and said
-  no to the pass's two other ideas, which cost something: one tokenizer
-  for `custom_locked` and `custom_sets_root` (one is broad on purpose, the
-  other exact), and dropping the test Unbound (each fallback check would
-  put Unbound back on its failing upstream for up to about 20 s).
-- `CHANGELOG.md` has an `## Unreleased` section with that fix's entry.
+- **main** is at `ab1310d`, released as **v1.26.2-r15** (published
+  2026-12-05 by the `release` workflow on that commit, emulator included;
+  main was fast-forwarded from the branch at the owner's word). It holds,
+  since r14: `f0bbc7e` (retry a blocklist three times before blaming it
+  for a failed start, finding #1), this handoff file (`16cf055`),
+  `8f7b13c` (finding #4 / M2, below) and `d16095b`, a complexity pass with
+  no change in behaviour apart from a fix to `8f7b13c` itself ("Update
+  lists" with no lists added counted the reload as failed; never
+  released) and the removal, at the owner's word, of the SELinux test
+  builds' start-time cleanup. The owner said no to the pass's two other
+  ideas, which cost something: one tokenizer for `custom_locked` and
+  `custom_sets_root` (one is broad on purpose, the other exact), and
+  dropping the test Unbound (each fallback check would put Unbound back on
+  its failing upstream for up to about 20 s).
+- **Branch `claude/affectionate-mccarthy-vhps8n`** is main plus this
+  update of the handoff file.
+- `CHANGELOG.md` has no `## Unreleased` section; start one for the next
+  change.
 - No open pull requests. No scheduled tasks or PR subscriptions are left
   running from this session.
 
@@ -79,7 +80,7 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 12. **Release r14** (`e701f26`) and **CI double runs** (`5ecc0d6`): `ci.yml`
     skips `pull_request` runs for branches of this repository (the push run
     already covers them). PR #5 merged as `5327f97`; r14 published.
-13. **Review finding #1** (`f0bbc7e`, on the branch, not merged): the
+13. **Review finding #1** (`f0bbc7e`, released in r15): the
     supervisor counts failed starts with the same blocklist
     (`start_failed_again` in `daemon.sh`) and calls `blocklist_fallback`
     only after three in a row (5 s, then 10 s apart). Before, one passing
@@ -92,7 +93,6 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 
 ### Waiting on the owner's decision
 
-- **`f0bbc7e`**: PR and merge, or ship with the next release. Held.
 - **README edits** (proposed, not made):
   1. "Module list" bullet: add the network DNS fallback state
      (`⚠ Network DNS fallback · Unbound cannot resolve here · N domains
@@ -196,8 +196,8 @@ shellcheck -S warning -s dash -x module/ctl.sh module/lib/*.sh module/service.sh
 shellcheck -S warning -x -P scripts scripts/*.sh tests/emulator/smoke.sh
 ```
 
-Counts at `f0bbc7e`: blocklist 21, ctl 565, dropexec 60, install 29,
-signatures 9, live Unbound 45 (729), and the WebUI test passes.
+Counts at `d16095b` (r15): blocklist 21, ctl 590, dropexec 60, install 29,
+signatures 9, live Unbound 45 (754), and the WebUI test passes.
 
 - `tests/stubs/` fakes Android tools and the module's binaries
   (`tests/stubs/bin/unbound`, `unbound-control`, `dropexec`, `curl`). They
