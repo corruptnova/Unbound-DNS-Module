@@ -304,14 +304,40 @@ _stats_lock() {
     done
 }
 
+# ub_counters [stats]: Unbound's counters since they were last zeroed, read
+# with "stats_noreset" (or "stats", which zeroes them in the same step):
+# $_uc_q queries, $_uc_h answered from the cache, $_uc_m needed the network,
+# $_uc_f answered SERVFAIL or dropped for want of room, $_uc_e answered from
+# an expired cache entry, $_uc_up seconds up, $_uc_cb bytes in the cache
+# (answers and the records in them) and $_uc_ca answers in it. 0 for what
+# Unbound does not say. One unbound-control call, no other process.
+ub_counters() {
+    _uc_q=0; _uc_h=0; _uc_m=0; _uc_f=0; _uc_e=0; _uc_up=0; _uc_cb=0; _uc_ca=0
+    _ucs="$(ubctl "${1:-stats_noreset}" 2>/dev/null)" || return 1
+    while IFS='=' read -r _uck _ucv; do
+        [ "$_uck" = time.up ] && _ucv="${_ucv%%.*}"
+        case "$_ucv" in ''|*[!0-9]*) continue ;; esac
+        case "$_uck" in
+            total.num.queries) _uc_q="$_ucv" ;;
+            total.num.cachehits) _uc_h="$_ucv" ;;
+            total.num.cachemiss) _uc_m="$_ucv" ;;
+            num.answer.rcode.SERVFAIL|total.requestlist.exceeded) _uc_f=$((_uc_f + _ucv)) ;;
+            total.num.expired) _uc_e="$_ucv" ;;
+            time.up) _uc_up="$_ucv" ;;
+            mem.cache.message|mem.cache.rrset) _uc_cb=$((_uc_cb + _ucv)) ;;
+            msg.cache.count) _uc_ca="$_ucv" ;;
+        esac
+    done <<EOF
+$_ucs
+EOF
+}
+
 stats_bank() {
     unbound_running || return 0
-    _sb="$(ubctl stats 2>/dev/null)" || return 0
-    _sq="$(json_num "$(printf '%s\n' "$_sb" | sed -n 's/^total\.num\.queries=//p')")"
-    _sh="$(json_num "$(printf '%s\n' "$_sb" | sed -n 's/^total\.num\.cachehits=//p')")"
+    ub_counters stats || return 0
     _stats_lock || return 0
     _since="$(stat_get SINCE)"; [ "$_since" = 0 ] && _since="$(now)"
-    _stats_write $(( $(stat_get QUERIES) + _sq )) $(( $(stat_get CACHE_HITS) + _sh )) "$_since"
+    _stats_write $(( $(stat_get QUERIES) + _uc_q )) $(( $(stat_get CACHE_HITS) + _uc_h )) "$_since"
     unlock stats
 }
 
@@ -360,9 +386,12 @@ reload_unbound() {
         alive "$_rl" unbound && [ "$_t" -lt "${UNBOUND_START_TIMEOUT:-90}" ] || return 2
         sleep 1; _t=$((_t + 1))
     done
-    if [ "${1:-}" = fresh ]; then _rlc=reload; else _rlc="reload_keep_cache reload"; fi
-    _rlo=1
-    for _rlx in $_rlc; do ubctl "$_rlx" >/dev/null 2>&1 && { _rlo=0; break; }; done
+    _rlo=0
+    if [ "${1:-}" = fresh ]; then
+        ubctl reload >/dev/null 2>&1 || _rlo=1
+    else
+        ubctl reload_keep_cache >/dev/null 2>&1 || ubctl reload >/dev/null 2>&1 || _rlo=1
+    fi
     if [ "$_rlo" = 0 ]; then
         _t=0
         # Asked while it reloads, Unbound answers once the reload is done.
@@ -375,11 +404,13 @@ reload_unbound() {
     return 1
 }
 
-# restart_unbound_wait: have the supervisor start Unbound afresh and wait
-# until it answers, with the redirect back if it is on. Whatever Unbound
-# runs or is still starting is stopped first, so the one that answers has
-# read the configuration as it is now.
+# restart_unbound_wait [failfast]: have the supervisor start Unbound afresh
+# and wait until it answers, with the redirect back if it is on. Whatever
+# Unbound runs or is still starting is stopped first, so the one that
+# answers has read the configuration as it is now. "failfast": give up as
+# soon as the module log says this start failed.
 restart_unbound_wait() {
+    _mark="$(wc -l < "$MODLOG" 2>/dev/null)"
     _lim="$(apply_timeout)"
     touch "$RUN/restart"
     stop_unbound
@@ -388,6 +419,10 @@ restart_unbound_wait() {
     while [ "$_t" -lt "$_lim" ]; do
         if unbound_running && ubctl status >/dev/null 2>&1; then
             redirect_settled && return 0
+        fi
+        if [ "${1:-}" = failfast ] && tail -n +"$(( ${_mark:-0} + 1 ))" "$MODLOG" 2>/dev/null \
+                | grep -q 'unbound: failed to start\|unbound: not ready'; then
+            return 1
         fi
         sleep 1; _t=$((_t + 1))
     done
@@ -438,35 +473,17 @@ redirect_settled() {
 # from its cache for other names: each probe has to reach the network.
 HEALTH_ZONE=com
 
-# health_counters: Unbound's counters since they were last zeroed, in $_hc_m
-# (lookups that needed the network), $_hc_f (answered SERVFAIL, or dropped
-# for want of room) and $_hc_e (answered from an expired cache entry).
-health_counters() {
-    _hs="$(ubctl stats_noreset 2>/dev/null)" || return 1
-    _hc_m=0; _hc_f=0; _hc_e=0
-    while IFS='=' read -r _hk _hv; do
-        case "$_hv" in ''|*[!0-9]*) continue ;; esac
-        case "$_hk" in
-            total.num.cachemiss) _hc_m="$_hv" ;;
-            num.answer.rcode.SERVFAIL|total.requestlist.exceeded) _hc_f=$((_hc_f + _hv)) ;;
-            total.num.expired) _hc_e="$_hv" ;;
-        esac
-    done <<EOF
-$_hs
-EOF
-}
-
 # health_suspect: since the last look, most lookups that needed the network
 # failed (at least UNBOUND_HEALTH_MIN, 5). Blocked names count as answered
 # from the cache, so they do not count here.
 health_suspect() {
-    health_counters || return 1
+    ub_counters || return 1
     # Zeroed meanwhile (statistics snapshot, reload, restart): from zero.
-    if [ "$_hc_m" -lt "$_h_m" ] || [ "$_hc_f" -lt "$_h_f" ] || [ "$_hc_e" -lt "$_h_e" ]; then
+    if [ "$_uc_m" -lt "$_h_m" ] || [ "$_uc_f" -lt "$_h_f" ] || [ "$_uc_e" -lt "$_h_e" ]; then
         _h_m=0; _h_f=0; _h_e=0
     fi
-    _hd_m=$((_hc_m - _h_m)); _hd_f=$((_hc_f - _h_f)); _hd_e=$((_hc_e - _h_e))
-    _h_m="$_hc_m"; _h_f="$_hc_f"; _h_e="$_hc_e"
+    _hd_m=$((_uc_m - _h_m)); _hd_f=$((_uc_f - _h_f)); _hd_e=$((_uc_e - _h_e))
+    _h_m="$_uc_m"; _h_f="$_uc_f"; _h_e="$_uc_e"
     # An expired answer counts as a lookup that needed the network, but
     # not as a failure.
     [ "$_hd_f" -ge "${UNBOUND_HEALTH_MIN:-5}" ] && [ $((_hd_f * 2)) -ge $((_hd_m - _hd_e)) ]
@@ -541,7 +558,7 @@ health_report() {
         rm -f "$RUN/bypass"
         _h_said=""
         # What failed before does not count again.
-        health_counters && { _h_m="$_hc_m"; _h_f="$_hc_f"; _h_e="$_hc_e"; }
+        ub_counters && { _h_m="$_uc_m"; _h_f="$_uc_f"; _h_e="$_uc_e"; }
         _hm="Unbound cannot resolve names on this network ($HEALTH_WHY), so the network's DNS servers answer. Blocking still works, but DNSSEC is off and the network sees your lookups."
     elif [ "$(opt NETWORK_FALLBACK)" = 1 ]; then
         netdns_end
@@ -621,7 +638,7 @@ health_tick() {
         if [ "$_ht" = 0 ]; then
             health_clear
             # What failed before does not count again.
-            health_counters && { _h_m="$_hc_m"; _h_f="$_hc_f"; _h_e="$_hc_e"; }
+            ub_counters && { _h_m="$_uc_m"; _h_f="$_uc_f"; _h_e="$_uc_e"; }
             log "health: Unbound resolves again; all DNS goes to it"
             uptime_now; _h_next=$((_now + ${UNBOUND_HEALTH:-60}))
         else
@@ -905,14 +922,13 @@ watch_start() {
     _watch=$!
 }
 
-# The SELinux test builds (never released) gave this folder an SELinux type
-# of its own, which means nothing without their policy, and kept a log of
-# denials. Give it back the label all of /data/adb has.
-selinux_test_cleanup() {
-    if [ -f "$DATA/selinux.labelled" ]; then
-        chcon -hR u:object_r:adb_data_file:s0 "$DATA" 2>/dev/null && rm -f "$DATA/selinux.labelled"
-    fi
-    rm -f "$LOGDIR/selinux-denials.txt" "$LOGDIR/selinux-denials.txt.old" "$RUN/selinux" "$RUN/selinux.fallback"
+# all_down: no redirect (first, so apps use the network's DNS at once), no
+# Unbound, no test Unbound, and nothing left to report.
+all_down() {
+    redirect_remove
+    stop_unbound
+    test_unbound_stop
+    health_clear
 }
 
 daemon_main() {
@@ -920,7 +936,6 @@ daemon_main() {
     if daemon_running; then echo "daemon already running" >&2; return 0; fi
     echo $$ > "$RUN/daemon.pid"
     rm -f "$RUN/stop"
-    selinux_test_cleanup
     _stop=0
     trap '_stop=1' TERM INT
     trap ':' USR1                       # "something changed": look now
@@ -933,10 +948,7 @@ daemon_main() {
 
     # Start from a clean slate: Unbound must be our own child, and rules
     # left behind by an earlier run must not point at nothing.
-    stop_unbound
-    redirect_remove
-    test_unbound_stop
-    health_clear
+    all_down
     # A fallback cut short (the phone shut down meanwhile) held the full
     # blocklist aside: it goes back, unless a list update has written a
     # newer one since (lists_rebuild drops it then). Without its count, the
@@ -1066,10 +1078,7 @@ daemon_main() {
         kill "$_watch" 2>/dev/null
         wait "$_watch" 2>/dev/null
     fi
-    redirect_remove
-    stop_unbound
-    test_unbound_stop
-    health_clear
+    all_down
     if module_off; then
         module_status               # the description alone, as installed
         private_dns_restore

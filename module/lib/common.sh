@@ -43,24 +43,20 @@ log() {
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
-# setting_get KEY [DEFAULT]
-setting_get() {
-    _v=""
-    [ -f "$SETTINGS" ] && _v="$(sed -n "s/^$1=//p" "$SETTINGS" | tail -n 1)"
-    [ -n "$_v" ] && printf '%s' "$_v" || printf '%s' "${2:-}"
-}
-
-# setting_var KEY [DEFAULT]: like setting_get, but leaves the value in $_sv
-# and starts no process (for the supervisor's quiet path).
+# setting_var KEY [DEFAULT]: the value in $_sv (the last line for KEY wins;
+# empty is DEFAULT). Starts no process (for the supervisor's quiet path).
 setting_var() {
     _sv=""
     if [ -f "$SETTINGS" ]; then
-        while IFS='=' read -r _sk _sval; do
-            [ "$_sk" = "$1" ] && _sv="$_sval"
+        while IFS= read -r _sline || [ -n "$_sline" ]; do
+            case "$_sline" in "$1="*) _sv="${_sline#*=}" ;; esac
         done < "$SETTINGS"
     fi
     [ -n "$_sv" ] || _sv="${2:-}"
 }
+
+# setting_get KEY [DEFAULT]: the same, printed.
+setting_get() { setting_var "$@"; printf '%s' "$_sv"; }
 
 # setting_set KEY VALUE   (empty VALUE removes the key)
 setting_set() {

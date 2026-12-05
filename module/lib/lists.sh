@@ -241,22 +241,20 @@ lists_update() {
     _hours="$(setting_get REFRESH_HOURS 24)"
     _failed=0
     if [ -f "$SOURCES" ]; then
-        # Read the list up front: download_source must not read our stdin.
+        # Read the list up front; downloads get no stdin, so none can take
+        # the rest of it.
         _rows="$(cat "$SOURCES")"
-        _oldifs="$IFS"; IFS="$NL"
-        for _row in $_rows; do
-            IFS="$TAB" read -r _id _en _name _url <<EOR
-$_row
-EOR
-            IFS="$_oldifs"
+        while IFS="$TAB" read -r _id _en _name _url; do
             [ "$_en" = 1 ] || continue
             _upd="$(meta_get "$_id" updated)"
             if [ "$_force" != 1 ] && [ -n "$_upd" ] && [ -f "$CACHE/$_id.parsed" ] \
                 && [ $(( $(now) - _upd )) -lt $(( _hours * 3600 )) ]; then
                 continue
             fi
-            download_source "$_id" "$_url" || _failed=1
-        done
+            download_source "$_id" "$_url" < /dev/null || _failed=1
+        done <<EOR
+$_rows
+EOR
     fi
     lists_rebuild; _rb=$?
     [ "$_rb" = 0 ] || [ "$_rb" = 2 ] || _failed=1

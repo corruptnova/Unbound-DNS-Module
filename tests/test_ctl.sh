@@ -359,14 +359,10 @@ assert_eq "custom root: no custom.conf" no "$(up_net custom_sets_root && echo ye
 cp "$TMP/custom.keep" "$D/custom.conf"
 
 # --- daemon: start, redirect, private DNS ----------------------------------------
-# Left by the SELinux test builds: cleaned up at start.
-mkdir -p "$D/log" "$D/run"
-: > "$D/log/selinux-denials.txt"; : > "$D/log/selinux-denials.txt.old"; echo enforcing > "$D/run/selinux"
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present && pass || fail "redirect applied after start"
 # The lists' tests above ended with a failed update.
 wait_desc 5 "$RUNNING · $(blocked_now) · Last list update failed" "module list: running, the resolver, the blocked count, a failed update"
-assert_eq "SELinux test files removed" "" "$(ls "$D/log/selinux-denials.txt" "$D/log/selinux-denials.txt.old" "$D/run/selinux" 2>/dev/null)"
 rules="$(nat iptables UNBOUND_DNS)"
 assert_eq "first rule exempts unbound uid" "-m owner --uid-owner 3003 -j RETURN" "$(echo "$rules" | head -n 1)"
 assert_contains "network stack exempt" "--uid-owner 1073 -j RETURN" "$rules"
@@ -492,6 +488,15 @@ assert_not_contains "previous blocklist kept after the update" '"too-big.example
 wait_for 10 jump_present && pass || fail "redirect back after the update's rollback"
 ctl list-remove "$idb" >/dev/null
 assert_contains "report gone after removing the list" '"blocklist_error":""' "$(ctl status)"
+# An update with no lists added (your own blocklist only) reloads like any.
+mv "$D/lists/sources.list" "$TMP/sources.keep"; : > "$D/lists/sources.list"
+_m="$(wc -l < "$STUB_STATE/calls.log")"
+assert_ok "update with no lists added" ctl update-lists
+assert_eq "it reloads keeping the cache" "unbound-control reload_keep_cache" \
+    "$(tail -n +"$((_m + 1))" "$STUB_STATE/calls.log" | grep '^unbound-control reload')"
+assert_contains "no report for it" '"blocklist_error":""' "$(ctl status)"
+mv -f "$TMP/sources.keep" "$D/lists/sources.list"
+ctl rebuild >/dev/null      # the blocklist with those lists again, for what follows
 
 # User turns the redirect off and on.
 assert_eq "redirect off" "redirect: off" "$(ctl redirect off)"

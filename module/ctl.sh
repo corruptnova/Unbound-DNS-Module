@@ -73,18 +73,13 @@ run_locked() {
 }
 
 status_json() {
-    _run=0; _pid=""; _q=0; _hits=0; _up=0; _mem=0; _err=""; _cb=0; _ca=0; _cm=0
+    _run=0; _pid=""; _mem=0; _err=""; _cm=0
+    _uc_q=0; _uc_h=0; _uc_up=0; _uc_cb=0; _uc_ca=0
     if unbound_running; then
         _run=1; _pid="$(unbound_pid)"
-        _stats="$(ubctl stats_noreset 2>/dev/null)"
-        _q="$(json_num "$(printf '%s\n' "$_stats" | sed -n 's/^total\.num\.queries=//p')")"
-        _hits="$(json_num "$(printf '%s\n' "$_stats" | sed -n 's/^total\.num\.cachehits=//p')")"
-        _up="$(printf '%s\n' "$_stats" | sed -n 's/^time\.up=\([0-9]*\).*/\1/p')"
-        # The DNS cache as it is now (answers and the records in them), and
-        # the most it may grow to, as Unbound runs it (custom.conf included).
-        _cb=$(( $(json_num "$(printf '%s\n' "$_stats" | sed -n 's/^mem\.cache\.message=//p')") \
-              + $(json_num "$(printf '%s\n' "$_stats" | sed -n 's/^mem\.cache\.rrset=//p')") ))
-        _ca="$(json_num "$(printf '%s\n' "$_stats" | sed -n 's/^msg\.cache\.count=//p')")"
+        # The DNS cache as it is now ($_uc_cb, $_uc_ca), and the most it may
+        # grow to, as Unbound runs it (custom.conf included).
+        ub_counters
         _cm="$(cat "$RUN/cache.max" 2>/dev/null)"
         if [ -z "$_cm" ]; then
             _cm=$(( $(json_num "$(ubctl get_option msg-cache-size 2>/dev/null)") \
@@ -111,9 +106,9 @@ status_json() {
         "$(json_esc "$_pd")" "$(json_esc "$(unbound_version)")" "$(json_esc "$(module_version)")"
     # Saved totals plus what Unbound counted since the last snapshot.
     printf '"queries":%s,"cache_hits":%s,"stats_since":%s,"uptime":%s,"memory_kb":%s,' \
-        "$(( $(stat_get QUERIES) + $(json_num "$_q") ))" "$(( $(stat_get CACHE_HITS) + $(json_num "$_hits") ))" \
-        "$(stat_get SINCE)" "$(json_num "$_up")" "$(json_num "$_mem")"
-    printf '"cache_bytes":%s,"cache_max_bytes":%s,"cache_answers":%s,' "$_cb" "$(json_num "$_cm")" "$_ca"
+        "$(( $(stat_get QUERIES) + _uc_q ))" "$(( $(stat_get CACHE_HITS) + _uc_h ))" \
+        "$(stat_get SINCE)" "$_uc_up" "$(json_num "$_mem")"
+    printf '"cache_bytes":%s,"cache_max_bytes":%s,"cache_answers":%s,' "$_uc_cb" "$(json_num "$_cm")" "$_uc_ca"
     printf '"blocked":%s,"updating":%s,"last_update":%s,"last_update_ok":%s,' \
         "$(json_num "$(cat "$BLOCK_COUNT" 2>/dev/null)")" "$(locked update && echo true || echo false)" \
         "$(json_num "$(setting_get LAST_UPDATE 0)")" "$(json_bool "$(setting_get LAST_UPDATE_OK 1)")"
@@ -169,7 +164,10 @@ lists_json() {
 
 APPLY_FILES="$SETTINGS $FORWARDERS $DATA/custom.conf"   # plus root.key, see below
 
+# backup_files: keep what a change may change, to put it back if Unbound
+# does not come up with it.
 backup_files() {
+    _oldblock="$(opt BLOCK_ANSWER)"
     rm -rf "$RUN/backup"; mkdir -p "$RUN/backup"
     for _f in $APPLY_FILES; do
         if [ -f "$_f" ]; then cp -p "$_f" "$RUN/backup/${_f##*/}"
@@ -195,31 +193,13 @@ regenerate() {
     return 0
 }
 
-# restart_and_wait: restart Unbound through the supervisor and wait until it
-# answers (with the redirect back, if enabled). Fails early if it cannot start.
-restart_and_wait() {
-    _mark="$(wc -l < "$MODLOG" 2>/dev/null)"
-    _lim="$(apply_timeout)"
-    touch "$RUN/restart"
-    stop_unbound
-    wake_daemon
-    _t=0
-    while [ "$_t" -lt "$_lim" ]; do
-        if unbound_running && ubctl status >/dev/null 2>&1; then
-            redirect_settled && return 0
-        fi
-        if tail -n +"$(( ${_mark:-0} + 1 ))" "$MODLOG" 2>/dev/null \
-                | grep -q 'unbound: failed to start\|unbound: not ready'; then
-            return 1
-        fi
-        sleep 1; _t=$((_t + 1))
-    done
-    return 1
-}
-
 # apply_with_rollback WHAT: the caller has backed up and changed files.
-# Prints a JSON result; on failure the previous files are restored.
+# Prints a JSON result; on failure the previous files are restored. The
+# blocklist is rebuilt when the answer for blocked names changed (and again
+# when that is undone).
 apply_with_rollback() {
+    _rebuild=0
+    [ "$(opt BLOCK_ANSWER)" != "$_oldblock" ] && _rebuild=1
     regenerate
     if ! daemon_running; then
         rm -rf "$RUN/backup"
@@ -227,7 +207,7 @@ apply_with_rollback() {
         printf '{"ok":true,"applied":false}\n'
         return 0
     fi
-    if restart_and_wait; then
+    if restart_unbound_wait failfast; then
         rm -rf "$RUN/backup"
         log "settings: applied ($1)"
         printf '{"ok":true,"applied":true}\n'
@@ -237,7 +217,7 @@ apply_with_rollback() {
     log "settings: $1 failed: ${_err:-Unbound did not answer}; restoring the previous settings"
     restore_files
     regenerate
-    restart_and_wait || log "settings: Unbound did not come back after restoring; see the log"
+    restart_unbound_wait failfast || log "settings: Unbound did not come back after restoring; see the log"
     rm -rf "$RUN/backup"
     printf '{"ok":false,"error":"%s"}\n' "$(json_esc "Not applied: ${_err:-Unbound did not answer with these settings}. The previous settings are back.")"
     return 1
@@ -300,7 +280,6 @@ _do_settings_apply() {
         printf '{"ok":true,"applied":true}\n'
         return 0
     fi
-    _oldblock="$(opt BLOCK_ANSWER)"
     backup_files
     for _kv in "$@"; do
         _k="${_kv%%=*}"; _v="${_kv#*=}"
@@ -311,18 +290,13 @@ _do_settings_apply() {
         fi
         _setting_save "$_k" "$_v"
     done
-    _rebuild=0
-    [ "$(opt BLOCK_ANSWER)" != "$_oldblock" ] && _rebuild=1
     apply_with_rollback "$*"
 }
 
 _do_settings_reset() {
-    _oldblock="$(opt BLOCK_ANSWER)"
     backup_files
     for _k in $SETTING_KEYS; do setting_set "$_k" ""; done
     rm -f "$FORWARDERS"
-    _rebuild=0
-    [ "$(opt BLOCK_ANSWER)" != "$_oldblock" ] && _rebuild=1
     apply_with_rollback "reset to defaults"
 }
 
@@ -348,7 +322,6 @@ _do_custom_set() {
     rm -f "$RUN/custom.new"
     chown 0:"$UB_UID" "$DATA/custom.conf" 2>/dev/null
     chmod 0640 "$DATA/custom.conf"
-    _rebuild=0
     apply_with_rollback "custom.conf"
 }
 
@@ -416,7 +389,6 @@ _anchor_update() {
 _do_anchor_install() {
     backup_files
     install_root_key "$1"
-    _rebuild=0
     apply_with_rollback "$2"
 }
 
@@ -539,10 +511,7 @@ cmd_stop() {
         while daemon_running && [ "$_t" -lt 20 ]; do sleep 1; _t=$((_t + 1)); done
     fi
     # Whatever happened above, leave the phone with working DNS.
-    redirect_remove
-    stop_unbound
-    test_unbound_stop
-    health_clear
+    all_down
     rm -f "$RUN/daemon.pid"
     echo stopped
 }

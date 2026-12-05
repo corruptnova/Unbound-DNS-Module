@@ -13,7 +13,15 @@ for what the module does; this file is about where things stand.
   main: `f0bbc7e` "Retry a blocklist three times before blaming it for a
   failed start" (review finding #1, below). All local tests and the CI run
   on it (emulator included) passed. **The owner asked to hold it: no PR,
-  no merge, until they say.** This handoff file is committed on top of it.
+  no merge, until they say.** This handoff file is committed on top of it,
+  then `8f7b13c` (finding #4 / M2, below) and a complexity pass: no change
+  in behaviour, except a fix to `8f7b13c` itself ("Update lists" with no
+  lists added counted the reload as failed; never released). The owner
+  then had the SELinux test builds' start-time cleanup removed, and said
+  no to the pass's two other ideas, which cost something: one tokenizer
+  for `custom_locked` and `custom_sets_root` (one is broad on purpose, the
+  other exact), and dropping the test Unbound (each fallback check would
+  put Unbound back on its failing upstream for up to about 20 s).
 - `CHANGELOG.md` has an `## Unreleased` section with that fix's entry.
 - No open pull requests. No scheduled tasks or PR subscriptions are left
   running from this session.
