@@ -9,6 +9,9 @@ user; the how and why belong in the commit message.
 - Fix: Unbound failing to start once (as when memory is short for a moment
   at boot) no longer drops the blocklist until the next list update. The
   blocklist is set aside only after three failed starts in a row.
+- Fix: after the network DNS fallback, settings in `custom.conf` for the
+  root (its own forward zone, `domain-insecure: "."` or
+  `val-permissive-mode`) come back at once, not only when Unbound restarts.
 
 ## v1.26.2-r14
 

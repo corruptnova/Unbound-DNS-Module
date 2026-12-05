@@ -342,8 +342,9 @@ stop_unbound() {
     return 0
 }
 
-# reload_unbound: have Unbound read its configuration again, keeping its
-# cache, and wait until it answers. Returns 0 once it has loaded it.
+# reload_unbound [fresh]: have Unbound read its configuration again, keeping
+# its cache ("fresh": emptying it), and wait until it answers. Returns 0
+# once it has loaded it.
 # Returns 1 when it could not: "unbound-control reload" says "ok" before
 # Unbound reads anything, and when Unbound then cannot load the
 # configuration (or the phone has no memory for it), it exits; or it does
@@ -359,7 +360,10 @@ reload_unbound() {
         alive "$_rl" unbound && [ "$_t" -lt "${UNBOUND_START_TIMEOUT:-90}" ] || return 2
         sleep 1; _t=$((_t + 1))
     done
-    if ubctl reload_keep_cache >/dev/null 2>&1 || ubctl reload >/dev/null 2>&1; then
+    if [ "${1:-}" = fresh ]; then _rlc=reload; else _rlc="reload_keep_cache reload"; fi
+    _rlo=1
+    for _rlx in $_rlc; do ubctl "$_rlx" >/dev/null 2>&1 && { _rlo=0; break; }; done
+    if [ "$_rlo" = 0 ]; then
         _t=0
         # Asked while it reloads, Unbound answers once the reload is done.
         while [ "$_t" -le "${UNBOUND_START_TIMEOUT:-90}" ] && alive "$_rl" unbound; do
@@ -605,6 +609,10 @@ health_tick() {
                 fi
                 _ht=1
                 upstream_restore && { health_probe; _ht=$?; }
+                # Back on its own upstream and resolving: nothing is left
+                # to switch back (a second switch back could mean a second
+                # reload). Not resolving, it is switched again just below.
+                [ "$_ht" = 0 ] && rm -f "$RUN/netdns"
             fi
         else
             health_probe; _ht=$?

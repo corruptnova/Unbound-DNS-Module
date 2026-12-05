@@ -7,7 +7,8 @@
 # supervisor never reads one new and one old.
 # The cache holds $STUB_STATE/ub.cached answers until a plain "reload".
 # Like the real one, a reload answers "ok" before Unbound reads its
-# configuration; one it cannot load (see the fake unbound) then ends it.
+# configuration; one it cannot load (see the fake unbound) then ends it, as
+# does any reload while $STUB_STATE/reload-dies exists (once).
 shift 2   # -c CONF
 # "stats" is logged once it has zeroed the counters, so a test that waits
 # for that line can set new ones without them being zeroed after.
@@ -15,6 +16,12 @@ shift 2   # -c CONF
 pid="$(cat "$STUB_STATE/unbound.pid" 2>/dev/null)"
 up() { [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && ! grep -q '^State:[[:space:]]*Z' "/proc/$pid/status" 2>/dev/null; }
 unloadable() {
+    # $STUB_STATE/reload-dies: the next reload ends Unbound (once).
+    if [ -f "$STUB_STATE/reload-dies" ]; then
+        rm -f "$STUB_STATE/reload-dies"
+        kill -9 "$pid"; rm -f "$STUB_STATE/unbound.pid"
+        return 0
+    fi
     # Someone restarting Unbound just as the reload was asked for.
     if [ -f "$STUB_STATE/restart-on-reload" ]; then
         rm -f "$STUB_STATE/restart-on-reload"

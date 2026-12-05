@@ -274,6 +274,90 @@ rm -f "$STUB_STATE/unbound.pid" "$STUB_STATE/ub.forward"
 up_net upstream_network 10.0.2.3 && fail "upstream without Unbound" || pass
 up_net upstream_restore && fail "restore without Unbound" || pass
 
+# What custom.conf sets for the root that the switch back would replace
+# with the settings' (a forward or stub zone for ".", domain-insecure ".",
+# val-permissive-mode): then the switch back is a reload instead.
+# Comments, quoted text, other names and a refused custom.conf do not count.
+cp "$D/custom.conf" "$TMP/custom.keep"
+csr() { cat > "$D/custom.conf"; up_net custom_sets_root && echo yes || echo no; }
+assert_eq "custom root: nothing for the root" no "$(csr <<'EOF'
+server:
+    private-address: 10.0.0.0/8
+EOF
+)"
+assert_eq "custom root: forward zone for ." yes "$(csr <<'EOF'
+forward-zone:
+    name: "."
+    forward-addr: 192.0.2.2
+EOF
+)"
+assert_eq "custom root: unquoted, on one line, any case" yes "$(csr <<'EOF'
+Forward-Zone: name: . forward-addr: 192.0.2.2
+EOF
+)"
+assert_eq "custom root: stub zone for ." yes "$(csr <<'EOF'
+stub-zone:
+    name: '.'
+    stub-addr: 192.0.2.2
+EOF
+)"
+assert_eq "custom root: forward zone for another name" no "$(csr <<'EOF'
+forward-zone:
+    name: "lan"
+    forward-addr: 192.168.1.1
+EOF
+)"
+assert_eq "custom root: an auth zone for . is not a forward" no "$(csr <<'EOF'
+auth-zone:
+    name: "."
+    for-upstream: yes
+EOF
+)"
+assert_eq "custom root: domain-insecure ." yes "$(csr <<'EOF'
+server:
+    domain-insecure: "."
+EOF
+)"
+assert_eq "custom root: domain-insecure for another name" no "$(csr <<'EOF'
+server:
+    domain-insecure: "lan"
+EOF
+)"
+assert_eq "custom root: val-permissive-mode" yes "$(csr <<'EOF'
+server:
+    val-permissive-mode: yes
+EOF
+)"
+assert_eq "custom root: in comments" no "$(csr <<'EOF'
+# forward-zone:
+#     name: "."
+server:
+    private-address: 10.0.0.0/8   # val-permissive-mode: yes
+EOF
+)"
+assert_eq "custom root: in quoted text" no "$(csr <<'EOF'
+server:
+    local-data: "x.example. TXT 'domain-insecure: .'"
+    local-data: 'y.example. TXT "val-permissive-mode: yes"'
+EOF
+)"
+assert_eq "custom root: IPv6 addresses do not confuse it" yes "$(csr <<'EOF'
+forward-zone:
+    forward-addr: 2001:db8::53 name: "."
+EOF
+)"
+assert_eq "custom root: a refused custom.conf is not used" no "$(csr <<'EOF'
+server:
+    username: ""
+forward-zone:
+    name: "."
+    forward-addr: 192.0.2.2
+EOF
+)"
+rm -f "$D/custom.conf"
+assert_eq "custom root: no custom.conf" no "$(up_net custom_sets_root && echo yes || echo no)"
+cp "$TMP/custom.keep" "$D/custom.conf"
+
 # --- daemon: start, redirect, private DNS ----------------------------------------
 # Left by the SELinux test builds: cleaned up at start.
 mkdir -p "$D/log" "$D/run"
@@ -927,6 +1011,50 @@ wait_for 10 eval '[ "$(probes)" -gt "$_p" ]' || fail "a slow check under way"
 _s="$(date +%s)"; ctl stop >/dev/null
 [ $(( $(date +%s) - _s )) -le 9 ] && pass || fail "stopped during a slow check: after the probe under way ($(( $(date +%s) - _s )) s)"
 rm -f "$STUB_STATE/probe-delay"
+
+# custom.conf sets the root's upstream itself: the switch back is a plain
+# reload, which restores exactly what the files say (the commands would put
+# back the settings' upstream instead), with the statistics kept.
+queries_now() { ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p'; }
+rm -f "$STUB_STATE/test-start-delay"
+cat > "$D/custom.conf" <<'EOF'
+forward-zone:
+    name: "."
+    forward-addr: 192.0.2.2
+EOF
+into_fallback
+stub_counts 40 10; _q="$(queries_now)"
+echo 3 > "$STUB_STATE/probe"; _m="$(calls_mark)"; ctl redirect on >/dev/null
+wait_for 10 eval '[ -z "$(netdns)" ] && not_bypassed' && pass || fail "custom root: the fallback ends"
+_n="$(calls_after "$_m" | grep -c '^unbound-control reload$')"
+assert_eq "custom root: back with one plain reload" 1 "$_n"
+[ "$_n" = 1 ] || printf 'calls after the mark:\n%s\nlog:\n%s\n' "$(calls_after "$_m")" "$(tail -n 8 "$D/log/module.log")" >&2
+calls_after "$_m" | grep -q '^unbound-control \(forward_remove\|forward_add +t\|insecure_remove\|set_option val-permissive-mode: no\)' \
+    && fail "custom root: the settings' upstream not put in its place" || pass
+[ "$(queries_now)" -ge "$_q" ] && pass || fail "custom root: statistics kept across the reload ($_q -> $(queries_now))"
+jump_present && pass || fail "custom root: the redirect stays on"
+# The same when the test Unbound does not start and Unbound itself is
+# asked: switched back once, not again when the fallback ends.
+into_fallback
+: > "$STUB_STATE/test-start-fails"
+echo 3 > "$STUB_STATE/probe"; _m="$(calls_mark)"; ctl redirect on >/dev/null
+wait_for 10 eval '[ -z "$(netdns)" ] && not_bypassed' && pass || fail "custom root: ends when the test Unbound does not start"
+assert_eq "custom root: then too, one reload" 1 "$(calls_after "$_m" | grep -c '^unbound-control reload$')"
+rm -f "$STUB_STATE/test-start-fails"
+# A reload that Unbound does not survive: it is started again, on its own
+# upstream, and the fallback is over.
+into_fallback
+_ub="$(cat "$STUB_STATE/unbound.pid")"
+: > "$STUB_STATE/reload-dies"
+echo 3 > "$STUB_STATE/probe"; ctl redirect on >/dev/null
+new_ub() { _nu="$(cat "$STUB_STATE/unbound.pid" 2>/dev/null)"; [ -n "$_nu" ] && [ "$_nu" != "$_ub" ]; }
+wait_for 20 eval '[ -z "$(netdns)" ] && new_ub && jump_present' && pass \
+    || fail "custom root: a reload Unbound does not survive: started again (log: $(tail -n 3 "$D/log/module.log"))"
+new_log_has "health: Unbound did not switch back from the network's DNS servers; restarting it" && pass \
+    || fail "custom root: a failed switch back is logged"
+rm -f "$STUB_STATE/reload-dies"
+cp "$TMP/custom.keep" "$D/custom.conf"
+ctl stop >/dev/null; wait_for 10 eval '! [ -f "$D/run/daemon.pid" ]'
 
 rm -f "$STUB_STATE/dns-servers" "$STUB_STATE/probe-network" "$STUB_STATE/test-start-delay"
 echo 3 > "$STUB_STATE/probe"

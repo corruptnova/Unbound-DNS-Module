@@ -107,13 +107,16 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 
 ### Open review findings (the owner said "leave the rest for now")
 
-- **#4 / M2: a `custom.conf` upstream is lost after the fallback.** If
-  `custom.conf` sets its own `forward-zone "."`, `upstream_restore`
-  (`fallback.sh`) puts back the upstream the settings name instead, until
-  Unbound restarts. A full reload would fix it but re-reads the blocklist,
-  which can fail on low memory. Narrow option: reload only when
-  `custom.conf` sets a forward zone for `.`, `domain-insecure` or
-  `val-permissive-mode`. A design choice; ask before building.
+- **#4 / M2: fixed (2026-12-05).** A `custom.conf` that sets something for
+  the root that the switch replaces (a forward or stub zone for `.`,
+  `domain-insecure: "."`, `val-permissive-mode`; `custom_sets_root` in
+  `fallback.sh`) makes `upstream_restore` reload Unbound instead
+  (`reload_unbound fresh`), which puts back exactly what the files say;
+  everyone else keeps the instant switch back. The owner chose this over
+  always reloading. Checked with a real Unbound: a root `forward-zone` in
+  `custom.conf` wins over the one in `options.conf` (Unbound keeps the last
+  and logs "duplicate forward zone . ignored"), so this applied to every
+  resolver setting, not only recursive.
 - **M6: `ctl.sh redirect on` may print the old state.** `cmd_redirect`
   (`module/ctl.sh`) waits `UNBOUND_PROBE_TIMEOUT + 10` = 20 s, but a check
   during the fallback can take about 55 s (test Unbound start up to 10 s,

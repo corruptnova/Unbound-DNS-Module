@@ -79,11 +79,64 @@ upstream_network() {
         && [ "$(ubctl set_option val-permissive-mode: yes 2>/dev/null)" = ok ]
 }
 
+# custom_sets_root: the custom.conf in use sets something for the root that
+# the switch to the network's servers replaces: a forward or stub zone for
+# ".", domain-insecure "." or val-permissive-mode. Switching back with
+# commands would put the settings' upstream and DNSSEC handling in their
+# place. Comments and quoted text do not count, and a refused custom.conf
+# is not in use (write_main_conf leaves it out).
+custom_sets_root() {
+    [ -f "$DATA/custom.conf" ] && [ -z "$(custom_locked "$DATA/custom.conf")" ] || return 1
+    LC_ALL=C awk '
+        # One word of the file: an option or clause (it ends with a colon,
+        # unless quoted), or a value for the option before it.
+        function word(w, quoted) {
+            if (!quoted && w ~ /:$/) {
+                k = tolower(w)
+                if (k == "forward-zone:" || k == "stub-zone:") zone = 1
+                else if (k ~ /^(server|remote-control|auth-zone|view|rpz|python|dynlib|cachedb|dnstap|dnscrypt|ipset):$/) zone = 0
+                if (k == "val-permissive-mode:") found = 1
+                return
+            }
+            if (w == "." && ((k == "name:" && zone) || k == "domain-insecure:")) found = 1
+        }
+        {
+            t = ""; q = ""
+            for (i = 1; i <= length($0); i++) {
+                c = substr($0, i, 1)
+                if (q != "") {
+                    if (c == q) { word(t, 1); t = ""; q = "" } else t = t c
+                    continue
+                }
+                if (c == "#") break
+                if (c == "\"" || c == "\047") { if (t != "") word(t, 0); t = ""; q = c; continue }
+                if (c == " " || c == "\t" || c == "\r") { if (t != "") word(t, 0); t = ""; continue }
+                t = t c
+                # "name:value" without a space: an option ends at its colon
+                # (an IPv6 address, starting with a digit, does not).
+                if (c == ":" && t ~ /^[A-Za-z][A-Za-z0-9-]*:$/) { word(t, 0); t = "" }
+            }
+            if (t != "") word(t, 0)
+        }
+        END { exit !found }' "$DATA/custom.conf"
+}
+
 # upstream_restore: back to the upstream the settings name: recursive, or
 # DNS-over-TLS to the configured servers, and DNSSEC as set. Then the
 # answers from the network's servers are dropped from the cache, so none
 # outlive the fallback. Returns 0 only if Unbound took the switch back.
+# Where custom.conf sets these for the root itself, Unbound reads its files
+# again instead, which puts back exactly what they say and empties the
+# cache too; it also reads the blocklist again, so only then.
 upstream_restore() {
+    if custom_sets_root; then
+        write_main_conf
+        stats_bank                      # a reload zeroes Unbound's counters
+        reload_unbound fresh; _ur=$?
+        # 2: Unbound was restarted meanwhile, and starts on its own upstream.
+        [ "$_ur" = 0 ] || [ "$_ur" = 2 ]
+        return
+    fi
     if [ "$(opt RESOLVER)" = recursive ]; then
         _ur="$(ubctl forward_remove +i . 2>/dev/null)"
     else
