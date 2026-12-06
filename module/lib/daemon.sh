@@ -171,6 +171,20 @@ private_dns_restore() {
 
 # --- Unbound process ------------------------------------------------------------
 
+# ublog_mark: where Unbound's log ends now, for ublog_since.
+ublog_mark() { : >> "$UBLOG"; echo $(( $(wc -c < "$UBLOG") + 1 )); }
+
+# ublog_since MARK: the lines Unbound has logged since ublog_mark gave MARK.
+ublog_since() { tail -c +"$1" "$UBLOG" 2>/dev/null | grep -v '^[[:space:]]*$'; }
+
+# listen_changed: runtime.conf names other listening addresses than the
+# running Unbound started with, or those are not known. Only a start opens
+# them; a reload does not.
+listen_changed() {
+    [ -f "$RUN/unbound.listen" ] || return 0
+    [ "$(grep '^[[:space:]]*interface:' "$DATA/runtime.conf" 2>/dev/null)" != "$(cat "$RUN/unbound.listen")" ]
+}
+
 # start_unbound: launch in the foreground mode under us and wait until it
 # answers on the control socket. Blocklist loading can take a while.
 start_unbound() {
@@ -179,11 +193,11 @@ start_unbound() {
     rm -f "$RUN/cache.max"      # the cache's limit, read again from this run
     # Unbound logs to stderr (see unbound.conf). Only what this start wrote
     # is looked at when it fails.
-    : >> "$UBLOG"
-    _mark=$(( $(wc -c < "$UBLOG") + 1 ))
+    _mark="$(ublog_mark)"
     # The blocklist this start reads, kept as the last one loaded once it
     # answers (whatever replaces blocklist.conf meanwhile).
     blocklist_keep blocklist.starting
+    grep '^[[:space:]]*interface:' "$DATA/runtime.conf" > "$RUN/unbound.listen" 2>/dev/null
     "$BIN/unbound" -d -c "$CONF" >> "$UBLOG" 2>&1 &
     _ub=$!
     echo "$_ub" > "$RUN/unbound.pid"
@@ -191,7 +205,15 @@ start_unbound() {
     while [ "$_t" -lt "${UNBOUND_START_TIMEOUT:-90}" ]; do
         if ! alive "$_ub"; then
             wait "$_ub" 2>/dev/null
-            _out="$(tail -c +"$_mark" "$UBLOG" | grep -v '^[[:space:]]*$')"
+            # Stopped on purpose (a restart asked for meanwhile, as when
+            # settings apply): no failure, for status or for the waiting
+            # settings change to take for its own.
+            if [ "$(cat "$RUN/unbound.stopped" 2>/dev/null)" = "$_ub" ]; then
+                log "unbound: stopped while starting"
+                rm -f "$RUN/unbound.pid" "$RUN/blocklist.starting" "$RUN/blocklist.starting.count"
+                return 1
+            fi
+            _out="$(ublog_since "$_mark")"
             log "unbound: failed to start: $(printf '%s\n' "$_out" | tail -n 3 | tr '\n' ' ')"
             # Kept until a start succeeds, for status and rollback messages.
             # Replaced in one step so a status read never sees it empty.
@@ -1046,6 +1068,11 @@ daemon_main() {
         fi
 
         [ "$_maint" = 1 ] && lists_late_check
+        # Settings applied with a reload (ctl.sh): the resolver now in use.
+        if [ -f "$RUN/settings.reloaded" ]; then
+            rm -f "$RUN/settings.reloaded"
+            _ms_res="$(resolver_label "$(opt RESOLVER)")"
+        fi
         module_status_line
         if [ "$_ms" != "$_ms_shown" ]; then
             module_status "$_ms"

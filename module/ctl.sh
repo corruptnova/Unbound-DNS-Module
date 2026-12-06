@@ -167,7 +167,7 @@ APPLY_FILES="$SETTINGS $FORWARDERS $DATA/custom.conf"   # plus root.key, see bel
 # backup_files: keep what a change may change, to put it back if Unbound
 # does not come up with it.
 backup_files() {
-    _oldblock="$(opt BLOCK_ANSWER)"
+    _oldblock="$(opt BLOCK_ANSWER)"; _oldrebind="$(opt REBIND_PROTECT)"
     rm -rf "$RUN/backup"; mkdir -p "$RUN/backup"
     for _f in $APPLY_FILES; do
         if [ -f "$_f" ]; then cp -p "$_f" "$RUN/backup/${_f##*/}"
@@ -193,6 +193,39 @@ regenerate() {
     return 0
 }
 
+# apply_reload: have the running Unbound read the changed files again,
+# keeping its cache, as a list update does; a restart would empty it.
+# Unbound empties the cache itself where the change needs it (a new cache
+# size or thread count). Turning rebind protection on empties it too:
+# private addresses cached before must not be served. Returns 0 once
+# Unbound has loaded them; 1 when it did not survive the reload, with what
+# it logged in $_err; 2 when a start is the way: Unbound is not answering
+# (still starting, say), it would listen elsewhere (only a start opens
+# addresses), or it was not up for the reload.
+apply_reload() {
+    _err=""
+    { unbound_running && ubctl status >/dev/null 2>&1; } || return 2
+    listen_changed && return 2
+    write_main_conf                         # custom.conf in or out, as a start does
+    _rlf=""
+    [ "${_oldrebind:-0}" != 1 ] && [ "$(opt REBIND_PROTECT)" = 1 ] && _rlf=fresh
+    stats_bank                              # a reload zeroes Unbound's counters
+    _rlm="$(ublog_mark)"
+    reload_unbound ${_rlf:+"$_rlf"}; _rlr=$?
+    case "$_rlr" in
+        0)
+            blocklist_keep blocklist.good
+            rm -f "$RUN/cache.max"          # its limit may have changed
+            # Unbound could not resolve: ask again at once, with these.
+            [ -f "$RUN/health.error" ] && touch "$RUN/recheck"
+            : > "$RUN/settings.reloaded"    # the supervisor shows the resolver
+            wake_daemon ;;
+        1)
+            _err="$(ublog_since "$_rlm" | tail -n 2 | tr '\n' ' ')"; _err="${_err% }" ;;
+    esac
+    return "$_rlr"
+}
+
 # apply_with_rollback WHAT: the caller has backed up and changed files.
 # Prints a JSON result; on failure the previous files are restored. The
 # blocklist is rebuilt when the answer for blocked names changed (and again
@@ -207,17 +240,21 @@ apply_with_rollback() {
         printf '{"ok":true,"applied":false}\n'
         return 0
     fi
-    if restart_unbound_wait failfast; then
+    apply_reload; _ar=$?
+    if [ "$_ar" = 0 ] || { [ "$_ar" = 2 ] && restart_unbound_wait failfast; }; then
         rm -rf "$RUN/backup"
         log "settings: applied ($1)"
         printf '{"ok":true,"applied":true}\n'
         return 0
     fi
-    _err="$(cat "$RUN/start_error" 2>/dev/null)"
+    [ "$_ar" = 1 ] || _err="$(cat "$RUN/start_error" 2>/dev/null)"
     log "settings: $1 failed: ${_err:-Unbound did not answer}; restoring the previous settings"
     restore_files
     regenerate
-    restart_unbound_wait failfast || log "settings: Unbound did not come back after restoring; see the log"
+    # After a reload Unbound did not survive, the supervisor may be starting
+    # it with the files that failed: that start failing says nothing of these.
+    _rbf=failfast; [ "$_ar" = 1 ] && _rbf=""
+    restart_unbound_wait ${_rbf:+"$_rbf"} || log "settings: Unbound did not come back after restoring; see the log"
     rm -rf "$RUN/backup"
     printf '{"ok":false,"error":"%s"}\n' "$(json_esc "Not applied: ${_err:-Unbound did not answer with these settings}. The previous settings are back.")"
     return 1

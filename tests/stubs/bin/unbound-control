@@ -8,7 +8,9 @@
 # The cache holds $STUB_STATE/ub.cached answers until a plain "reload".
 # Like the real one, a reload answers "ok" before Unbound reads its
 # configuration; one it cannot load (see the fake unbound) then ends it, as
-# does any reload while $STUB_STATE/reload-dies exists (once).
+# does any reload while $STUB_STATE/reload-dies exists (once). A config it
+# refuses (BROKEN in custom.conf, $STUB_STATE/fail-if) is logged like the
+# fake unbound's start does.
 shift 2   # -c CONF
 # "stats" is logged once it has zeroed the counters, so a test that waits
 # for that line can set new ones without them being zeroed after.
@@ -26,6 +28,17 @@ unloadable() {
     if [ -f "$STUB_STATE/restart-on-reload" ]; then
         rm -f "$STUB_STATE/restart-on-reload"
         sh "$UNBOUND_MODDIR/ctl.sh" restart >/dev/null 2>&1
+    fi
+    _ul="$UNBOUND_DATA/log/unbound.log"
+    if grep -q BROKEN "$UNBOUND_DATA/custom.conf" 2>/dev/null; then
+        echo "/data/adb/unbound/custom.conf:1: error: syntax error" >> "$_ul"
+        kill -9 "$pid"; rm -f "$STUB_STATE/unbound.pid"
+        return 0
+    fi
+    if [ -s "$STUB_STATE/fail-if" ] && grep -q "$(cat "$STUB_STATE/fail-if")" "$UNBOUND_DATA/options.conf" 2>/dev/null; then
+        echo "/data/adb/unbound/options.conf: error: value out of range" >> "$_ul"
+        kill -9 "$pid"; rm -f "$STUB_STATE/unbound.pid"
+        return 0
     fi
     _bl="$UNBOUND_DATA/blocklist.conf"
     if grep -q '"too-big.example\."' "$_bl" 2>/dev/null || { [ -f "$STUB_STATE/max-zones" ] \

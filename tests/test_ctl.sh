@@ -818,12 +818,6 @@ in_fallback() { ctl status | grep -q '"health_error":"[^"]*so the network.s DNS 
 calls_mark() { wc -l < "$STUB_STATE/calls.log"; }
 calls_after() { tail -n "+$(( $1 + 1 ))" "$STUB_STATE/calls.log"; }
 in_net() { [ "$(cat "$STUB_STATE/ub.forward" 2>/dev/null)" = "+i . 10.0.2.3 10.0.2.4" ]; }
-# switched_new OLDPID: Unbound was restarted (a new one starts with its own
-# upstream), and the new one is switched.
-switched_new() {
-    _sn="$(cat "$STUB_STATE/unbound.pid" 2>/dev/null)"
-    [ -n "$_sn" ] && [ "$_sn" != "$1" ] && in_net && [ "$(cut -d' ' -f1 "$D/run/netdns" 2>/dev/null)" = "$_sn" ]
-}
 # into_fallback: a new supervisor; Unbound fails, the network's servers answer.
 into_fallback() {
     printf ' /10.0.2.3,/10.0.2.4 ' > "$STUB_STATE/dns-servers"
@@ -941,15 +935,16 @@ rm -f "$STUB_STATE/ub.forward"; ctl redirect on >/dev/null
 wait_for 10 eval 'in_net && in_fallback && ! bypassed' && ! new_log_has "redirect held off" && pass \
     || fail "fallback: a lost switch made again at the next check"
 
-# Settings applied meanwhile restart Unbound: the new one is switched too.
+# Settings applied meanwhile reload Unbound, which drops the switch: the
+# same Unbound is switched again.
 into_fallback
 _ub="$(cat "$STUB_STATE/unbound.pid")"
 assert_contains "fallback: settings applied" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
-wait_for 10 eval 'switched_new "$_ub" && in_fallback && jump_present' && pass \
-    || fail "fallback: switched again after a restart"
-_ub="$(cat "$STUB_STATE/unbound.pid")"
+wait_for 10 eval 'in_net && in_fallback && jump_present && [ "$(cat "$STUB_STATE/unbound.pid")" = "$_ub" ]' && pass \
+    || fail "fallback: switched again after a settings reload"
 assert_contains "fallback: resolver changed" '"applied":true' "$(ctl settings-apply RESOLVER=quad9)"
-wait_for 10 eval 'switched_new "$_ub" && in_fallback' || fail "fallback: switched after the resolver change"
+wait_for 10 eval 'in_net && in_fallback && jump_present && [ "$(cat "$STUB_STATE/unbound.pid")" = "$_ub" ]' \
+    || fail "fallback: switched after the resolver change"
 echo 3 > "$STUB_STATE/probe"; _m="$(calls_mark)"; ctl redirect on >/dev/null
 wait_for 10 eval '[ -z "$(netdns)" ]'
 assert_contains "fallback: a resolver changed meanwhile is restored" \
@@ -1387,15 +1382,57 @@ assert_eq "reset restores defaults" "$(ctl settings | grep -o '"settings":{[^}]*
 assert_contains "reset rebuilds nxdomain blocks" "always_nxdomain" "$(cat "$D/blocklist.conf")"
 
 # --- settings: applied to a running Unbound, rolled back when it fails ------------
-STUB_UNBOUND_FAIL_IF='cache-max-ttl: 999' sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+echo 'cache-max-ttl: 999' > "$STUB_STATE/fail-if"
+sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present
-assert_contains "apply restarts unbound" '"applied":true' "$(ctl settings-apply CACHE_SIZE=small)"
+reloads() { calls_after "$_m" | grep '^unbound-control \(reload\|reload_keep_cache\|stop\)$'; }
+# A settings change reloads Unbound, keeping its cache, counters and redirect.
+_ub="$(cat "$STUB_STATE/unbound.pid")"; echo 7 > "$STUB_STATE/ub.cached"; echo 5 > "$STUB_STATE/ub.queries"
+_q0="$(queries_now)"; log_mark="$(wc -l < "$D/log/module.log")"; _m="$(calls_mark)"
+assert_contains "settings reload: applied" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
+[ ! -f "$D/run/cache.max" ] && pass || fail "settings reload: the cache's limit is read again"   # before any status call
+assert_eq "settings reload: keeps the cache" "unbound-control reload_keep_cache" "$(reloads)"
+assert_eq "settings reload: same Unbound" "$_ub" "$(cat "$STUB_STATE/unbound.pid")"
+assert_eq "settings reload: cached answers kept" 7 "$(cat "$STUB_STATE/ub.cached")"
+assert_eq "settings reload: counters kept" "$_q0" "$(queries_now)"
+new_log_has "redirect: removed" && fail "settings reload: the redirect stays on" || pass
+# Rebind protection turned on (with another setting): a plain reload.
+_m="$(calls_mark)"; ctl settings-apply REBIND_PROTECT=1 PREFETCH=1 >/dev/null
+assert_eq "rebind on: a plain reload" "unbound-control reload" "$(reloads)"
+assert_eq "rebind on: cache emptied" 0 "$(cat "$STUB_STATE/ub.cached")"
+_m="$(calls_mark)"; ctl settings-apply REBIND_PROTECT=0 >/dev/null
+assert_eq "rebind off: keeps the cache" "unbound-control reload_keep_cache" "$(reloads)"
+# A new block answer: the blocklist just loaded is the last good one.
+ctl settings-apply BLOCK_ANSWER=null >/dev/null
+assert_eq "block answer: last good blocklist" "$(stat -c %i "$D/blocklist.conf")" "$(stat -c %i "$D/run/blocklist.good")"
+ctl settings-apply BLOCK_ANSWER=nxdomain >/dev/null
+# Unbound dies during the reload without a word: rolled back.
+touch "$STUB_STATE/reload-dies"
+out="$(ctl settings-apply PREFETCH=0)"
+assert_contains "died in the reload: not applied" '"ok":false' "$out"
+assert_not_contains "died in the reload: rolled back" "PREFETCH=0" "$(cat "$D/settings.conf")"
+wait_for 10 jump_present && pass || fail "died in the reload: Unbound and the redirect back"
+# Unbound still starting: restarted with the new settings, as before.
+echo 3 > "$STUB_STATE/start-delay"; kill "$(cat "$STUB_STATE/unbound.pid")"; sleep 1
+_m="$(calls_mark)"
+assert_contains "still starting: applied" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
+calls_after "$_m" | grep -q '^unbound-control reload' && fail "still starting: no reload" || pass
+rm -f "$STUB_STATE/start-delay"; ctl settings-apply PREFETCH=1 >/dev/null
+# New listening addresses (::1 gone from loopback): a restart.
+: > "$TMP/if_inet6"; _ub="$(cat "$STUB_STATE/unbound.pid")"; _m="$(calls_mark)"
+assert_contains "new addresses: applied" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
+calls_after "$_m" | grep -q '^unbound-control reload' && fail "new addresses: no reload" || pass
+[ "$(cat "$STUB_STATE/unbound.pid")" != "$_ub" ] && pass || fail "new addresses: Unbound restarted"
+printf '00000000000000000000000000000001 01 80 10 80       lo\n' > "$TMP/if_inet6"
+ctl settings-apply PREFETCH=1 >/dev/null
+assert_contains "apply reaches unbound" '"applied":true' "$(ctl settings-apply CACHE_SIZE=small)"
 out="$(ctl settings-apply CACHE_MAX_TTL=999)"
 assert_contains "bad apply reported" '"ok":false' "$out"
 assert_contains "bad apply shows unbound's error" "value out of range" "$out"
 assert_not_contains "setting rolled back" "CACHE_MAX_TTL=999" "$(cat "$D/settings.conf")"
 assert_contains "earlier setting kept" "CACHE_SIZE=small" "$(cat "$D/settings.conf")"
 wait_for 10 jump_present && pass || fail "unbound and redirect back after rollback"
+rm -f "$STUB_STATE/fail-if"
 
 printf 'server:\n    # my addition\n' > "$TMP/custom.txt"
 assert_contains "custom-set applies" '"applied":true' "$(ctl custom-set "$(base64 < "$TMP/custom.txt" | tr -d '\n')")"
@@ -1448,14 +1485,21 @@ ctl restart >/dev/null
 custom_used() { grep -q '^include: .*custom\.conf"$' "$D/unbound.conf" && ctl status | grep -q '"running":true,.*"custom_refused":""'; }
 wait_for 15 custom_used && pass || fail "custom.conf used again once fixed"
 wait_for 10 jump_present && pass || fail "redirect back after custom.conf fixed"
+# Refused, then replaced through the WebUI: used at once, without a restart.
+printf 'server:\n    username: ""\n' >> "$D/custom.conf"
+ctl restart >/dev/null
+wait_for 15 custom_refused || fail "refused again"
+assert_contains "fixed custom.conf applied" '"applied":true' "$(ctl custom-set "$(base64 < "$TMP/custom-ok.txt" | tr -d '\n')")"
+wait_for 5 custom_used && pass || fail "a fixed custom.conf is used after a reload"
 
 # --- trust anchor -----------------------------------------------------------------------
 assert_contains "anchor up to date" '"changed":false' "$(ctl anchor-update)"
 touch "$STUB_STATE/anchor.fail"
 assert_contains "anchor failure reported" "no address" "$(ctl anchor-update)"
 rm -f "$STUB_STATE/anchor.fail"
-touch "$STUB_STATE/anchor.update"
+touch "$STUB_STATE/anchor.update"; _m="$(calls_mark)"
 assert_contains "anchor updated" '"applied":true' "$(ctl anchor-update)"
+calls_after "$_m" | grep -qx 'unbound-control reload_keep_cache' && pass || fail "anchor updated with a reload"
 assert_contains "new anchor installed" "99999" "$(cat "$D/var/root.key")"
 rm -f "$STUB_STATE/anchor.update"
 # unbound-anchor runs unprivileged (nobody, inet group) in its own folder,

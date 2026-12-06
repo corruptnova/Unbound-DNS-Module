@@ -6,6 +6,8 @@ user; the how and why belong in the commit message.
 
 ## Unreleased
 
+- Saving settings no longer empties the DNS cache, and apps no longer
+  bypass the blocklist while they apply.
 - Fix: turning the redirect on or off during a slow health check takes
   effect as soon as the check ends, not up to 30 s later, and the Action
   button then says how it ended.
