@@ -275,22 +275,27 @@ function check(name, ok, detail = '') {
         await page.check('input[name=RESOLVER][value=quad9]');
         check('apply bar appears on change', await page.isVisible('#apply-bar'));
         await shot(page, `settings-apply-${scheme}`);
-        await clearToast();
-        await page.click('#apply-btn');
-        await page.waitForFunction(() => document.getElementById('toast').textContent === 'Applied', null, { timeout: 30000 });
-        check('quad9 applied', settingsFile().includes('RESOLVER=quad9'));
-        check('quad9 rendered', fs.readFileSync(path.join(data, 'options.conf'), 'utf8').includes('9.9.9.9@853#dns.quad9.net'));
-
-        // Notifications: only the supervisor reads the setting, so it is
-        // saved without restarting Unbound.
-        check('notifications are on by default', await page.isChecked('input[name=NOTIFY]'));
+        // Settings apply with a reload: Unbound keeps running, and its cache.
         const ubPid = () => fs.readFileSync(path.join(STATE, 'unbound.pid'), 'utf8').trim();
-        const pidBefore = ubPid();
+        let pidBefore = ubPid();
         await page.evaluate(() => {
           const b = document.getElementById('busy-text');
           window.busyTexts = [];
           new MutationObserver(() => window.busyTexts.push(b.textContent)).observe(b, { childList: true, characterData: true, subtree: true });
         });
+        await clearToast();
+        await page.click('#apply-btn');
+        await page.waitForFunction(() => document.getElementById('toast').textContent === 'Applied', null, { timeout: 30000 });
+        check('quad9 applied', settingsFile().includes('RESOLVER=quad9'));
+        check('quad9 rendered', fs.readFileSync(path.join(data, 'options.conf'), 'utf8').includes('9.9.9.9@853#dns.quad9.net'));
+        check('applies without restarting Unbound', ubPid() === pidBefore);
+        check('says applying', (await page.evaluate(() => window.busyTexts)).includes('Applying…'));
+
+        // Notifications: only the supervisor reads the setting, so it is
+        // saved without touching Unbound.
+        check('notifications are on by default', await page.isChecked('input[name=NOTIFY]'));
+        pidBefore = ubPid();
+        await page.evaluate(() => { window.busyTexts = []; });
         await page.uncheck('input[name=NOTIFY]');
         await clearToast();
         await page.click('#apply-btn');
