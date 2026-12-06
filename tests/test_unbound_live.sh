@@ -202,9 +202,13 @@ render_live; reload_unbound
 upstream_network "127.0.0.1@$((PORT + 1))"  # the reloads dropped the switch the next test undoes
 # The cache saved, aged and loaded back, as cachesave.sh does around a
 # start: what ran out stays out, the rest comes back with less time left.
-# DNSSEC off here: this network server signs nothing, so with it on its
-# answers would be bogus, which Unbound caches for 60 s only.
-render_live DNSSEC=0; reload_unbound; upstream_network "127.0.0.1@$((PORT + 1))"
+# example.com insecure here: this network server signs nothing, so its
+# answers would otherwise be bogus, which Unbound caches for 60 s only.
+# (Not DNSSEC off: changing the module list on a reload kills Unbound
+# 1.24.2, as on CI; 1.26.2 has the fix.)
+cp "$T/custom.conf" "$TMP/custom.keep"
+printf 'server:\n    domain-insecure: "example.com"\n' >> "$T/custom.conf"
+reload_unbound; upstream_network "127.0.0.1@$((PORT + 1))"
 q +short short.example.com A >/dev/null; q +short net.example.com A >/dev/null
 ubctl dump_cache > "$TMP/cache.dump"
 assert_eq "live: the dump ends with EOF" EOF "$(tail -n 1 "$TMP/cache.dump")"
@@ -216,7 +220,7 @@ _t="$(printf '%s\n' "$_d" | awk '$1 == "net.example.com." && $4 == "A" { print $
 [ -n "$_t" ] && [ "$_t" -le 3400 ] && pass || fail "live: net.example.com back with 200 s less (${_t:-not there})"
 printf '%s\n' "$_d" | grep -q '^short\.example\.com\.' && fail "live: short.example.com ran out, not loaded" || pass
 assert_eq "live: answered from the loaded cache" 192.0.2.7 "$(q +short net.example.com A)"
-render_live; reload_unbound
+cp "$TMP/custom.keep" "$T/custom.conf"; reload_unbound
 upstream_network "127.0.0.1@$((PORT + 1))"  # the reloads dropped the switch the next test undoes
 upstream_restore && pass || fail "live: switched back"
 [ -z "$(ubctl list_forwards)" ] && pass || fail "live: recursive again"

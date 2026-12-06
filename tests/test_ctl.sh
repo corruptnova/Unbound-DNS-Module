@@ -1390,8 +1390,13 @@ assert_contains "reset rebuilds nxdomain blocks" "always_nxdomain" "$(cat "$D/bl
 
 # --- settings: applied to a running Unbound, rolled back when it fails ------------
 echo 'cache-max-ttl: 999' > "$STUB_STATE/fail-if"
+_sn="$(snapshots)"
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present
+# Its first statistics snapshot (the fake's read-then-zero is not atomic,
+# so one beside a settings change's could count twice): after it.
+wait_for 10 sh -c "[ \$(grep -c '^unbound-control stats\$' '$STUB_STATE/calls.log') -gt $_sn ]" \
+    || fail "settings: first statistics snapshot"
 reloads() { calls_after "$_m" | grep '^unbound-control \(reload\|reload_keep_cache\|stop\)$'; }
 # A settings change reloads Unbound, keeping its cache, counters and redirect.
 _ub="$(cat "$STUB_STATE/unbound.pid")"; echo 7 > "$STUB_STATE/ub.cached"; echo 5 > "$STUB_STATE/ub.queries"
@@ -1776,6 +1781,32 @@ echo 2 > "$STUB_STATE/ub.cached"; restart_wait
 _dg="$(ctl diag)"
 assert_contains "diag: a saved cache section" "== saved cache" "$_dg"
 assert_contains "diag: its size and age" "saved cache: " "$_dg"
+# A saved cache the ageing does not understand (a new Unbound's format,
+# say): nothing loaded, the file deleted.
+echo 3 > "$STUB_STATE/ub.cached"; ctl stop >/dev/null
+sed -i 's/^END_RRSET_CACHE$/NEWTHING 1 2 3\nEND_RRSET_CACHE/' "$D/run/cache.dump"
+cache_up
+assert_eq "not understood: nothing loaded" 0 "$(cat "$STUB_STATE/ub.cached")"
+[ ! -e "$D/run/cache.dump" ] && pass || fail "not understood: deleted"
+new_log_has "cache: saved cache not understood; deleted it" && pass || fail "not understood: logged"
+# Saved by another Unbound version (a module update): not used.
+echo 3 > "$STUB_STATE/ub.cached"; restart_wait; ctl stop >/dev/null
+cp "$MOD/bin/BUILDINFO" "$TMP/BUILDINFO.keep"
+printf 'abi=x86_64\nunbound=9.9.9 openssl=3.5.9\n' > "$MOD/bin/BUILDINFO"
+cache_up
+assert_eq "another version: nothing loaded" 0 "$(cat "$STUB_STATE/ub.cached")"
+[ ! -e "$D/run/cache.dump" ] && pass || fail "another version: deleted"
+new_log_has "cache: saved by another Unbound version; not used" && pass || fail "another version: logged"
+cp "$TMP/BUILDINFO.keep" "$MOD/bin/BUILDINFO"
+# "Clear DNS cache" while Unbound is still starting (it cannot reload yet):
+# the saved cache goes all the same.
+echo 3 > "$STUB_STATE/ub.cached"; restart_wait
+[ -e "$D/run/cache.dump" ] && pass || fail "clear while starting: a saved cache first"
+echo 10 > "$STUB_STATE/start-delay"; kill "$(cat "$STUB_STATE/unbound.pid")"; sleep 1
+ctl cache-clear >/dev/null 2>&1
+[ ! -e "$D/run/cache.dump" ] && pass || fail "clear while starting: saved cache deleted"
+rm -f "$STUB_STATE/start-delay"
+wait_for 20 jump_present || fail "clear while starting: back"
 ctl stop >/dev/null
 rm -f "$D/run/cache.dump"; echo 0 > "$STUB_STATE/ub.cached"
 

@@ -213,6 +213,18 @@ out="$(ctl settings-apply RESOLVER=recursive)"
 echo "$out" | grep -q '"applied":true' && ok "back to recursive" || bad "back to recursive: $out"
 wait_until 30 "resolves recursively again" resolves www.mozilla.org
 
+say "DNSSEC off and on again (a settings reload that changes Unbound's modules)"
+pid0="$(ctl status | sed -n 's/.*"pid":\([0-9]*\).*/\1/p')"
+out="$(ctl settings-apply DNSSEC=0)"
+echo "$out" | grep -q '"applied":true' && ok "DNSSEC off" || bad "DNSSEC off: $out"
+wait_until 30 "resolves with DNSSEC off" resolves www.mozilla.org
+out="$(ctl settings-apply DNSSEC=1)"
+echo "$out" | grep -q '"applied":true' && ok "DNSSEC on again" || bad "DNSSEC on again: $out"
+wait_until 30 "resolves with DNSSEC on again" resolves www.wikimedia.org
+pid1="$(ctl status | sed -n 's/.*"pid":\([0-9]*\).*/\1/p')"
+[ -n "$pid0" ] && [ "$pid1" = "$pid0" ] && ok "the same Unbound throughout: reloaded, not restarted" \
+    || bad "Unbound restarted for DNSSEC ($pid0 -> $pid1)"
+
 say "trust anchor"
 out="$(ctl anchor-update)"
 echo "     $out"
@@ -241,6 +253,13 @@ wait_until 20 "status reports the start error" status_has_error
 sh_dev "sed -i '/this-is-not-an-option/d' /data/adb/unbound/custom.conf"
 ctl restart >/dev/null
 wait_until 60 "recovers once the config is fixed" redirect_active
+# The cache saved before that restart's stop came back with the start that
+# worked (the bundled Unbound's own dump format, aged and loaded).
+kept="$(sh_dev "grep 'cache: ' /data/adb/unbound/log/module.log | tail -n 1")"
+case "$kept" in
+    *"cache: "[1-9]*" answers kept from "*) ok "saved cache loaded at the start ($kept)" ;;
+    *) bad "saved cache not loaded at the start: ${kept:-nothing logged}" ;;
+esac
 
 say "Unbound running but unable to resolve (health check)"
 # Android's network stays fine; only Unbound's own lookups are cut off, as

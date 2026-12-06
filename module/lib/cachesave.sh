@@ -7,6 +7,10 @@
 
 CACHE_DUMP="$RUN/cache.dump"
 
+# cache_header: the file's first line, which names the Unbound that wrote it:
+# a dump is loaded only into the same version (its format could change).
+cache_header() { echo "# unbound $(unbound_version)"; }
+
 # cache_save: the running Unbound's cache to $CACHE_DUMP (root's, 0600, in
 # the root-only run/). Not when turned off, not while Unbound does not
 # answer, not in the network DNS fallback (answers from the network's
@@ -24,7 +28,7 @@ cache_save() {
     [ ! -f "$RUN/netdns" ] || return 1
     ubctl status >/dev/null 2>&1 || return 1
     _cst="$CACHE_DUMP.tmp.$$"            # ctl.sh and the supervisor both save
-    if ubctl dump_cache > "$_cst" 2>/dev/null && [ "$(tail -n 1 "$_cst")" = EOF ]; then
+    if { cache_header; ubctl dump_cache; } > "$_cst" 2>/dev/null && [ "$(tail -n 1 "$_cst")" = EOF ]; then
         chmod 0600 "$_cst" && mv -f "$_cst" "$CACHE_DUMP" && return 0
     fi
     rm -f "$_cst"
@@ -32,9 +36,10 @@ cache_save() {
 }
 
 # cache_load: $CACHE_DUMP into the Unbound that has just started, aged by the
-# time since it was saved. A file "from the future" (the clock went back)
-# or one Unbound refuses is deleted. Then this Unbound's cache may be saved
-# (run/cache.loaded). Never fails a start.
+# time since it was saved. A file "from the future" (the clock went back),
+# one another Unbound version wrote, one the ageing does not understand and
+# one Unbound refuses are deleted, not loaded. Then this Unbound's cache may
+# be saved (run/cache.loaded). Never fails a start.
 cache_load() {
     _cache_load_file
     unbound_pid > "$RUN/cache.loaded" 2>/dev/null
@@ -50,8 +55,17 @@ _cache_load_file() {
         cache_forget
         return 0
     fi
+    if [ "$(head -n 1 "$CACHE_DUMP")" != "$(cache_header)" ]; then
+        log "cache: saved by another Unbound version; not used"
+        cache_forget
+        return 0
+    fi
     _cls="$CACHE_DUMP.tmp.$$"
-    LC_ALL=C awk -v age="$_cla" -f "$LIB_DIR/cacheage.awk" "$CACHE_DUMP" > "$_cls" 2>/dev/null
+    if ! tail -n +2 "$CACHE_DUMP" | LC_ALL=C awk -v age="$_cla" -f "$LIB_DIR/cacheage.awk" > "$_cls" 2>/dev/null; then
+        log "cache: saved cache not understood; deleted it"
+        cache_forget
+        return 0
+    fi
     _cln="$(grep -c '^msg ' "$_cls")"
     if [ "$(ubctl load_cache < "$_cls" 2>/dev/null)" = ok ]; then
         log "cache: $_cln answers kept from $((_cla / 60)) minutes ago"
