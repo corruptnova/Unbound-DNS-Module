@@ -272,6 +272,12 @@ function check(name, ok, detail = '') {
       const data = env.UNBOUND_DATA;
       const clearToast = () => page.evaluate(() => { document.getElementById('toast').textContent = ''; });
       const settingsFile = () => (fs.existsSync(path.join(data, 'settings.conf')) ? fs.readFileSync(path.join(data, 'settings.conf'), 'utf8') : '');
+      // Every card stands apart from the next, as on the main page.
+      const gaps = await page.evaluate(() => {
+        const cards = [...document.querySelectorAll('main .card')].filter((c) => c.offsetParent !== null);
+        return cards.slice(1).map((c, i) => Math.round(c.getBoundingClientRect().top - cards[i].getBoundingClientRect().bottom));
+      });
+      check(`settings cards spaced apart (${scheme})`, gaps.length > 4 && gaps.every((g) => g >= 12), JSON.stringify(gaps));
       if (scheme === 'light') {
         check('settings page loads current resolver', (await page.inputValue('input[name=RESOLVER]:checked')) === 'recursive');
         check('apply bar hidden without changes', await page.isHidden('#apply-bar'));
