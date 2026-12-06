@@ -180,6 +180,22 @@ upstream_network "127.0.0.1@$((PORT + 1))" && pass || fail "live: switched to th
 ubctl list_forwards | grep -q '^\. IN forward .*127\.0\.0\.1' && pass || fail "live: forwarding"
 assert_eq "live: answers through a network DNS server without DNSSEC" 192.0.2.7 "$(q +short net.example.com A)"
 assert_contains "live: still blocking through the network's DNS server" "status: NXDOMAIN" "$(q ads.example.com A)"
+# Settings apply with a reload that keeps the cache (ctl.sh apply_reload);
+# Unbound itself empties it when the cache size changes.
+echo "$UB" > "$RUN/unbound.pid"
+cnt() { ubctl stats_noreset | sed -n 's/^msg\.cache\.count=//p'; }
+# options.conf as the module writes it (group 3003, the phone's Unbound
+# user), readable by this test's Unbound user.
+render_live() { render "$@"; [ -z "$UB_USER" ] || chgrp "$UB_GROUP" "$OPTIONS_CONF"; }
+c0="$(cnt)"
+[ "${c0:-0}" -gt 0 ] && pass || fail "live: an answer cached before the reload"
+render_live PREFETCH=0; reload_unbound
+assert_eq "live: a settings reload keeps the cache" "$c0" "$(cnt)"
+render_live CACHE_SIZE=small; reload_unbound
+assert_eq "live: a new cache size empties it" 0 "$(cnt)"
+assert_contains "live: Unbound says why" "cannot reuse caches" "$(cat "$TMP/unbound.out")"
+render_live; reload_unbound
+upstream_network "127.0.0.1@$((PORT + 1))"  # the reloads dropped the switch the next test undoes
 upstream_restore && pass || fail "live: switched back"
 [ -z "$(ubctl list_forwards)" ] && pass || fail "live: recursive again"
 assert_eq "live: DNSSEC enforced again" no "$(ubctl get_option val-permissive-mode)"
