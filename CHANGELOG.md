@@ -15,6 +15,10 @@ user; the how and why belong in the commit message.
 - Fix: turning the redirect on or off during a slow health check takes
   effect as soon as the check ends, not up to 30 s later, and the Action
   button then says how it ended.
+- Fix: with "Use IPv6 to reach DNS servers" off, DNS lookups sent over
+  IPv6 went unanswered (on IPv6-only networks, all of them).
+- Fix: changing "Blocked names answer" while a long list update runs is
+  undone cleanly when it cannot wait any longer, with a note to try again.
 
 ## v1.26.2-r15
 

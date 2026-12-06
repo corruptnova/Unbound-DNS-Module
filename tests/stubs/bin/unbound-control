@@ -73,7 +73,14 @@ case "$1" in
     stats) up && counters && cache && zero; r=$?; echo "unbound-control $*" >> "$STUB_STATE/calls.log"; exit "$r" ;;
     flush_infra|flush_bogus) up && echo ok ;;
     # Like the real one, a reload also drops what was switched while it ran.
-    reload) up && zero && echo 0 > "$STUB_STATE/ub.cached" && rm -f "$STUB_STATE/ub.forward" && echo ok && unloadable ;;
+    # $STUB_STATE/reload-saves: the supervisor's periodic save lands just
+    # before it (once).
+    reload)
+        if [ -f "$STUB_STATE/reload-saves" ]; then
+            rm -f "$STUB_STATE/reload-saves"
+            { echo "# unbound saved by the supervisor"; echo EOF; } > "$UNBOUND_DATA/run/cache.dump"
+        fi
+        up && zero && echo 0 > "$STUB_STATE/ub.cached" && rm -f "$STUB_STATE/ub.forward" && echo ok && unloadable ;;
     reload_keep_cache) up && zero && rm -f "$STUB_STATE/ub.forward" && echo ok && unloadable ;;
     get_option)
         case "$2" in msg-cache-size) echo 8388608 ;; rrset-cache-size) echo 16777216 ;; *) exit 1 ;; esac ;;
@@ -102,10 +109,17 @@ case "$1" in
         [ -f "$STUB_STATE/dump-cut" ] && exit 1
         echo EOF ;;
     # What it read is kept in $STUB_STATE/loaded; refused with
-    # $STUB_STATE/load-refuses, or without the EOF line.
+    # $STUB_STATE/load-refuses, or without the EOF line. With
+    # $STUB_STATE/load-stopped, Unbound is stopped on purpose meanwhile, as
+    # by a Restart (once).
     load_cache)
         up || exit 1
         cat > "$STUB_STATE/loaded"
+        if [ -f "$STUB_STATE/load-stopped" ]; then
+            rm -f "$STUB_STATE/load-stopped"
+            echo "$pid" > "$UNBOUND_DATA/run/unbound.stopped"
+            kill "$pid"; exit 1
+        fi
         if [ -f "$STUB_STATE/load-refuses" ] || [ "$(tail -n 1 "$STUB_STATE/loaded")" != EOF ]; then
             echo "error load failed"; exit 1
         fi

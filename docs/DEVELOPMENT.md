@@ -111,8 +111,10 @@ supervisor tries that one, then none, until the next list update.
 **Saved cache.** `lib/cachesave.sh` saves Unbound's `dump_cache` to
 `run/cache.dump` whenever Unbound stops on purpose and every 30 minutes,
 and loads it at each start through `lib/cacheage.awk`, which lowers every
-TTL by the time since the save (`load_cache` restarts countdowns). A file
-from another Unbound version, or one the ageing does not understand, is
+TTL by the time since the save (`load_cache` restarts countdowns). The
+file's first line names the Unbound version and the save time; the file's
+own time is not used, as a copy from a backup changes it. A file from
+another Unbound version, or one the ageing does not understand, is
 deleted, not loaded.
 
 **Files** (all under `/data/adb/unbound`):

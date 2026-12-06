@@ -84,6 +84,15 @@ fi
 . "$LIB_DIR/daemon.sh"
 . "$LIB_DIR/fallback.sh"
 ub_read() { cat "$VAR/$1"; }                # root here; the Unbound user on the phone
+# The main Unbound here runs with IPv6 to DNS servers off: where loopback
+# has ::1, it still listens there (the phone's IPv6 DNS is redirected to
+# it), and it sends from IPv4 alone.
+LO6=0; grep -Eq '^0{31}1 .* lo$' /proc/net/if_inet6 2>/dev/null && LO6=1
+render UPSTREAM_IPV6=0; write_runtime_conf "$PORT" "$T/runtime.conf"; render
+if [ "$LO6" = 1 ]; then
+    assert_contains "IPv6 to servers off: IPv4 out only" "outgoing-interface: 0.0.0.0" "$(cat "$T/runtime.conf")"
+    [ -z "$CHECK" ] || assert_ok "unbound-checkconf with IPv6 to servers off" "$CHECK" "$T/unbound.conf"
+fi
 TEST_PORT=$((PORT + 2))
 write_test_conf
 
@@ -181,6 +190,12 @@ upstream_network "127.0.0.1@$((PORT + 1))" && pass || fail "live: switched to th
 ubctl list_forwards | grep -q '^\. IN forward .*127\.0\.0\.1' && pass || fail "live: forwarding"
 assert_eq "live: answers through a network DNS server without DNSSEC" 192.0.2.7 "$(q +short net.example.com A)"
 assert_contains "live: still blocking through the network's DNS server" "status: NXDOMAIN" "$(q ads.example.com A)"
+if [ "$LO6" = 1 ]; then
+    assert_eq "live: answers on ::1 with IPv6 to servers off" 192.0.2.7 \
+        "$(dig +time=3 +tries=1 @::1 -p "$PORT" +short net.example.com A)"
+else
+    echo "note: no ::1 on loopback; skipped the IPv6 listening check"
+fi
 # Settings apply with a reload that keeps the cache (ctl.sh apply_reload);
 # Unbound itself empties it when the cache size changes.
 echo "$UB" > "$RUN/unbound.pid"

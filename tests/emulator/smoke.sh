@@ -235,6 +235,23 @@ cache_kept() { sh_dev "tail -n +$(( ${n0:-0} + 1 )) /data/adb/unbound/log/module
 wait_until 30 "saved cache loaded at the start" cache_kept
 wait_until 30 "redirect back after the restart" redirect_active
 
+say "IPv6 to DNS servers off: Unbound still listens on ::1"
+# The phone's IPv6 DNS is redirected to [::1]:5335 (ip6tables), with IPv6
+# to servers off too. Port 5335 is 14D7; ::1 as /proc/net/udp6 shows it.
+listens_v6() { sh_dev "cat /proc/net/udp6" | awk '$2 == "00000000000000000000000001000000:14D7"' | grep -q .; }
+if sh_dev "grep -q '^0*1 .* lo\$' /proc/net/if_inet6 && echo yes" | grep -q yes; then
+    out="$(ctl settings-apply UPSTREAM_IPV6=0)"
+    echo "$out" | grep -q '"applied":true' && ok "IPv6 to servers off" || bad "IPv6 to servers off: $out"
+    wait_until 30 "listens on [::1]:5335 with IPv6 to servers off" listens_v6
+    wait_until 30 "resolves with IPv6 to servers off" resolves www.mozilla.org
+    out="$(ctl settings-apply UPSTREAM_IPV6=1)"
+    echo "$out" | grep -q '"applied":true' && ok "IPv6 to servers on again" || bad "IPv6 to servers on again: $out"
+    wait_until 30 "listens on [::1]:5335 again" listens_v6
+    wait_until 30 "redirect back after the IPv6 changes" redirect_active
+else
+    echo "note: no ::1 on the emulator's loopback; skipped"
+fi
+
 say "trust anchor"
 out="$(ctl anchor-update)"
 echo "     $out"
@@ -376,7 +393,9 @@ out="$(ctl settings-apply RESOLVER=recursive)"
 echo "$out" | grep -q '"applied":true' && ok "back to recursive" || bad "back to recursive: $out"
 wait_until 30 "resolves recursively again" resolves www.kernel.org
 
-# The same with an Unbound just restarted (back to recursive).
+# The same with an Unbound just restarted (settings changes reload it).
+ctl restart >/dev/null
+wait_until 30 "redirect back after a restart" redirect_active
 say "held off right after a restart, and Unbound itself once the cut is lifted"
 cut_unbound -I
 wait_until 180 "redirect held off (just after a restart)" failing_lookups

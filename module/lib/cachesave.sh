@@ -7,8 +7,10 @@
 
 CACHE_DUMP="$RUN/cache.dump"
 
-# cache_header: the file's first line, which names the Unbound that wrote it:
-# a dump is loaded only into the same version (its format could change).
+# cache_header: the start of the file's first line, which names the Unbound
+# that wrote it: a dump is loaded only into the same version (its format
+# could change). " saved TIME" follows: when the dump began, which ages it
+# (not the file's own time, which a copy from a backup makes new).
 cache_header() { echo "# unbound $(unbound_version)"; }
 
 # cache_save: the running Unbound's cache to $CACHE_DUMP (root's, 0600, in
@@ -18,8 +20,9 @@ cache_header() { echo "# unbound $(unbound_version)"; }
 # $_cache_nosave is 1. Nor from an Unbound whose start has not loaded the
 # saved cache (run/cache.loaded names the one that has): one stopped just
 # as it began to answer would replace it with an empty cache. A dump cut
-# short (no EOF line at its end) never replaces the file either. Returns 0
-# when it wrote it.
+# short (no EOF line at its end) never replaces the file either. One save
+# at a time (ctl.sh and the supervisor both save), and none while the
+# saved cache is forgotten (cache_forget). Returns 0 when it wrote it.
 cache_save() {
     [ "${_cache_nosave:-0}" != 1 ] || return 1
     [ "$(setting_get CACHE_KEEP 1)" = 1 ] || return 1
@@ -27,12 +30,15 @@ cache_save() {
     [ -n "$_csp" ] && [ "$(cat "$RUN/cache.loaded" 2>/dev/null)" = "$_csp" ] || return 1
     [ ! -f "$RUN/netdns" ] || return 1
     ubctl status >/dev/null 2>&1 || return 1
-    _cst="$CACHE_DUMP.tmp.$$"            # ctl.sh and the supervisor both save
-    if { cache_header; ubctl dump_cache; } > "$_cst" 2>/dev/null && [ "$(tail -n 1 "$_cst")" = EOF ]; then
-        chmod 0600 "$_cst" && mv -f "$_cst" "$CACHE_DUMP" && return 0
+    lock_wait cachesave 30 || return 1
+    _cst="$CACHE_DUMP.tmp.$$"; _csr=1
+    if { echo "$(cache_header) saved $(now)"; ubctl dump_cache; } > "$_cst" 2>/dev/null \
+            && [ "$(tail -n 1 "$_cst")" = EOF ]; then
+        chmod 0600 "$_cst" && mv -f "$_cst" "$CACHE_DUMP" && _csr=0
     fi
     rm -f "$_cst"
-    return 1
+    unlock cachesave
+    return "$_csr"
 }
 
 # cache_load: $CACHE_DUMP into the Unbound that has just started, aged by the
@@ -41,22 +47,32 @@ cache_save() {
 # one Unbound refuses are deleted, not loaded. Then this Unbound's cache may
 # be saved (run/cache.loaded). Never fails a start.
 cache_load() {
-    _cache_load_file
-    unbound_pid > "$RUN/cache.loaded" 2>/dev/null
+    _cache_load_file && unbound_pid > "$RUN/cache.loaded" 2>/dev/null
     return 0
 }
 
+# _cache_load_file: returns 1 when Unbound was stopped on purpose while it
+# loaded (a restart): the file stays, for the next start.
 _cache_load_file() {
     [ "$(setting_get CACHE_KEEP 1)" = 1 ] && [ -f "$CACHE_DUMP" ] || return 0
-    _clt="$(stat -c %Y "$CACHE_DUMP" 2>/dev/null)" || return 0
-    _cla=$(( $(now) - _clt ))
-    if [ "$_cla" -lt 0 ]; then
-        log "cache: saved in the future (clock changed); not used"
+    _clh="$(head -n 1 "$CACHE_DUMP" 2>/dev/null)"
+    if [ "${_clh% saved *}" != "$(cache_header)" ]; then
+        log "cache: saved by another Unbound version; not used"
         cache_forget
         return 0
     fi
-    if [ "$(head -n 1 "$CACHE_DUMP")" != "$(cache_header)" ]; then
-        log "cache: saved by another Unbound version; not used"
+    _clt="${_clh##* saved }"
+    case "$_clt" in
+        ''|*[!0-9]*)
+            log "cache: saved cache not understood; deleted it"
+            cache_forget
+            return 0 ;;
+    esac
+    # Its TTLs were read in the second it was saved, or later: one more
+    # second, so that none outlives its TTL.
+    _cla=$(( $(now) - _clt + 1 ))
+    if [ "$_cla" -lt 1 ]; then
+        log "cache: saved in the future (clock changed); not used"
         cache_forget
         return 0
     fi
@@ -67,27 +83,52 @@ _cache_load_file() {
         return 0
     fi
     _cln="$(grep -c '^msg ' "$_cls")"
+    _clp="$(unbound_pid)"; _clr=0
     if [ "$(ubctl load_cache < "$_cls" 2>/dev/null)" = ok ]; then
         log "cache: $_cln answers kept from $((_cla / 60)) minutes ago"
+    elif [ -n "$_clp" ] && [ "$(cat "$RUN/unbound.stopped" 2>/dev/null)" = "$_clp" ]; then
+        _clr=1
     else
         log "cache: Unbound refused the saved cache; deleted it"
         cache_forget
     fi
     rm -f "$_cls"
-    return 0
+    return "$_clr"
 }
 
 # cache_saved_info: one line on the saved cache, for ctl.sh diag.
 cache_saved_info() {
-    if [ -f "$CACHE_DUMP" ]; then
-        echo "saved cache: $(wc -c < "$CACHE_DUMP") bytes, $(( ($(now) - $(stat -c %Y "$CACHE_DUMP")) / 60 )) minutes old"
-    else
+    _csb="$(wc -c 2>/dev/null < "$CACHE_DUMP")"
+    if [ -z "$_csb" ]; then
         echo "saved cache: none"
+        return 0
     fi
+    _csh="$(head -n 1 "$CACHE_DUMP" 2>/dev/null)"
+    _cst="${_csh##* saved }"
+    case "$_cst" in
+        ''|*[!0-9]*) echo "saved cache: $_csb bytes, age unknown" ;;
+        *) echo "saved cache: $_csb bytes, $(( ($(now) - _cst) / 60 )) minutes old" ;;
+    esac
 }
 
-# cache_forget: no saved cache.
-cache_forget() { rm -f "$CACHE_DUMP" "$CACHE_DUMP".tmp.*; }
+# cache_forget: no saved cache. A save under way ends first, so that it
+# does not land after.
+cache_forget() {
+    lock_wait cachesave 30; _cfl=$?
+    rm -f "$CACHE_DUMP" "$CACHE_DUMP".tmp.*
+    [ "$_cfl" = 0 ] && unlock cachesave
+    return 0
+}
+
+# cache_leftovers: at the supervisor's start, the files of saves and loads
+# cut short (the phone shut down meanwhile) go; one a live process is
+# writing stays.
+cache_leftovers() {
+    for _clf in "$CACHE_DUMP".tmp.*; do
+        [ -e "$_clf" ] || continue
+        alive "${_clf##*.}" || rm -f "$_clf"
+    done
+}
 
 # cache_tick: in the supervisor's maintenance pass, after stats_bank (which
 # leaves the number of cached answers in $_uc_ca): a save every

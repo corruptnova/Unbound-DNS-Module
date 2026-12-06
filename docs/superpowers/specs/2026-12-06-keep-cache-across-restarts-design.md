@@ -86,7 +86,9 @@ card after "Answer from expired cache on slow links":
 ### The file
 
 `run/cache.dump`, root's, 0600, in the root-only `run/`: only root writes
-there. Its modification time is when it was saved. Written to a temporary
+there. Its first line, `# unbound VERSION saved EPOCH`, says when the save
+began (changed after review from the file's modification time, which a
+copy from a backup changes). Written to a temporary
 file of the writing process's own (`ctl.sh` and the supervisor can both
 save) and renamed into place, and only when the dump ends with the `EOF`
 line, so a cut-short dump never replaces a good one. Phone caches stay
