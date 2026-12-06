@@ -190,10 +190,13 @@ cnt() { ubctl stats_noreset | sed -n 's/^msg\.cache\.count=//p'; }
 render_live() { render "$@"; [ -z "$UB_USER" ] || chgrp "$UB_GROUP" "$OPTIONS_CONF"; }
 c0="$(cnt)"
 [ "${c0:-0}" -gt 0 ] && pass || fail "live: an answer cached before the reload"
+# A known answer, not the counts: with a network (CI), Unbound fetches the
+# root's DNSSEC keys on its own meanwhile.
+cached_net() { ubctl dump_cache | grep -q '^net\.example\.com\.'; }
 render_live PREFETCH=0; reload_unbound
-assert_eq "live: a settings reload keeps the cache" "$c0" "$(cnt)"
+cached_net && pass || fail "live: a settings reload keeps the cache"
 render_live CACHE_SIZE=small; reload_unbound
-assert_eq "live: a new cache size empties it" 0 "$(cnt)"
+cached_net && fail "live: a new cache size empties it" || pass
 assert_contains "live: Unbound says why" "cannot reuse caches" "$(cat "$TMP/unbound.out")"
 render_live; reload_unbound
 upstream_network "127.0.0.1@$((PORT + 1))"  # the reloads dropped the switch the next test undoes
@@ -259,4 +262,6 @@ reload_unbound >/dev/null 2>&1; rc=$?
 assert_eq "reload_unbound: a blocklist Unbound cannot load (1)" "1" "$rc"
 kill -0 "$UB" 2>/dev/null && fail "Unbound still running after a failed load" || pass
 
+# What Unbound said, when something failed (CI keeps nothing else).
+[ "$FAILS" -eq 0 ] || { echo "--- unbound log (last 30 lines)"; tail -n 30 "$TMP/unbound.out" 2>/dev/null; } >&2
 done_testing
