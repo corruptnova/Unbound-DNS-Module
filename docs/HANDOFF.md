@@ -40,9 +40,11 @@ for what the module does; this file is about where things stand.
   countdowns). Setting `CACHE_KEEP` (default on). Forgotten on "Clear DNS
   cache", rebind protection on, or the setting off. Only the Unbound that
   went through the load saves (`run/cache.loaded`).
-- **Next, asked by the owner:** trim README.md for end users (one or two
-  lines per feature; implementation detail moved to `docs/`; fold in the
-  README edits waiting below).
+- **README trimmed for end users** (owner's request, 2026-12-06): one or
+  two lines per feature, what the WebUI pages and toggles do, the Action
+  button, a few commands and troubleshooting. Building, testing, releases
+  and how the module works moved to `docs/DEVELOPMENT.md`. The four README
+  edits this file used to list are in.
 - No open pull requests. No scheduled tasks or PR subscriptions are left
   running from this session.
 
@@ -112,18 +114,6 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 
 ### Waiting on the owner's decision
 
-- **README edits** (proposed, not made):
-  1. "Module list" bullet: add the network DNS fallback state
-     (`⚠ Network DNS fallback · Unbound cannot resolve here · N domains
-     still blocked`) and "Cannot resolve on this network" (shown when the
-     fallback setting is off).
-  2. "Health check" bullet: say what turning the setting off does. DNS
-     then fails on such a network until Unbound can resolve again (no
-     fallback, redirect stays on).
-  3. "Releases": `release` can also be run by hand from the Actions tab
-     (`workflow_dispatch`), not only by pushing a tag.
-  4. Optional: lists refresh daily *by default*; 1 to 168 hours via
-     `ctl.sh set refresh_hours N`.
 - **Repository description and topics** are empty on GitHub. Proposed
   description: "KernelSU, Magisk and APatch module that runs Unbound on
   Android as a private, DNSSEC-validating resolver for every app, with
