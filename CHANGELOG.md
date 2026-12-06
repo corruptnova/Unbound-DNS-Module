@@ -4,7 +4,7 @@ Notes for module revisions. Releases list the bundled versions on top of
 these notes. Keep each entry to a line or two about what changed for the
 user; the how and why belong in the commit message.
 
-## Unreleased
+## v1.26.2-r16
 
 - The DNS cache is kept across restarts and reboots (Settings → Cache →
   Keep the cache across restarts).
@@ -25,6 +25,8 @@ user; the how and why belong in the commit message.
   you save it, instead of failing when Unbound loads it.
 - The WebUI no longer piles up status checks when the phone is slow to
   answer them.
+- Sturdier: config files are replaced in one step, two custom.conf saves
+  at once can't mix, and downloads get none of root's other open files.
 
 ## v1.26.2-r15
 
