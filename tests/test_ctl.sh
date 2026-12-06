@@ -1736,6 +1736,46 @@ assert_eq "crash: the last save loaded" 5 "$(cat "$STUB_STATE/ub.cached")"
 # Unchanged since the last save: not written again.
 _t1="$(stat -c %Y "$D/run/cache.dump")"; sleep 5
 assert_eq "periodic save skipped when nothing changed" "$_t1" "$(stat -c %Y "$D/run/cache.dump")"
+# Forgotten where answers must not come back.
+ctl stop >/dev/null; cache_up
+echo 3 > "$STUB_STATE/ub.cached"; restart_wait
+[ -e "$D/run/cache.dump" ] && pass || fail "forget: a saved cache first"
+ctl cache-clear >/dev/null
+[ ! -e "$D/run/cache.dump" ] && pass || fail "Clear DNS cache: saved cache deleted"
+# Turned off: applied without touching Unbound; nothing saved or loaded then.
+echo 3 > "$STUB_STATE/ub.cached"; restart_wait
+_m="$(calls_mark)"
+assert_contains "keep off: applied" '"applied":true' "$(ctl settings-apply CACHE_KEEP=0)"
+[ ! -e "$D/run/cache.dump" ] && pass || fail "keep off: saved cache deleted"
+calls_after "$_m" | grep -q '^unbound-control \(reload\|reload_keep_cache\|stop\)$' && fail "keep off: Unbound untouched" || pass
+echo 3 > "$STUB_STATE/ub.cached"; restart_wait
+[ ! -e "$D/run/cache.dump" ] && pass || fail "keep off: nothing saved at a stop"
+cp "$TMP/cache.keep" "$D/run/cache.dump"; restart_wait     # a file left from before
+assert_eq "keep off: nothing loaded" 0 "$(cat "$STUB_STATE/ub.cached")"
+ctl settings-apply CACHE_KEEP=1 >/dev/null
+# Rebind protection turned on: the saved cache goes, with a reload...
+rm -f "$D/run/cache.dump"; echo 3 > "$STUB_STATE/ub.cached"; restart_wait
+[ -e "$D/run/cache.dump" ] && pass || fail "rebind: a saved cache first"
+ctl settings-apply REBIND_PROTECT=1 >/dev/null
+[ ! -e "$D/run/cache.dump" ] && pass || fail "rebind on (reload): saved cache deleted"
+ctl settings-apply REBIND_PROTECT=0 >/dev/null
+# ...and with a restart (a list update under way), where the save before
+# the stop would otherwise write the old answers back.
+echo 3 > "$STUB_STATE/ub.cached"; restart_wait
+sh -c 'mkdir -p "$1/run/update.lock"; echo $$ > "$1/run/update.lock/pid"; sleep 30' ctl.sh "$D" & _holder=$!
+for _i in 1 2 3 4 5; do [ -f "$D/run/update.lock/pid" ] && break; sleep 1; done
+log_mark="$(wc -l < "$D/log/module.log")"
+assert_contains "rebind on (restart): applied" '"applied":true' "$(ctl settings-apply REBIND_PROTECT=1)"
+kill "$_holder" 2>/dev/null; wait "$_holder" 2>/dev/null; rm -rf "$D/run/update.lock"
+new_log_has "unbound: running" && pass || fail "rebind on (restart): restarted"
+[ ! -e "$D/run/cache.dump" ] && pass || fail "rebind on (restart): no saved cache"
+assert_eq "rebind on (restart): nothing loaded" 0 "$(cat "$STUB_STATE/ub.cached")"
+ctl settings-apply REBIND_PROTECT=0 >/dev/null
+# The troubleshooting report says what is saved.
+echo 2 > "$STUB_STATE/ub.cached"; restart_wait
+_dg="$(ctl diag)"
+assert_contains "diag: a saved cache section" "== saved cache" "$_dg"
+assert_contains "diag: its size and age" "saved cache: " "$_dg"
 ctl stop >/dev/null
 rm -f "$D/run/cache.dump"; echo 0 > "$STUB_STATE/ub.cached"
 

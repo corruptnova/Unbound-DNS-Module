@@ -63,6 +63,15 @@ _cache_load_file() {
     return 0
 }
 
+# cache_saved_info: one line on the saved cache, for ctl.sh diag.
+cache_saved_info() {
+    if [ -f "$CACHE_DUMP" ]; then
+        echo "saved cache: $(wc -c < "$CACHE_DUMP") bytes, $(( ($(now) - $(stat -c %Y "$CACHE_DUMP")) / 60 )) minutes old"
+    else
+        echo "saved cache: none"
+    fi
+}
+
 # cache_forget: no saved cache.
 cache_forget() { rm -f "$CACHE_DUMP" "$CACHE_DUMP".tmp.*; }
 

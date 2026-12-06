@@ -211,7 +211,7 @@ apply_reload() {
     lock update || return 2                 # no list update starts meanwhile either
     write_main_conf                         # custom.conf in or out, as a start does
     _rlf=""
-    [ "${_oldrebind:-0}" != 1 ] && [ "$(opt REBIND_PROTECT)" = 1 ] && _rlf=fresh
+    [ -n "${_rebind_on:-}" ] && _rlf=fresh
     stats_bank                              # a reload zeroes Unbound's counters
     _rlm="$(ublog_mark)"
     reload_unbound ${_rlf:+"$_rlf"}; _rlr=$?
@@ -238,6 +238,13 @@ apply_with_rollback() {
     _rebuild=0
     [ "$(opt BLOCK_ANSWER)" != "$_oldblock" ] && _rebuild=1
     regenerate
+    # Rebind protection turned on: private addresses answered before must
+    # not come back, from memory (a plain reload empties it) or from the
+    # saved cache; nor may a restart's stop save them again.
+    _rebind_on=""
+    if [ "${_oldrebind:-0}" != 1 ] && [ "$(opt REBIND_PROTECT)" = 1 ]; then
+        _rebind_on=1; cache_forget; _cache_nosave=1
+    fi
     if ! daemon_running; then
         rm -rf "$RUN/backup"
         log "settings: saved ($1); used when Unbound next starts"
@@ -310,13 +317,15 @@ _setting_save() {
 }
 
 _do_settings_apply() {
-    # Only read by the supervisor: saved without restarting Unbound.
+    # Only read by the supervisor and this script: saved without touching
+    # Unbound.
     _sup_only=1
     for _kv in "$@"; do
-        case "${_kv%%=*}" in NOTIFY) ;; *) _sup_only=0 ;; esac
+        case "${_kv%%=*}" in NOTIFY|CACHE_KEEP) ;; *) _sup_only=0 ;; esac
     done
     if [ "$_sup_only" = 1 ]; then
         for _kv in "$@"; do _setting_save "${_kv%%=*}" "${_kv#*=}"; done
+        [ "$(opt CACHE_KEEP)" = 1 ] || cache_forget
         log "settings: applied ($*)"
         printf '{"ok":true,"applied":true}\n'
         return 0
@@ -331,6 +340,7 @@ _do_settings_apply() {
         fi
         _setting_save "$_k" "$_v"
     done
+    [ "$(opt CACHE_KEEP)" = 1 ] || cache_forget
     apply_with_rollback "$*"
 }
 
@@ -490,6 +500,8 @@ cmd_diag() {
     fi
     _sec "module log (last 40)"
     tail -n 40 "$MODLOG" 2>/dev/null
+    _sec "saved cache"
+    cache_saved_info
     _sec "unbound log (last 40)"
     tail -n 40 "$UBLOG" 2>/dev/null
     if [ -f "$RUN/test-unbound.log" ]; then
@@ -508,6 +520,7 @@ _do_cache_clear() {
     stats_bank
     ubctl reload >/dev/null 2>&1 || die "Unbound did not reload"
     netdns_reloaded
+    cache_forget                        # nor does the saved one come back
     rm -f "$RUN/cache.max"
     log "cache: cleared"
     printf '{"ok":true}\n'
