@@ -225,6 +225,16 @@ pid1="$(ctl status | sed -n 's/.*"pid":\([0-9]*\).*/\1/p')"
 [ -n "$pid0" ] && [ "$pid1" = "$pid0" ] && ok "the same Unbound throughout: reloaded, not restarted" \
     || bad "Unbound restarted for DNSSEC ($pid0 -> $pid1)"
 
+say "the cache kept across a restart"
+# The lookups just above are in the cache: saved at the stop, loaded at the
+# start (the bundled Unbound's own dump format, aged and loaded back).
+n0="$(sh_dev "wc -l < /data/adb/unbound/log/module.log" | tr -dc 0-9)"
+ctl restart >/dev/null
+# Only what this restart logged counts.
+cache_kept() { sh_dev "tail -n +$(( ${n0:-0} + 1 )) /data/adb/unbound/log/module.log" | grep -q 'cache: [1-9][0-9]* answers kept from '; }
+wait_until 30 "saved cache loaded at the start" cache_kept
+wait_until 30 "redirect back after the restart" redirect_active
+
 say "trust anchor"
 out="$(ctl anchor-update)"
 echo "     $out"
@@ -253,13 +263,6 @@ wait_until 20 "status reports the start error" status_has_error
 sh_dev "sed -i '/this-is-not-an-option/d' /data/adb/unbound/custom.conf"
 ctl restart >/dev/null
 wait_until 60 "recovers once the config is fixed" redirect_active
-# The cache saved before that restart's stop came back with the start that
-# worked (the bundled Unbound's own dump format, aged and loaded).
-kept="$(sh_dev "grep 'cache: ' /data/adb/unbound/log/module.log | tail -n 1")"
-case "$kept" in
-    *"cache: "[1-9]*" answers kept from "*) ok "saved cache loaded at the start ($kept)" ;;
-    *) bad "saved cache not loaded at the start: ${kept:-nothing logged}" ;;
-esac
 
 say "Unbound running but unable to resolve (health check)"
 # Android's network stays fine; only Unbound's own lookups are cut off, as
