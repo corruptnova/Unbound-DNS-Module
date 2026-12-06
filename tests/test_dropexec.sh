@@ -27,6 +27,14 @@ assert_contains "no capabilities left" "CapEff: 0000000000000000" "$status"
 assert_contains "no permitted capabilities" "CapPrm: 0000000000000000" "$status"
 assert_contains "cannot gain privileges" "NoNewPrivs: 1" "$status"
 assert_eq "file handed over on fd 3" "ca-data" "$("$DX" run 9999 9999 - /bin/sh -c 'cat /proc/self/fd/3' 3< "$P/ca.pem")"
+# Nothing else root has open reaches the user: not its other descriptors,
+# nor the program's own (fd 3 here, with nothing handed over).
+open_fd() { echo "[ -e /proc/self/fd/$1 ] && echo open || echo closed"; }
+assert_eq "other descriptors closed" closed "$("$DX" run 9999 9999 - /bin/sh -c "$(open_fd 5)" 5< "$P/ca.pem")"
+assert_eq "the program's descriptor closed" closed "$("$DX" run 9999 9999 - /bin/sh -c "$(open_fd 3)" 3<&-)"
+# A script still runs: its interpreter reads it through the descriptor.
+printf '#!/bin/sh\necho script ran\n' > "$P/bin/script"; chmod 0755 "$P/bin/script"
+assert_eq "a script runs" "script ran" "$("$DX" run 9999 9999 - "$P/bin/script" 3<&-)"
 assert_fails "root-only folder stays closed" "$DX" run 9999 9999 - /bin/cat "$P/ca.pem"
 assert_fails "refuses uid 0" "$DX" run 0 9999 - /bin/true
 assert_fails "refuses gid 0" "$DX" run 9999 0 - /bin/true

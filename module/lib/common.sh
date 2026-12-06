@@ -4,6 +4,7 @@
 MODDIR="${UNBOUND_MODDIR:-/data/adb/modules/unbound-dns}"
 DATA="${UNBOUND_DATA:-/data/adb/unbound}"
 APPDATA="${UNBOUND_APPDATA:-/data/data}"
+USERDATA="${UNBOUND_USERDATA:-/data/user}"      # every user's apps: USERDATA/N/PKG
 BIN="$MODDIR/bin"
 LIB_DIR="$MODDIR/lib"
 

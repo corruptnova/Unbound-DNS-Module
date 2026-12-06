@@ -373,13 +373,15 @@ cmd_custom_set() {
     [ -n "${1:-}" ] || die "usage: custom-set BASE64"
     [ "${#1}" -le 90000 ] || die "custom.conf is too large (64 KB at most)"
     printf '%s' "$1" | grep -Eq '^[A-Za-z0-9+/=]+$' || die "invalid encoding"
-    printf '%s' "$1" | base64 -d > "$RUN/custom.new" 2>/dev/null || die "invalid encoding"
-    [ "$(wc -c < "$RUN/custom.new")" -le 65536 ] || die "custom.conf is too large (64 KB at most)"
-    [ "$(tr -d '\000' < "$RUN/custom.new" | wc -c)" = "$(wc -c < "$RUN/custom.new")" ] \
+    # This call's own copy: another custom-set may run meanwhile.
+    _cn="$RUN/custom.new.$$"
+    trap 'rm -f "$_cn"' EXIT
+    printf '%s' "$1" | base64 -d > "$_cn" 2>/dev/null || die "invalid encoding"
+    [ "$(wc -c < "$_cn")" -le 65536 ] || die "custom.conf is too large (64 KB at most)"
+    [ "$(tr -d '\000' < "$_cn" | wc -c)" = "$(wc -c < "$_cn")" ] \
         || die "custom.conf must be text"
-    _cl="$(custom_locked "$RUN/custom.new")"
+    _cl="$(custom_locked "$_cn")"
     if [ -n "$_cl" ]; then
-        rm -f "$RUN/custom.new"
         die "custom.conf may not set $(printf '%s' "$_cl" | sed 's/ /, /g'): the module sets these to keep Unbound chrooted, unprivileged and on this phone only"
     fi
     run_locked apply 120 _do_custom_set
@@ -387,8 +389,8 @@ cmd_custom_set() {
 
 _do_custom_set() {
     backup_files
-    cp -f "$RUN/custom.new" "$DATA/custom.conf"
-    rm -f "$RUN/custom.new"
+    cp -f "$_cn" "$DATA/custom.conf"
+    rm -f "$_cn"
     chown 0:"$UB_UID" "$DATA/custom.conf" 2>/dev/null
     chmod 0640 "$DATA/custom.conf"
     apply_with_rollback "custom.conf"

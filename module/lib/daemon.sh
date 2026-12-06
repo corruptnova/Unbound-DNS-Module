@@ -875,7 +875,7 @@ notify_post() {
     [ "${_sdk:-0}" -ge 29 ] 2>/dev/null || return 2
     _cmd="$(command -v cmd)" || return 1
     "$BIN/dropexec" run 2000 2000 - "$_cmd" notification post -S bigtext \
-        -i @stat_sys_warning -t "$1" "$NOTIFY_TAG" "$2" >/dev/null 2>&1
+        -i @stat_sys_warning -t "$1" "$NOTIFY_TAG" "$2" >/dev/null 2>&1 3<&-
 }
 
 # lists_late_check: in $_lists_late, the enabled lists whose downloads have

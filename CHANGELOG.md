@@ -19,6 +19,12 @@ user; the how and why belong in the commit message.
   IPv6 went unanswered (on IPv6-only networks, all of them).
 - Fix: changing "Blocked names answer" while a long list update runs is
   undone cleanly when it cannot wait any longer, with a note to try again.
+- Fix: Wi-Fi login pages work for every user on the phone, not only the
+  first one.
+- A custom DNS server with an impossible address or port is refused when
+  you save it, instead of failing when Unbound loads it.
+- The WebUI no longer piles up status checks when the phone is slow to
+  answer them.
 
 ## v1.26.2-r15
 
