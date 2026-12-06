@@ -66,6 +66,12 @@ custom_locked() {
 # sets a locked option ($RUN/custom.refused says which, for status).
 write_main_conf() {
     cp -f "$MODDIR/conf/unbound.conf" "$CONF"
+    # A reload reads custom.conf as the Unbound user: readable to it, even
+    # after an edit by hand as root.
+    if [ -f "$DATA/custom.conf" ]; then
+        chown 0:"$UB_UID" "$DATA/custom.conf" 2>/dev/null
+        chmod 0640 "$DATA/custom.conf"
+    fi
     _cl="$(custom_locked "$DATA/custom.conf")"
     if [ -n "$_cl" ]; then
         sed -i '/^include: "[^"]*\/custom\.conf"$/d' "$CONF"
@@ -177,12 +183,16 @@ ublog_mark() { : >> "$UBLOG"; echo $(( $(wc -c < "$UBLOG") + 1 )); }
 # ublog_since MARK: the lines Unbound has logged since ublog_mark gave MARK.
 ublog_since() { tail -c +"$1" "$UBLOG" 2>/dev/null | grep -v '^[[:space:]]*$'; }
 
-# listen_changed: runtime.conf names other listening addresses than the
-# running Unbound started with, or those are not known. Only a start opens
-# them; a reload does not.
+# listen_lines: what in runtime.conf decides where Unbound listens: its
+# addresses, and do-ip6 (with "no", it does not listen on ::1 either).
+listen_lines() { grep -E '^[[:space:]]*(interface|do-ip6):' "$DATA/runtime.conf" 2>/dev/null; }
+
+# listen_changed: runtime.conf would have Unbound listen otherwise than the
+# running one started with, or that is not known. Only a start opens
+# addresses; a reload does not.
 listen_changed() {
     [ -f "$RUN/unbound.listen" ] || return 0
-    [ "$(grep '^[[:space:]]*interface:' "$DATA/runtime.conf" 2>/dev/null)" != "$(cat "$RUN/unbound.listen")" ]
+    [ "$(listen_lines)" != "$(cat "$RUN/unbound.listen")" ]
 }
 
 # start_unbound: launch in the foreground mode under us and wait until it
@@ -197,7 +207,7 @@ start_unbound() {
     # The blocklist this start reads, kept as the last one loaded once it
     # answers (whatever replaces blocklist.conf meanwhile).
     blocklist_keep blocklist.starting
-    grep '^[[:space:]]*interface:' "$DATA/runtime.conf" > "$RUN/unbound.listen" 2>/dev/null
+    listen_lines > "$RUN/unbound.listen"
     "$BIN/unbound" -d -c "$CONF" >> "$UBLOG" 2>&1 &
     _ub=$!
     echo "$_ub" > "$RUN/unbound.pid"

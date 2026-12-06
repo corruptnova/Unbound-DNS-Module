@@ -20,9 +20,22 @@ for what the module does; this file is about where things stand.
   `custom_sets_root` (one is broad on purpose, the other exact), and
   dropping the test Unbound (each fallback check would put Unbound back on
   its failing upstream for up to about 20 s).
-- **Branch `claude/affectionate-mccarthy-vhps8n`**: main plus the M6 fix.
-- After r15, M6 was fixed on the branch (below); `CHANGELOG.md` has its
-  entry under `## Unreleased`. Not on main, not released.
+- **Branch `claude/affectionate-mccarthy-vhps8n`**: main plus, after r15,
+  the M6 fix (below) and **settings that keep the DNS cache**: a settings
+  change reloads Unbound instead of restarting it (design
+  `docs/superpowers/specs/2026-12-06-keep-cache-on-settings-change-design.md`,
+  plan in `docs/superpowers/plans/`, owner-approved). It also fixed a
+  released bug: settings saved while Unbound was still starting were
+  rolled back. A fresh reviewer checked the branch; its important findings
+  were fixed test-first (do-ip6 restarts, a list update under way makes it
+  a restart, the update lock is held during the reload, custom.conf made
+  readable to Unbound). `CHANGELOG.md` has all of it under `## Unreleased`.
+  Not on main, not released.
+- **Next, agreed with the owner:** keeping the cache across reboots
+  (`unbound-control dump_cache` / `load_cache`), its own design first.
+  Facts found: dump skips expired answers; load restarts each answer's
+  countdown (`daemon/cachedump.c`), so the module must age them by the
+  time since saving; `run/` survives reboots.
 - No open pull requests. No scheduled tasks or PR subscriptions are left
   running from this session.
 
@@ -133,6 +146,19 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
   Now `cmd_redirect` waits `look_timeout + 10`, a wake during a pass skips
   the next sleep (`_woken` in `daemon_main`), and the line says "held off"
   whenever `run/bypass` is there.
+- **IPv6 DNS with "Use IPv6 to reach DNS servers" off (older bug, found
+  2026-12-06 by the reviewer).** `runtime.conf`'s `do-ip6: no` also stops
+  Unbound listening on `::1`, while ip6tables still redirects IPv6 DNS
+  there (`REDIRECT --to-ports 5335`), so IPv6 DNS gets no answer (all DNS
+  on IPv6-only networks). Reported to the owner; not fixed.
+- **Deferred minors from the 2026-12-06 review:** the emulator's "held off
+  right after a restart" stage now follows a reload (add `ctl restart`);
+  the restart path's longer `apply_timeout` while held off is untested;
+  stale text (`ctl.sh help` "restart Unbound", daemon.sh comments on the
+  resolver label); the fallback settings test checks the redirect only at
+  the end; the fake unbound keeps `ub.cached` across a restart.
+  `write_main_conf` now also runs from `ctl.sh` (before a settings
+  reload), which widens M5's in-place write a little.
 - **M5: a test Unbound with Unbound's defaults for up to 10 s.**
   `write_main_conf` (`daemon.sh`) writes `unbound.conf` in two steps
   (`cp -f`, then `sed -i`). `write_test_conf` (`fallback.sh`) reads it. In
@@ -199,8 +225,9 @@ shellcheck -S warning -s dash -x module/ctl.sh module/lib/*.sh module/service.sh
 shellcheck -S warning -x -P scripts scripts/*.sh tests/emulator/smoke.sh
 ```
 
-Counts at `d16095b` (r15): blocklist 21, ctl 590, dropexec 60, install 29,
-signatures 9, live Unbound 45 (754), and the WebUI test passes.
+Counts on the branch after the settings reload: blocklist 21, ctl 630,
+dropexec 60, install 29, signatures 9, live Unbound 49, and the WebUI test
+passes.
 
 - `tests/stubs/` fakes Android tools and the module's binaries
   (`tests/stubs/bin/unbound`, `unbound-control`, `dropexec`, `curl`). They

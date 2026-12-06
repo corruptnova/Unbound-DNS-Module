@@ -786,6 +786,13 @@ wait_for 10 bypassed || fail "held off (slow retries)"
 echo 3 > "$STUB_STATE/probe"
 assert_eq "redirect on asks again at once" "redirect: on" "$(ctl redirect on)"
 not_bypassed && pass || fail "report cleared at once"
+# So does a settings change: the new settings may be what lets it resolve.
+echo none > "$STUB_STATE/probe"; counts 30 30
+wait_for 10 bypassed || fail "held off again (slow retries)"
+sleep 2; _p="$(probes)"
+assert_contains "held off: a setting applies" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
+wait_for 4 eval '[ "$(probes)" -gt "$_p" ]' && pass || fail "settings reload: asked again at once"
+echo 3 > "$STUB_STATE/probe"; ctl redirect on >/dev/null; ctl settings-apply PREFETCH=1 >/dev/null
 export UNBOUND_HEALTH_RETRY=1
 
 # Turning the redirect off ends it; no network at all: no fallback.
@@ -1424,6 +1431,31 @@ assert_contains "new addresses: applied" '"applied":true' "$(ctl settings-apply 
 calls_after "$_m" | grep -q '^unbound-control reload' && fail "new addresses: no reload" || pass
 [ "$(cat "$STUB_STATE/unbound.pid")" != "$_ub" ] && pass || fail "new addresses: Unbound restarted"
 printf '00000000000000000000000000000001 01 80 10 80       lo\n' > "$TMP/if_inet6"
+ctl settings-apply PREFETCH=1 >/dev/null
+# IPv6 to DNS servers off or on: do-ip6 decides whether Unbound listens on
+# ::1 too, and only a start opens it. A restart.
+for _v in 0 1; do
+    _ub="$(cat "$STUB_STATE/unbound.pid")"; _m="$(calls_mark)"
+    assert_contains "ipv6 upstream $_v: applied" '"applied":true' "$(ctl settings-apply UPSTREAM_IPV6=$_v)"
+    calls_after "$_m" | grep -q '^unbound-control reload' && fail "ipv6 upstream $_v: no reload" || pass
+    [ "$(cat "$STUB_STATE/unbound.pid")" != "$_ub" ] && pass || fail "ipv6 upstream $_v: Unbound restarted"
+done
+# A list update under way (it reloads Unbound itself): a restart, which its
+# reload takes for "stopped on purpose", as before.
+sh -c 'mkdir -p "$1/run/update.lock"; echo $$ > "$1/run/update.lock/pid"; sleep 30' ctl.sh "$D" & _holder=$!
+for _i in 1 2 3 4 5; do [ -f "$D/run/update.lock/pid" ] && break; sleep 1; done
+_m="$(calls_mark)"
+assert_contains "list update under way: applied" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
+calls_after "$_m" | grep -q '^unbound-control reload' && fail "list update under way: no reload" || pass
+kill "$_holder" 2>/dev/null; wait "$_holder" 2>/dev/null; rm -rf "$D/run/update.lock"
+_m="$(calls_mark)"; ctl settings-apply PREFETCH=1 >/dev/null
+assert_eq "update lock released after a settings reload" "unbound-control reload_keep_cache" "$(reloads)"
+[ ! -e "$D/run/update.lock" ] && pass || fail "settings reload leaves no update lock"
+# custom.conf replaced by hand, root-only: a reload reads it as the Unbound
+# user, so it is made readable to it again, as at a start.
+chmod 0600 "$D/custom.conf"
+assert_contains "root-only custom.conf: applied" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
+assert_eq "custom.conf readable by Unbound again" "640 3003" "$(stat -c '%a %g' "$D/custom.conf")"
 ctl settings-apply PREFETCH=1 >/dev/null
 assert_contains "apply reaches unbound" '"applied":true' "$(ctl settings-apply CACHE_SIZE=small)"
 out="$(ctl settings-apply CACHE_MAX_TTL=999)"

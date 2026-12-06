@@ -201,11 +201,13 @@ regenerate() {
 # Unbound has loaded them; 1 when it did not survive the reload, with what
 # it logged in $_err; 2 when a start is the way: Unbound is not answering
 # (still starting, say), it would listen elsewhere (only a start opens
-# addresses), or it was not up for the reload.
+# addresses), a list update is under way (it reloads Unbound itself, and
+# takes a restart for "stopped on purpose"), or Unbound was not up for it.
 apply_reload() {
     _err=""
     { unbound_running && ubctl status >/dev/null 2>&1; } || return 2
     listen_changed && return 2
+    lock update || return 2                 # no list update starts meanwhile either
     write_main_conf                         # custom.conf in or out, as a start does
     _rlf=""
     [ "${_oldrebind:-0}" != 1 ] && [ "$(opt REBIND_PROTECT)" = 1 ] && _rlf=fresh
@@ -223,6 +225,7 @@ apply_reload() {
         1)
             _err="$(ublog_since "$_rlm" | tail -n 2 | tr '\n' ' ')"; _err="${_err% }" ;;
     esac
+    unlock update
     return "$_rlr"
 }
 
