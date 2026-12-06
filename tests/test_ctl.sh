@@ -62,6 +62,15 @@ assert_contains "runtime has ::1" "interface: ::1@5335" "$(cat "$D/runtime.conf"
 ctl setup
 assert_not_contains "no ::1 without loopback v6" "::1" "$(cat "$D/runtime.conf")"
 printf '00000000000000000000000000000001 01 80 10 80       lo\n' > "$TMP/if_inet6"
+# Unbound's config files are replaced whole, never rewritten in place: a
+# start, or a list update's reload, never reads one half-written.
+_i1="$(stat -c %i "$D/unbound.conf")"; _i2="$(stat -c %i "$D/runtime.conf")"
+ctl setup
+[ "$(stat -c %i "$D/unbound.conf")" != "$_i1" ] && pass || fail "unbound.conf replaced whole"
+[ "$(stat -c %i "$D/runtime.conf")" != "$_i2" ] && pass || fail "runtime.conf replaced whole"
+assert_eq "config files Unbound's to read" "640 3003 640 3003" \
+    "$(stat -c '%a %g' "$D/unbound.conf" "$D/runtime.conf" | tr '\n' ' ' | sed 's/ $//')"
+ls "$D"/*.tmp.* >/dev/null 2>&1 && fail "config files: nothing left over" || pass
 echo "# my settings" >> "$D/custom.conf"
 ctl setup
 assert_contains "custom.conf preserved" "# my settings" "$(cat "$D/custom.conf")"
@@ -656,7 +665,7 @@ grep -q 'include: ".*/test-runtime\.conf"' "$D/test.conf" && pass || fail "test 
 grep -q 'trust-anchor-file: ".*/test-root\.key"' "$D/test.conf" && ! grep -q 'auto-trust-anchor-file' "$D/test.conf" && pass || fail "test config: read-only anchor"
 grep -q '^    interface: 127\.0\.0\.1@5336$' "$D/test-runtime.conf" && pass || fail "test config: port 5336"
 grep -q '^    interface: ::1@5336$' "$D/test-runtime.conf" && pass || fail "test config: ::1 like the main one"
-assert_eq "test config: the main one's do-ip6" "$(grep do-ip6 "$D/runtime.conf")" "$(grep do-ip6 "$D/test-runtime.conf")"
+assert_eq "test config: the main one's do-ip6" "$(grep 'do-ip6\|outgoing-interface' "$D/runtime.conf")" "$(grep 'do-ip6\|outgoing-interface' "$D/test-runtime.conf")"
 assert_eq "test config: anchor copied" "$(cat "$D/var/root.key")" "$(cat "$D/test-root.key")"
 assert_eq "test config: modes" "640 640 640" "$(stat -c %a "$D/test.conf" "$D/test-runtime.conf" "$D/test-root.key" | tr '\n' ' ' | sed 's/ $//')"
 grep -q 'custom\.conf' "$D/test.conf" && pass || fail "test config: custom.conf used, like the main one"
@@ -1375,7 +1384,17 @@ for want in "msg-cache-size: 32m" "rrset-cache-size: 64m" "num-threads: 3" "msg-
             "verbosity: 2" "cache-min-ttl: 60" "cache-max-ttl: 3600" "prefetch: no" "serve-expired: no"; do
     assert_contains "renders $want" "$want" "$opts"
 done
-assert_contains "ipv6 upstream off" "do-ip6: no" "$(cat "$D/runtime.conf")"
+# IPv6 to DNS servers off: Unbound still listens on ::1, where the phone's
+# IPv6 DNS is redirected, and sends from IPv4 only.
+rt="$(cat "$D/runtime.conf")"
+assert_contains "ipv6 upstream off: still listens on ::1" "interface: ::1@5335" "$rt"
+assert_contains "ipv6 upstream off: do-ip6 for ::1" "do-ip6: yes" "$rt"
+assert_contains "ipv6 upstream off: sends from IPv4 only" "outgoing-interface: 0.0.0.0" "$rt"
+: > "$TMP/if_inet6"; ctl setup
+rt="$(cat "$D/runtime.conf")"
+assert_contains "ipv6 upstream off, no ::1: no IPv6" "do-ip6: no" "$rt"
+assert_not_contains "ipv6 upstream off, no ::1: no outgoing-interface" "outgoing-interface" "$rt"
+printf '00000000000000000000000000000001 01 80 10 80       lo\n' > "$TMP/if_inet6"; ctl setup
 ctl settings-apply DNSSEC=1 DNSSEC_PERMISSIVE=1 >/dev/null
 assert_contains "permissive dnssec" "val-permissive-mode: yes" "$(cat "$D/options.conf")"
 ctl block-add null-answer.example >/dev/null
@@ -1437,14 +1456,16 @@ calls_after "$_m" | grep -q '^unbound-control reload' && fail "new addresses: no
 [ "$(cat "$STUB_STATE/unbound.pid")" != "$_ub" ] && pass || fail "new addresses: Unbound restarted"
 printf '00000000000000000000000000000001 01 80 10 80       lo\n' > "$TMP/if_inet6"
 ctl settings-apply PREFETCH=1 >/dev/null
-# IPv6 to DNS servers off or on: do-ip6 decides whether Unbound listens on
-# ::1 too, and only a start opens it. A restart.
+# IPv6 to DNS servers off or on: only a start takes where Unbound sends
+# from. A restart, listening on ::1 either way.
 for _v in 0 1; do
     _ub="$(cat "$STUB_STATE/unbound.pid")"; _m="$(calls_mark)"
     assert_contains "ipv6 upstream $_v: applied" '"applied":true' "$(ctl settings-apply UPSTREAM_IPV6=$_v)"
     calls_after "$_m" | grep -q '^unbound-control reload' && fail "ipv6 upstream $_v: no reload" || pass
     [ "$(cat "$STUB_STATE/unbound.pid")" != "$_ub" ] && pass || fail "ipv6 upstream $_v: Unbound restarted"
+    assert_contains "ipv6 upstream $_v: listens on ::1" "interface: ::1@5335" "$(cat "$D/runtime.conf")"
 done
+assert_not_contains "ipv6 upstream on: sends from IPv6 too" "outgoing-interface" "$(cat "$D/runtime.conf")"
 # A list update under way (it reloads Unbound itself): a restart, which its
 # reload takes for "stopped on purpose", as before.
 sh -c 'mkdir -p "$1/run/update.lock"; echo $$ > "$1/run/update.lock/pid"; sleep 30' ctl.sh "$D" & _holder=$!
@@ -1456,11 +1477,28 @@ kill "$_holder" 2>/dev/null; wait "$_holder" 2>/dev/null; rm -rf "$D/run/update.
 _m="$(calls_mark)"; ctl settings-apply PREFETCH=1 >/dev/null
 assert_eq "update lock released after a settings reload" "unbound-control reload_keep_cache" "$(reloads)"
 [ ! -e "$D/run/update.lock" ] && pass || fail "settings reload leaves no update lock"
+# A new block answer while a list update runs (the blocklist is rebuilt
+# under the same lock): given up after UNBOUND_UPDATE_WAIT seconds, with the
+# previous settings kept and Unbound untouched.
+sh -c 'mkdir -p "$1/run/update.lock"; echo $$ > "$1/run/update.lock/pid"; sleep 30' ctl.sh "$D" & _holder=$!
+for _i in 1 2 3 4 5; do [ -f "$D/run/update.lock/pid" ] && break; sleep 1; done
+_ub="$(cat "$STUB_STATE/unbound.pid")"; _bc="$(cat "$D/blocklist.conf")"
+out="$(export UNBOUND_UPDATE_WAIT=2; ctl settings-apply BLOCK_ANSWER=null 2>&1)"
+kill "$_holder" 2>/dev/null; wait "$_holder" 2>/dev/null; rm -rf "$D/run/update.lock"
+assert_contains "block answer during a list update: not applied" '"ok":false' "$out"
+assert_contains "block answer during a list update: says why" "list update" "$out"
+assert_not_contains "block answer during a list update: setting kept" "BLOCK_ANSWER=null" "$(cat "$D/settings.conf")"
+assert_eq "block answer during a list update: blocklist kept" "$_bc" "$(cat "$D/blocklist.conf")"
+assert_eq "block answer during a list update: same Unbound" "$_ub" "$(cat "$STUB_STATE/unbound.pid")"
+[ ! -e "$D/run/backup" ] && pass || fail "block answer during a list update: no backup left"
+[ ! -e "$D/run/apply.lock" ] && pass || fail "block answer during a list update: no apply lock left"
 # custom.conf replaced by hand, root-only: a reload reads it as the Unbound
 # user, so it is made readable to it again, as at a start.
 chmod 0600 "$D/custom.conf"
 assert_contains "root-only custom.conf: applied" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
 assert_eq "custom.conf readable by Unbound again" "640 3003" "$(stat -c '%a %g' "$D/custom.conf")"
+assert_eq "settings reload: config files Unbound's to read" "640 3003 640 3003" \
+    "$(stat -c '%a %g' "$D/unbound.conf" "$D/runtime.conf" | tr '\n' ' ' | sed 's/ $//')"
 ctl settings-apply PREFETCH=1 >/dev/null
 assert_contains "apply reaches unbound" '"applied":true' "$(ctl settings-apply CACHE_SIZE=small)"
 out="$(ctl settings-apply CACHE_MAX_TTL=999)"
@@ -1660,9 +1698,12 @@ restart_wait() {    # a Restart, back once the new Unbound has loaded
     ctl restart >/dev/null
     { wait_for 10 new_log_has "unbound: running" && wait_for 10 jump_present; } || fail "cache: restarted"
 }
-# aged_start AGE: stop (which saves), date the file AGE seconds back, start.
+# aged_start AGE: stop (which saves), date the save AGE seconds back, start.
+# The time in its first line counts, not the file's own (now, after sed):
+# a file copied back from a backup is as old as its save.
 aged_start() {
-    ctl stop >/dev/null; touch -d "@$(( $(date +%s) - $1 ))" "$D/run/cache.dump"
+    ctl stop >/dev/null
+    sed -i "1s/ saved [0-9]*\$/ saved $(( $(date +%s) - $1 ))/" "$D/run/cache.dump"
     cache_up
 }
 # loaded_in A B: how many loaded answers have a TTL from A to B.
@@ -1673,6 +1714,7 @@ echo 4 > "$STUB_STATE/ub.cached"
 restart_wait
 assert_eq "restart: cache kept" 4 "$(cat "$STUB_STATE/ub.cached")"
 assert_eq "restart: saved file root's, 0600" "600 0" "$(stat -c '%a %u' "$D/run/cache.dump" 2>/dev/null)"
+head -n 1 "$D/run/cache.dump" | grep -q '^# unbound [^ ]* saved [0-9][0-9]*$' && pass || fail "restart: the save's time in the file"
 new_log_has "cache: 4 answers kept from 0 minutes ago" && pass || fail "restart: load logged"
 # Ten minutes old: TTLs 600 lower (a start takes a second or two); 300 and 600 are gone.
 echo 4 > "$STUB_STATE/ub.cached"; aged_start 600
@@ -1807,7 +1849,61 @@ ctl cache-clear >/dev/null 2>&1
 [ ! -e "$D/run/cache.dump" ] && pass || fail "clear while starting: saved cache deleted"
 rm -f "$STUB_STATE/start-delay"
 wait_for 20 jump_present || fail "clear while starting: back"
+# A saved time that is not a number: not understood, deleted.
+echo 3 > "$STUB_STATE/ub.cached"; restart_wait; ctl stop >/dev/null
+sed -i '1s/ saved [0-9]*$/ saved soon/' "$D/run/cache.dump"
+cache_up
+assert_eq "saved time not a number: nothing loaded" 0 "$(cat "$STUB_STATE/ub.cached")"
+[ ! -e "$D/run/cache.dump" ] && pass || fail "saved time not a number: deleted"
+# Unbound stopped on purpose while it loads (a Restart then): not a
+# refusal; the saved cache stays for the next start.
+echo 3 > "$STUB_STATE/ub.cached"; restart_wait
+log_mark="$(wc -l < "$D/log/module.log")"; touch "$STUB_STATE/load-stopped"
+ctl restart >/dev/null
+wait_for 20 eval '[ ! -f "$STUB_STATE/load-stopped" ] && [ "$(cat "$STUB_STATE/ub.cached")" = 3 ]' \
+    && pass || fail "stopped while loading: loaded at the next start"
+new_log_has "cache: Unbound refused" && fail "stopped while loading: not a refusal" || pass
+wait_for 10 jump_present || fail "stopped while loading: back"
+# Rebind protection turned on, the supervisor saving just before the
+# reload empties Unbound's cache: that save does not stay either.
+touch "$STUB_STATE/reload-saves"
+ctl settings-apply REBIND_PROTECT=1 >/dev/null
+[ ! -f "$STUB_STATE/reload-saves" ] && pass || fail "rebind on: saved during the apply"
+[ ! -e "$D/run/cache.dump" ] && pass || fail "rebind on: a save just before the reload deleted"
+ctl settings-apply REBIND_PROTECT=0 >/dev/null
+# A save under way when the saved cache is forgotten (Clear DNS cache) ends
+# first: it never lands after.
+sh -c 'mkdir -p "$1/run/cachesave.lock"; echo $$ > "$1/run/cachesave.lock/pid"; sleep 3; echo x > "$1/run/cache.dump"; rm -rf "$1/run/cachesave.lock"' ctl.sh "$D" & _holder=$!
+for _i in 1 2 3 4 5; do [ -f "$D/run/cachesave.lock/pid" ] && break; sleep 1; done
+ctl cache-clear >/dev/null 2>&1
+wait "$_holder"
+[ ! -e "$D/run/cache.dump" ] && pass || fail "a save under way ends before the saved cache is forgotten"
 ctl stop >/dev/null
+# Left over from saves cut short (the phone shut down): gone when the
+# supervisor starts; one a live process is writing stays.
+sh -c 'exit 0' & _dead=$!; wait "$_dead"
+: > "$D/run/cache.dump.tmp.$_dead"; : > "$D/run/cache.dump.tmp.$$"
+cache_up
+[ ! -e "$D/run/cache.dump.tmp.$_dead" ] && pass || fail "a cut-short save's leftover deleted"
+[ -e "$D/run/cache.dump.tmp.$$" ] && pass || fail "a save under way left alone"
+rm -f "$D/run/cache.dump.tmp.$$"
+ctl stop >/dev/null
+# A start that fails leaves no mark of an earlier Unbound: one that gets
+# its pid later (pids repeat across reboots) must not save before loading.
+cp "$D/custom.conf" "$TMP/custom.keep"; echo "BROKEN" >> "$D/custom.conf"
+echo 4242 > "$D/run/cache.loaded"
+log_mark="$(wc -l < "$D/log/module.log")"
+sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 15 new_log_has "unbound: failed to start" || fail "stale mark: a failed start"
+[ ! -e "$D/run/cache.loaded" ] && pass || fail "stale mark: gone after a failed start"
+ctl stop >/dev/null; cp "$TMP/custom.keep" "$D/custom.conf"
+# The troubleshooting report, with the saved cache gone mid-way or from
+# before this format: still a report.
+cache_up; echo 2 > "$STUB_STATE/ub.cached"; ctl stop >/dev/null
+sed -i '1s/ saved [0-9]*$//' "$D/run/cache.dump"
+_dg="$(ctl diag)"
+assert_contains "diag: a saved cache of unknown age" "bytes, age unknown" "$_dg"
+assert_contains "diag: to its end" "== unbound log" "$_dg"
 rm -f "$D/run/cache.dump"; echo 0 > "$STUB_STATE/ub.cached"
 
 # --- module disabled in the manager -> daemon stops and restores ------------------

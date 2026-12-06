@@ -45,6 +45,13 @@ for what the module does; this file is about where things stand.
   button, a few commands and troubleshooting. Building, testing, releases
   and how the module works moved to `docs/DEVELOPMENT.md`. The four README
   edits this file used to list are in.
+- All of the above was merged to main as PR #6 (`412831a`); not released.
+- **Then, on branch `claude/unbound-dns-kernelsu-module-0d5kfl`: the open
+  findings fixed** (2026-12-06, the owner
+  asked for every known bug to be done), test-first: IPv6 DNS with "Use
+  IPv6 to reach DNS servers" off, M5, the stale comments and help text, a
+  settings change that cannot get the update lock (`regenerate` used to
+  `die` mid-apply), and five gaps in the saved cache (below).
 - No open pull requests. No scheduled tasks or PR subscriptions are left
   running from this session.
 
@@ -143,32 +150,41 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
   Now `cmd_redirect` waits `look_timeout + 10`, a wake during a pass skips
   the next sleep (`_woken` in `daemon_main`), and the line says "held off"
   whenever `run/bypass` is there.
-- **IPv6 DNS with "Use IPv6 to reach DNS servers" off (older bug, found
-  2026-12-06 by the reviewer).** `runtime.conf`'s `do-ip6: no` also stops
-  Unbound listening on `::1`, while ip6tables still redirects IPv6 DNS
-  there (`REDIRECT --to-ports 5335`), so IPv6 DNS gets no answer (all DNS
-  on IPv6-only networks). Reported to the owner; not fixed.
-- **Deferred minors from the 2026-12-06 review:** the emulator's "held off
-  right after a restart" stage now follows a reload (add `ctl restart`);
-  the restart path's longer `apply_timeout` while held off is untested;
-  stale text (`ctl.sh help` "restart Unbound", daemon.sh comments on the
-  resolver label); the fallback settings test checks the redirect only at
-  the end; the fake unbound keeps `ub.cached` across a restart.
-  `write_main_conf` now also runs from `ctl.sh` (before a settings
-  reload), which widens M5's in-place write a little.
-- **M5: a test Unbound with Unbound's defaults for up to 10 s.**
-  `write_main_conf` (`daemon.sh`) writes `unbound.conf` in two steps
-  (`cp -f`, then `sed -i`). `write_test_conf` (`fallback.sh`) reads it. In
-  the supervisor both run in one process, so the race needs a writer from
-  outside: `ctl.sh setup` (`setup_data`), which runs at module install or
-  update while the old supervisor may be in the fallback. A half-written
-  config gives an empty `test.conf`. Fix: write `unbound.conf` to a temp
-  file and `mv` it; optionally refuse a `test.conf` without its
-  `test-runtime.conf` include. (An earlier note blamed settings changes;
-  they do not write this file.)
-- **Stale comment**: the block comment above `HEALTH_ZONE` in `daemon.sh`
-  still says a failed check holds the redirect off; with
-  `NETWORK_FALLBACK=1` the network DNS fallback comes first.
+- **IPv6 DNS with "Use IPv6 to reach DNS servers" off: fixed
+  (2026-12-06).** `do-ip6: no` also stopped Unbound listening on `::1`,
+  where ip6tables redirects IPv6 DNS. Now, when loopback has `::1`,
+  `runtime.conf` always has `do-ip6: yes`, plus `outgoing-interface:
+  0.0.0.0` when the setting is off (Unbound 1.26.2's
+  `iterator_set_ip46_support` then sends over IPv4 alone).
+  `outgoing-interface` is in `listen_lines`, so the toggle still restarts.
+  Checked by the live test (CI's host has `::1`) and the emulator
+  (`/proc/net/udp6`).
+- **M5: fixed (2026-12-06).** `unbound.conf` and `runtime.conf` are
+  written to a temp file and renamed into place (`conf_install` in
+  `daemon.sh`), owner 0:3003, mode 0640.
+- **Saved cache, fixed (2026-12-06):** a load cut short by a restart no
+  longer deletes the file (`run/unbound.stopped`); rebind protection
+  forgets the saved cache again after the apply, and saves and
+  `cache_forget` take turns (`cachesave` lock), so a save under way never
+  lands after; the save time is in the file's first line, not its mtime;
+  leftover `cache.dump.tmp.PID` files of dead processes go at the
+  supervisor's start; `run/cache.loaded` is removed at each start (pids
+  repeat across reboots); `ctl.sh diag` no longer aborts on a file that
+  vanishes or has no save time.
+- **Settings vs a long list update: fixed (2026-12-06).** A new block
+  answer rebuilds the blocklist under the update lock; `regenerate` used
+  `run_locked`, which `die`d after 5 minutes with the new settings saved
+  and the backup left. Now it waits `UNBOUND_UPDATE_WAIT` (300) seconds,
+  then the apply is undone with "Not applied: a blocklist update is
+  running".
+- **Stale text: fixed (2026-12-06):** `ctl.sh help` for settings-apply,
+  the resolver-label comments in `daemon.sh`, the `HEALTH_ZONE` block
+  comment (the network DNS fallback first), and `run_locked`'s busy
+  message for the apply lock. The emulator's "held off right after a
+  restart" stage now restarts first (settings changes reload).
+- **Test gaps left:** the restart path's longer `apply_timeout` while held
+  off is untested; the fallback settings test checks the redirect only at
+  the end.
 
 ### Limits accepted on purpose during the review
 

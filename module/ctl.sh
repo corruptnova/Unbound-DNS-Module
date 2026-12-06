@@ -43,8 +43,9 @@ usage: ctl.sh <command> [args]
   set refresh_hours N        list refresh interval, 1-168 hours
   settings                   JSON of Unbound settings and trust anchor state
   settings-apply KEY=VALUE...
-                             change settings, restart Unbound, roll back if it
-                             does not come up (FORWARDERS=addr[@port]#name,...)
+                             change settings and reload Unbound, keeping its
+                             cache; roll back if it fails
+                             (FORWARDERS=addr[@port]#name,...)
   settings-reset             all settings back to defaults
   custom-get | custom-set BASE64
                              read / replace custom.conf (rolled back on error)
@@ -62,12 +63,13 @@ EOF
 
 # run_locked NAME TIMEOUT CMD...: wait for a lock, then run CMD.
 run_locked() {
-    _n="$1"; _w="$2"; shift 2
-    _t=0
-    until lock "$_n"; do
-        [ "$_t" -ge "$_w" ] && die "busy: another list update is running"
-        sleep 1; _t=$((_t + 1))
-    done
+    _n="$1"; shift
+    case "$_n" in
+        update) _busy="a list update is running" ;;
+        *) _busy="another change is being applied" ;;
+    esac
+    lock_wait "$_n" "$1" || die "busy: $_busy"
+    shift
     "$@"; _rc=$?
     unlock "$_n"
     return $_rc
@@ -186,11 +188,16 @@ restore_files() {
     if [ -s "$RUN/backup/root.key" ]; then install_root_key "$RUN/backup/root.key"; fi
 }
 
-# regenerate: rebuild generated config from the stored settings.
+# regenerate: rebuild generated config from the stored settings. Returns 1
+# when the blocklist is to be rebuilt and a list update held it longer than
+# UNBOUND_UPDATE_WAIT seconds (5 minutes).
 regenerate() {
     write_runtime_conf
     write_options_conf
-    [ "${_rebuild:-0}" = 1 ] && run_locked update 300 lists_rebuild noreload
+    [ "${_rebuild:-0}" = 1 ] || return 0
+    lock_wait update "${UNBOUND_UPDATE_WAIT:-300}" || return 1
+    lists_rebuild noreload
+    unlock update
     return 0
 }
 
@@ -237,7 +244,15 @@ apply_reload() {
 apply_with_rollback() {
     _rebuild=0
     [ "$(opt BLOCK_ANSWER)" != "$_oldblock" ] && _rebuild=1
-    regenerate
+    if ! regenerate; then
+        _err="a blocklist update is running; try again once it is done"
+        log "settings: $1 not applied: $_err"
+        restore_files
+        _rebuild=0; regenerate
+        rm -rf "$RUN/backup"
+        printf '{"ok":false,"error":"%s"}\n' "$(json_esc "Not applied: $_err. The previous settings are back.")"
+        return 1
+    fi
     # Rebind protection turned on: private addresses answered before must
     # not come back, from memory (a plain reload empties it) or from the
     # saved cache; nor may a restart's stop save them again.
@@ -253,6 +268,9 @@ apply_with_rollback() {
     fi
     apply_reload; _ar=$?
     if [ "$_ar" = 0 ] || { [ "$_ar" = 2 ] && restart_unbound_wait failfast; }; then
+        # Nor a save the supervisor made meanwhile, before the old answers
+        # were gone.
+        [ -n "$_rebind_on" ] && cache_forget
         rm -rf "$RUN/backup"
         log "settings: applied ($1)"
         printf '{"ok":true,"applied":true}\n'
@@ -261,7 +279,7 @@ apply_with_rollback() {
     [ "$_ar" = 1 ] || _err="$(cat "$RUN/start_error" 2>/dev/null)"
     log "settings: $1 failed: ${_err:-Unbound did not answer}; restoring the previous settings"
     restore_files
-    regenerate
+    regenerate || log "settings: the blocklist keeps the new block answer until the next list update"
     # After a reload Unbound did not survive, the supervisor may be starting
     # it with the files that failed: that start failing says nothing of these.
     _rbf=failfast; [ "$_ar" = 1 ] && _rbf=""

@@ -170,6 +170,14 @@ lock() {
     return 1
 }
 unlock() { rm -rf "$RUN/$1.lock"; }
+# lock_wait NAME SECS: lock, waiting up to SECS seconds for whoever has it.
+lock_wait() {
+    _lwt=0
+    until lock "$1"; do
+        [ "$_lwt" -ge "$2" ] && return 1
+        sleep 1; _lwt=$((_lwt + 1))
+    done
+}
 locked() { [ -d "$RUN/$1.lock" ] && alive "$(cat "$RUN/$1.lock/pid" 2>/dev/null)" ctl.sh; }
 
 # leave_app_cgroups: a command started from the WebUI runs in the root

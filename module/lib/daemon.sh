@@ -8,25 +8,39 @@ unbound_version() { sed -n 's/^unbound=\([^ ]*\).*/\1/p' "$BIN/BUILDINFO" 2>/dev
 # and it is wanted).
 ipv6_upstream() { [ -f "${UNBOUND_IF_INET6:-/proc/net/if_inet6}" ] && [ "$(opt UPSTREAM_IPV6)" = 1 ]; }
 
+# conf_install TMP FILE: TMP replaces FILE in one step, readable by the
+# Unbound user: a start, or a list update's reload, never reads a file
+# half-written.
+conf_install() {
+    chown 0:"$UB_UID" "$1" 2>/dev/null
+    if chmod 0640 "$1" && mv -f "$1" "$2"; then return 0; fi
+    rm -f "$1"
+    return 1
+}
+
 # write_runtime_conf [PORT FILE]: where Unbound listens (runtime.conf, port
-# 5335, unless given).
+# 5335, unless given), and whether it reaches servers over IPv6.
 # shellcheck disable=SC2120  # fallback.sh passes them, for the test Unbound
 write_runtime_conf() {
     _if6="${UNBOUND_IF_INET6:-/proc/net/if_inet6}"
-    _rp="${1:-$UB_PORT}"
+    _rp="${1:-$UB_PORT}"; _rf="${2:-$DATA/runtime.conf}"
     {
         echo "# Generated at every start by ctl.sh; do not edit."
         echo "server:"
         echo "    interface: 127.0.0.1@$_rp"
         if grep -Eq '^0{31}1 .* lo$' "$_if6" 2>/dev/null; then
+            # The phone's IPv6 DNS is redirected to ::1, and Unbound listens
+            # there only with do-ip6. Without IPv6 to servers, it then sends
+            # from IPv4 alone.
             echo "    interface: ::1@$_rp"
-        fi
-        if ipv6_upstream; then
+            echo "    do-ip6: yes"
+            ipv6_upstream || echo "    outgoing-interface: 0.0.0.0"
+        elif ipv6_upstream; then
             echo "    do-ip6: yes"
         else
             echo "    do-ip6: no"
         fi
-    } > "${2:-$DATA/runtime.conf}"
+    } > "$_rf.tmp.$$" && conf_install "$_rf.tmp.$$" "$_rf"
 }
 
 # --- custom.conf ------------------------------------------------------------------
@@ -65,7 +79,8 @@ custom_locked() {
 # write_main_conf: unbound.conf from the module, without custom.conf when it
 # sets a locked option ($RUN/custom.refused says which, for status).
 write_main_conf() {
-    cp -f "$MODDIR/conf/unbound.conf" "$CONF"
+    _mc="$CONF.tmp.$$"
+    cp -f "$MODDIR/conf/unbound.conf" "$_mc" || { rm -f "$_mc"; return 1; }
     # A reload reads custom.conf as the Unbound user: readable to it, even
     # after an edit by hand as root.
     if [ -f "$DATA/custom.conf" ]; then
@@ -74,7 +89,7 @@ write_main_conf() {
     fi
     _cl="$(custom_locked "$DATA/custom.conf")"
     if [ -n "$_cl" ]; then
-        sed -i '/^include: "[^"]*\/custom\.conf"$/d' "$CONF"
+        sed -i '/^include: "[^"]*\/custom\.conf"$/d' "$_mc"
         if [ "$(cat "$RUN/custom.refused" 2>/dev/null)" != "$_cl" ]; then
             log "custom.conf: not used, it sets $_cl (the module's)"
         fi
@@ -82,6 +97,7 @@ write_main_conf() {
     else
         rm -f "$RUN/custom.refused"
     fi
+    conf_install "$_mc" "$CONF"
 }
 
 # setup_data: create the data/chroot directory and refresh shipped config.
@@ -94,7 +110,7 @@ setup_data() {
     chmod 0750 "$VAR"
     migrate_var
     write_main_conf
-    cp -f "$MODDIR/conf/control.conf" "$CTRL_CONF"
+    cp -f "$MODDIR/conf/control.conf" "$CTRL_CONF.tmp.$$" && conf_install "$CTRL_CONF.tmp.$$" "$CTRL_CONF"
     [ -f "$DATA/custom.conf" ] || cp "$MODDIR/conf/custom.conf" "$DATA/custom.conf"
     [ -n "$(ub_read root.key 2>/dev/null)" ] || install_root_key "$MODDIR/conf/root.key"
     [ -f "$SOURCES" ] || : > "$SOURCES"
@@ -183,13 +199,14 @@ ublog_mark() { : >> "$UBLOG"; echo $(( $(wc -c < "$UBLOG") + 1 )); }
 # ublog_since MARK: the lines Unbound has logged since ublog_mark gave MARK.
 ublog_since() { tail -c +"$1" "$UBLOG" 2>/dev/null | grep -v '^[[:space:]]*$'; }
 
-# listen_lines: what in runtime.conf decides where Unbound listens: its
-# addresses, and do-ip6 (with "no", it does not listen on ::1 either).
-listen_lines() { grep -E '^[[:space:]]*(interface|do-ip6):' "$DATA/runtime.conf" 2>/dev/null; }
+# listen_lines: what in runtime.conf only a start takes: where Unbound
+# listens (its addresses, and do-ip6: with "no", not on ::1 either), and
+# where it sends from.
+listen_lines() { grep -E '^[[:space:]]*(interface|do-ip6|outgoing-interface):' "$DATA/runtime.conf" 2>/dev/null; }
 
-# listen_changed: runtime.conf would have Unbound listen otherwise than the
-# running one started with, or that is not known. Only a start opens
-# addresses; a reload does not.
+# listen_changed: runtime.conf would have Unbound listen or send otherwise
+# than the running one started with, or that is not known. Only a start
+# opens addresses; a reload does not.
 listen_changed() {
     [ -f "$RUN/unbound.listen" ] || return 0
     [ "$(listen_lines)" != "$(cat "$RUN/unbound.listen")" ]
@@ -201,6 +218,9 @@ start_unbound() {
     # custom.conf may have been edited by hand since the last start.
     write_main_conf
     rm -f "$RUN/cache.max"      # the cache's limit, read again from this run
+    # Only this Unbound, once it has loaded the saved cache, may save it: a
+    # mark left by an earlier one could name it (pids repeat across reboots).
+    rm -f "$RUN/cache.loaded"
     # Unbound logs to stderr (see unbound.conf). Only what this start wrote
     # is looked at when it fails.
     _mark="$(ublog_mark)"
@@ -502,13 +522,16 @@ redirect_settled() {
 # UNBOUND_HEALTH seconds (60; one unbound-control call). When most lookups
 # that needed the network failed, it asks Unbound for a name it cannot have
 # cached (health_probe). If Unbound cannot answer that either, and Android
-# has a network, Unbound cannot resolve on it: the redirect is held off, so
-# apps use the network's DNS, without blocking, as while Unbound is down
-# (NETWORK_FALLBACK=1, the default); with that setting off, this is only
-# reported. The probe is asked again after UNBOUND_HEALTH_RETRY seconds
-# (30), then less and less often, up to every UNBOUND_MAINT seconds; once
-# Unbound answers it, the redirect is back. "ctl.sh redirect on" asks again
-# at once (run/recheck).
+# has a network, Unbound cannot resolve on it. With NETWORK_FALLBACK=1 (the
+# default), Unbound then forwards to the network's DNS servers, so blocking
+# goes on (the network DNS fallback, health_report); where that does not
+# work either, the redirect is held off, so apps use the network's DNS
+# without blocking, as while Unbound is down. With that setting off, this
+# is only reported. The probe is asked again after UNBOUND_HEALTH_RETRY
+# seconds (30), then less and less often, up to every UNBOUND_MAINT
+# seconds; once Unbound can resolve again (in the fallback, a test Unbound
+# shows it, see fallback.sh), all is as before. "ctl.sh redirect on" asks
+# again at once (run/recheck).
 
 # A name in .com, whose "no such name" proofs (NSEC3) Unbound cannot reuse
 # from its cache for other names: each probe has to reach the network.
@@ -778,7 +801,7 @@ thousands() {
 # module_status_line: the status as things are now, in $_ms, and the kind
 # of problem it shows, if any, in $_pk (see problem_tick). Runs on every
 # pass of the supervisor, so it starts no process. $_ms_res is the
-# resolver's name, kept when Unbound starts.
+# resolver's name, kept when Unbound starts or settings reload it.
 module_status_line() {
     _pk=""
     if ! child_alive; then
@@ -995,6 +1018,7 @@ daemon_main() {
     # newer one since (lists_rebuild drops it then). Without its count, the
     # fallback had not changed blocklist.conf yet.
     rm -f "$RUN/blocklist.starting" "$RUN/blocklist.starting.count"
+    cache_leftovers
     if [ -f "$RUN/blocklist.held" ] && lock update; then
         if [ -f "$RUN/blocklist.held" ] && [ -f "$RUN/blocklist.held.count" ]; then
             blocklist_install blocklist.held
@@ -1036,7 +1060,7 @@ daemon_main() {
                 if start_unbound || { start_failed_again && blocklist_fallback; }; then
                     read -r _child < "$RUN/unbound.pid"
                     _backoff=5; _bl_cleared=""; _sf_count=0
-                    # Only a restart changes the resolver (settings apply).
+                    # The resolver it started with (see also settings.reloaded).
                     _ms_res="$(resolver_label "$(opt RESOLVER)")"
                     # A new Unbound (new settings, perhaps): ask it at once.
                     [ "$_h_down" = 1 ] && _h_next=0
