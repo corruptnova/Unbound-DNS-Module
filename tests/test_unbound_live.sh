@@ -167,6 +167,7 @@ server:
     module-config: "iterator"
     local-zone: "." static
     local-data: "net.example.com. A 192.0.2.7"
+    local-data: "short.example.com. 100 IN A 192.0.2.8"
 EOF
 "$UNBOUND" -d -c "$TMP/net.conf" > "$TMP/net.out" 2>&1 &
 NET=$!
@@ -194,6 +195,24 @@ assert_eq "live: a settings reload keeps the cache" "$c0" "$(cnt)"
 render_live CACHE_SIZE=small; reload_unbound
 assert_eq "live: a new cache size empties it" 0 "$(cnt)"
 assert_contains "live: Unbound says why" "cannot reuse caches" "$(cat "$TMP/unbound.out")"
+render_live; reload_unbound
+upstream_network "127.0.0.1@$((PORT + 1))"  # the reloads dropped the switch the next test undoes
+# The cache saved, aged and loaded back, as cachesave.sh does around a
+# start: what ran out stays out, the rest comes back with less time left.
+# DNSSEC off here: this network server signs nothing, so with it on its
+# answers would be bogus, which Unbound caches for 60 s only.
+render_live DNSSEC=0; reload_unbound; upstream_network "127.0.0.1@$((PORT + 1))"
+q +short short.example.com A >/dev/null; q +short net.example.com A >/dev/null
+ubctl dump_cache > "$TMP/cache.dump"
+assert_eq "live: the dump ends with EOF" EOF "$(tail -n 1 "$TMP/cache.dump")"
+LC_ALL=C awk -v age=200 -f "$LIB_DIR/cacheage.awk" "$TMP/cache.dump" > "$TMP/aged.dump"
+reload_unbound fresh                        # an empty cache, as at a start
+assert_eq "live: the aged cache loads" ok "$(ubctl load_cache < "$TMP/aged.dump")"
+_d="$(ubctl dump_cache)"
+_t="$(printf '%s\n' "$_d" | awk '$1 == "net.example.com." && $4 == "A" { print $2; exit }')"
+[ -n "$_t" ] && [ "$_t" -le 3400 ] && pass || fail "live: net.example.com back with 200 s less (${_t:-not there})"
+printf '%s\n' "$_d" | grep -q '^short\.example\.com\.' && fail "live: short.example.com ran out, not loaded" || pass
+assert_eq "live: answered from the loaded cache" 192.0.2.7 "$(q +short net.example.com A)"
 render_live; reload_unbound
 upstream_network "127.0.0.1@$((PORT + 1))"  # the reloads dropped the switch the next test undoes
 upstream_restore && pass || fail "live: switched back"
