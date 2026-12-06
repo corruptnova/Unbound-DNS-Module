@@ -167,6 +167,7 @@ server:
     module-config: "iterator"
     local-zone: "." static
     local-data: "net.example.com. A 192.0.2.7"
+    local-data: "short.example.com. 100 IN A 192.0.2.8"
 EOF
 "$UNBOUND" -d -c "$TMP/net.conf" > "$TMP/net.out" 2>&1 &
 NET=$!
@@ -180,6 +181,47 @@ upstream_network "127.0.0.1@$((PORT + 1))" && pass || fail "live: switched to th
 ubctl list_forwards | grep -q '^\. IN forward .*127\.0\.0\.1' && pass || fail "live: forwarding"
 assert_eq "live: answers through a network DNS server without DNSSEC" 192.0.2.7 "$(q +short net.example.com A)"
 assert_contains "live: still blocking through the network's DNS server" "status: NXDOMAIN" "$(q ads.example.com A)"
+# Settings apply with a reload that keeps the cache (ctl.sh apply_reload);
+# Unbound itself empties it when the cache size changes.
+echo "$UB" > "$RUN/unbound.pid"
+cnt() { ubctl stats_noreset | sed -n 's/^msg\.cache\.count=//p'; }
+# options.conf as the module writes it (group 3003, the phone's Unbound
+# user), readable by this test's Unbound user.
+render_live() { render "$@"; [ -z "$UB_USER" ] || chgrp "$UB_GROUP" "$OPTIONS_CONF"; }
+c0="$(cnt)"
+[ "${c0:-0}" -gt 0 ] && pass || fail "live: an answer cached before the reload"
+# A known answer, not the counts: with a network (CI), Unbound fetches the
+# root's DNSSEC keys on its own meanwhile.
+cached_net() { ubctl dump_cache | grep -q '^net\.example\.com\.'; }
+render_live PREFETCH=0; reload_unbound
+cached_net && pass || fail "live: a settings reload keeps the cache"
+render_live CACHE_SIZE=small; reload_unbound
+cached_net && fail "live: a new cache size empties it" || pass
+assert_contains "live: Unbound says why" "cannot reuse caches" "$(cat "$TMP/unbound.out")"
+render_live; reload_unbound
+upstream_network "127.0.0.1@$((PORT + 1))"  # the reloads dropped the switch the next test undoes
+# The cache saved, aged and loaded back, as cachesave.sh does around a
+# start: what ran out stays out, the rest comes back with less time left.
+# example.com insecure here: this network server signs nothing, so its
+# answers would otherwise be bogus, which Unbound caches for 60 s only.
+# (Not DNSSEC off: changing the module list on a reload kills Unbound
+# 1.24.2, as on CI; 1.26.2 has the fix.)
+cp "$T/custom.conf" "$TMP/custom.keep"
+printf 'server:\n    domain-insecure: "example.com"\n' >> "$T/custom.conf"
+reload_unbound; upstream_network "127.0.0.1@$((PORT + 1))"
+q +short short.example.com A >/dev/null; q +short net.example.com A >/dev/null
+ubctl dump_cache > "$TMP/cache.dump"
+assert_eq "live: the dump ends with EOF" EOF "$(tail -n 1 "$TMP/cache.dump")"
+LC_ALL=C awk -v age=200 -f "$LIB_DIR/cacheage.awk" "$TMP/cache.dump" > "$TMP/aged.dump"
+reload_unbound fresh                        # an empty cache, as at a start
+assert_eq "live: the aged cache loads" ok "$(ubctl load_cache < "$TMP/aged.dump")"
+_d="$(ubctl dump_cache)"
+_t="$(printf '%s\n' "$_d" | awk '$1 == "net.example.com." && $4 == "A" { print $2; exit }')"
+[ -n "$_t" ] && [ "$_t" -le 3400 ] && pass || fail "live: net.example.com back with 200 s less (${_t:-not there})"
+printf '%s\n' "$_d" | grep -q '^short\.example\.com\.' && fail "live: short.example.com ran out, not loaded" || pass
+assert_eq "live: answered from the loaded cache" 192.0.2.7 "$(q +short net.example.com A)"
+cp "$TMP/custom.keep" "$T/custom.conf"; reload_unbound
+upstream_network "127.0.0.1@$((PORT + 1))"  # the reloads dropped the switch the next test undoes
 upstream_restore && pass || fail "live: switched back"
 [ -z "$(ubctl list_forwards)" ] && pass || fail "live: recursive again"
 assert_eq "live: DNSSEC enforced again" no "$(ubctl get_option val-permissive-mode)"
@@ -224,4 +266,6 @@ reload_unbound >/dev/null 2>&1; rc=$?
 assert_eq "reload_unbound: a blocklist Unbound cannot load (1)" "1" "$rc"
 kill -0 "$UB" 2>/dev/null && fail "Unbound still running after a failed load" || pass
 
+# What Unbound said, when something failed (CI keeps nothing else).
+[ "$FAILS" -eq 0 ] || { echo "--- unbound log (last 30 lines)"; tail -n 30 "$TMP/unbound.out" 2>/dev/null; } >&2
 done_testing

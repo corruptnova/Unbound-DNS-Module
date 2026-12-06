@@ -1,0 +1,128 @@
+# Development
+
+Building, testing and releasing the module, and how it works inside. The
+README is for people using the module; this is for people changing it.
+`docs/HANDOFF.md` has the state of the work and the open findings.
+
+## Building
+
+```sh
+scripts/build.sh all     # cross-compile with the pinned NDK (versions.env)
+scripts/package.sh       # -> dist/unbound-dns-<version>.zip
+```
+
+What goes into the zip:
+- **Unbound** (`unbound`, `unbound-control`, `unbound-anchor`), statically
+  linked with **OpenSSL 3.5 LTS** and **expat**;
+- an HTTPS-only **curl** for list downloads;
+- **dropexec** (`src/dropexec.c`), a small helper that runs a program as an
+  unprivileged user (downloads, `unbound-anchor`), reads files the Unbound
+  user owns without following links, empties folders by file descriptor,
+  and sends the health check's DNS probe.
+
+Every source tarball must carry a good release signature from its project's
+key in `keys/` (see `keys/README.md`) and match the sha256 pinned in
+`versions.env`. GitHub Actions are pinned to commit hashes.
+
+## Testing
+
+```sh
+sh tests/run.sh                  # every tests/test_*.sh, under BusyBox ash when present
+node tests/webui/webui.test.cjs  # the WebUI, in Chromium (Playwright)
+```
+
+- `tests/test_ctl.sh` (about 10 minutes) runs `ctl.sh` and the supervisor
+  against fakes of Android's tools and the module's binaries in
+  `tests/stubs/`, steered by files in `$STUB_STATE`.
+- `tests/test_unbound_live.sh` runs the shipped config with the build
+  host's real Unbound (CI's is older than the bundled one).
+- `tests/test_cacheage.sh` checks the cache ageing on Unbound's dump format.
+- `tests/emulator/smoke.sh` runs the built zip on an Android emulator in CI
+  with the bundled Unbound.
+- CI also runs shellcheck; see `.github/workflows/build.yml` for the exact
+  command.
+
+## Releases
+
+- **ci** runs on every push, and on pull requests from forks: lint, tests,
+  builds for all three architectures, and the emulator test.
+- **check-updates** runs daily on `main`. It pins new upstream versions
+  whose signatures check out, then builds, tests and publishes a release.
+  A release signed with an unknown key stops it until `keys/` is updated.
+- **release** publishes the version in `versions.env`, with the notes from
+  that version's `CHANGELOG.md` section. It runs when a
+  `v<unbound>-r<revision>` tag is pushed, or by hand from the Actions tab.
+  After script-only changes, bump `MODULE_REVISION` and rename
+  `## Unreleased` in `CHANGELOG.md` first.
+
+## How it works
+
+**Supervisor.** `ctl.sh daemon`, started at boot by `service.sh`, runs
+Unbound as its child and keeps everything else in step: the redirect, the
+health check, the status line in `module.prop`, notifications, scheduled
+list refreshes, statistics and the saved cache. The WebUI and the Action
+button run `ctl.sh` commands, which wake it. Locks in `run/` keep list
+updates and settings changes from running at once.
+
+**Redirect.** iptables (and ip6tables where the kernel has IPv6 NAT)
+redirect every UDP and TCP query to port 53 to Unbound on 127.0.0.1:5335
+(and [::1]:5335). Outgoing port 853 (DNS-over-TLS and QUIC) is rejected, and
+Private DNS is turned off, so nothing quietly bypasses it. Exempt: Unbound
+itself, Android's network stack, the captive portal login app, and the
+single question `ipv4only.arpa` that Android asks to start 464XLAT on
+IPv6-only networks. The redirect exists only while Unbound answers.
+
+**Sandbox.** Unbound runs chrooted in `/data/adb/unbound` as uid 3003
+(`inet`), which may write only `var/` (the trust anchor). Downloads and
+`unbound-anchor` run as uid 9999 with only the `inet` group, through
+`dropexec`. Root never follows anything the Unbound user could have placed.
+A `custom.conf` that sets `username`, `chroot`, `directory`, `pidfile`,
+`logfile`, `do-daemonize`, `port`, `interface` (or `interface-automatic`,
+`interface-automatic-ports`), `include`, `include-toplevel` or
+`remote-control` is refused when saved and left out if edited by hand, and
+`unbound.conf` sets the scalar ones again after it. After a hand edit of
+`custom.conf`, run `ctl.sh restart`.
+
+**Settings.** A change rewrites the generated config and has the running
+Unbound reload it, keeping the cache (`apply_reload` in `ctl.sh`); it
+restarts Unbound instead when it is not answering, when it would listen
+elsewhere, or while a list update runs. A change Unbound cannot load is
+rolled back, with Unbound's reason shown. Turning rebind protection on
+empties the cache.
+
+**Health check and network DNS fallback.** While the redirect is on, the
+supervisor reads Unbound's counters every minute. When most lookups fail,
+it asks Unbound for a random `.com` name it cannot have cached
+(`dropexec probe`). If Unbound cannot answer and Android has a network,
+Unbound is switched to the network's own DNS servers (`unbound-control
+forward_add`, DNSSEC failures let through) and keeps blocking. A second,
+short-lived "test" Unbound on port 5336 checks from time to time whether
+the main one could resolve on its own again. If the network's servers fail
+too, the redirect is held off, so apps use the network's DNS without
+blocking. With the fallback setting off, DNS fails on such a network until
+Unbound can resolve.
+
+**Blocklists.** Lists are downloaded, parsed (`lib/blocklist.awk`) and
+merged (`lib/merge.awk`) into `blocklist.conf`, which Unbound reloads,
+keeping its cache. The last blocklist Unbound loaded is kept; a new one it
+cannot load is replaced by it, and after three failed starts in a row the
+supervisor tries that one, then none, until the next list update.
+
+**Saved cache.** `lib/cachesave.sh` saves Unbound's `dump_cache` to
+`run/cache.dump` whenever Unbound stops on purpose and every 30 minutes,
+and loads it at each start through `lib/cacheage.awk`, which lowers every
+TTL by the time since the save (`load_cache` restarts countdowns). A file
+from another Unbound version, or one the ageing does not understand, is
+deleted, not loaded.
+
+**Files** (all under `/data/adb/unbound`):
+- `settings.conf`, `custom.conf`, `forwarders.list` and `lists/`: what the
+  user configured;
+- `unbound.conf`, `options.conf`, `runtime.conf`, `blocklist.conf`:
+  generated;
+- `var/root.key`: the trust anchor, the only file the Unbound user writes;
+- `run/`: root-only state (pids, locks, flags, the control socket, the
+  saved cache);
+- `log/`: the module's and Unbound's logs.
+
+Removing the module deletes the folder and restores Private DNS.

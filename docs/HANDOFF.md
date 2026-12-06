@@ -20,10 +20,31 @@ for what the module does; this file is about where things stand.
   `custom_sets_root` (one is broad on purpose, the other exact), and
   dropping the test Unbound (each fallback check would put Unbound back on
   its failing upstream for up to about 20 s).
-- **Branch `claude/affectionate-mccarthy-vhps8n`** is main plus this
-  update of the handoff file.
-- `CHANGELOG.md` has no `## Unreleased` section; start one for the next
-  change.
+- **Branch `claude/affectionate-mccarthy-vhps8n`**: main plus, after r15,
+  the M6 fix (below) and **settings that keep the DNS cache**: a settings
+  change reloads Unbound instead of restarting it (design
+  `docs/superpowers/specs/2026-12-06-keep-cache-on-settings-change-design.md`,
+  plan in `docs/superpowers/plans/`, owner-approved). It also fixed a
+  released bug: settings saved while Unbound was still starting were
+  rolled back. A fresh reviewer checked the branch; its important findings
+  were fixed test-first (do-ip6 restarts, a list update under way makes it
+  a restart, the update lock is held during the reload, custom.conf made
+  readable to Unbound). `CHANGELOG.md` has all of it under `## Unreleased`.
+  Not on main, not released.
+- **Then, on the branch: the cache kept across restarts and reboots**
+  (design `docs/superpowers/specs/2026-12-06-keep-cache-across-restarts-design.md`,
+  owner-approved). `module/lib/cachesave.sh` saves Unbound's
+  `dump_cache` to `run/cache.dump` at every stop on purpose and every 30
+  minutes, and loads it at each start through `module/lib/cacheage.awk`,
+  which ages every TTL by the time since the save (`load_cache` restarts
+  countdowns). Setting `CACHE_KEEP` (default on). Forgotten on "Clear DNS
+  cache", rebind protection on, or the setting off. Only the Unbound that
+  went through the load saves (`run/cache.loaded`).
+- **README trimmed for end users** (owner's request, 2026-12-06): one or
+  two lines per feature, what the WebUI pages and toggles do, the Action
+  button, a few commands and troubleshooting. Building, testing, releases
+  and how the module works moved to `docs/DEVELOPMENT.md`. The four README
+  edits this file used to list are in.
 - No open pull requests. No scheduled tasks or PR subscriptions are left
   running from this session.
 
@@ -93,18 +114,6 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 
 ### Waiting on the owner's decision
 
-- **README edits** (proposed, not made):
-  1. "Module list" bullet: add the network DNS fallback state
-     (`⚠ Network DNS fallback · Unbound cannot resolve here · N domains
-     still blocked`) and "Cannot resolve on this network" (shown when the
-     fallback setting is off).
-  2. "Health check" bullet: say what turning the setting off does. DNS
-     then fails on such a network until Unbound can resolve again (no
-     fallback, redirect stays on).
-  3. "Releases": `release` can also be run by hand from the Actions tab
-     (`workflow_dispatch`), not only by pushing a tag.
-  4. Optional: lists refresh daily *by default*; 1 to 168 hours via
-     `ctl.sh set refresh_hours N`.
 - **Repository description and topics** are empty on GitHub. Proposed
   description: "KernelSU, Magisk and APatch module that runs Unbound on
   Android as a private, DNSSEC-validating resolver for every app, with
@@ -125,11 +134,28 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
   `custom.conf` wins over the one in `options.conf` (Unbound keeps the last
   and logs "duplicate forward zone . ignored"), so this applied to every
   resolver setting, not only recursive.
-- **M6: `ctl.sh redirect on` may print the old state.** `cmd_redirect`
-  (`module/ctl.sh`) waits `UNBOUND_PROBE_TIMEOUT + 10` = 20 s, but a check
-  during the fallback can take about 55 s (test Unbound start up to 10 s,
-  plus up to four probes of 10 s). The check still finishes; only the
-  printed line is stale. Fix: wait longer while `run/netdns` exists.
+- **M6: fixed (2026-12-05).** `ctl.sh redirect` printed a stale state
+  after a slow health look. Three causes: `cmd_redirect` waited 20 s, but a
+  look can take `look_timeout` (test Unbound start plus four probes, 50 s);
+  the supervisor lost a wake (USR1) that came during a pass, so it acted
+  only after its next sleep (`UNBOUND_POLL`, 30 s); and a look that ended
+  held off could be printed as "on" just before the redirect came off.
+  Now `cmd_redirect` waits `look_timeout + 10`, a wake during a pass skips
+  the next sleep (`_woken` in `daemon_main`), and the line says "held off"
+  whenever `run/bypass` is there.
+- **IPv6 DNS with "Use IPv6 to reach DNS servers" off (older bug, found
+  2026-12-06 by the reviewer).** `runtime.conf`'s `do-ip6: no` also stops
+  Unbound listening on `::1`, while ip6tables still redirects IPv6 DNS
+  there (`REDIRECT --to-ports 5335`), so IPv6 DNS gets no answer (all DNS
+  on IPv6-only networks). Reported to the owner; not fixed.
+- **Deferred minors from the 2026-12-06 review:** the emulator's "held off
+  right after a restart" stage now follows a reload (add `ctl restart`);
+  the restart path's longer `apply_timeout` while held off is untested;
+  stale text (`ctl.sh help` "restart Unbound", daemon.sh comments on the
+  resolver label); the fallback settings test checks the redirect only at
+  the end; the fake unbound keeps `ub.cached` across a restart.
+  `write_main_conf` now also runs from `ctl.sh` (before a settings
+  reload), which widens M5's in-place write a little.
 - **M5: a test Unbound with Unbound's defaults for up to 10 s.**
   `write_main_conf` (`daemon.sh`) writes `unbound.conf` in two steps
   (`cp -f`, then `sed -i`). `write_test_conf` (`fallback.sh`) reads it. In
@@ -196,8 +222,9 @@ shellcheck -S warning -s dash -x module/ctl.sh module/lib/*.sh module/service.sh
 shellcheck -S warning -x -P scripts scripts/*.sh tests/emulator/smoke.sh
 ```
 
-Counts at `d16095b` (r15): blocklist 21, ctl 590, dropexec 60, install 29,
-signatures 9, live Unbound 45 (754), and the WebUI test passes.
+Counts on the branch after the settings reload: blocklist 21, ctl 630,
+dropexec 60, install 29, signatures 9, live Unbound 49, and the WebUI test
+passes.
 
 - `tests/stubs/` fakes Android tools and the module's binaries
   (`tests/stubs/bin/unbound`, `unbound-control`, `dropexec`, `curl`). They

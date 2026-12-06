@@ -786,6 +786,13 @@ wait_for 10 bypassed || fail "held off (slow retries)"
 echo 3 > "$STUB_STATE/probe"
 assert_eq "redirect on asks again at once" "redirect: on" "$(ctl redirect on)"
 not_bypassed && pass || fail "report cleared at once"
+# So does a settings change: the new settings may be what lets it resolve.
+echo none > "$STUB_STATE/probe"; counts 30 30
+wait_for 10 bypassed || fail "held off again (slow retries)"
+sleep 2; _p="$(probes)"
+assert_contains "held off: a setting applies" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
+wait_for 4 eval '[ "$(probes)" -gt "$_p" ]' && pass || fail "settings reload: asked again at once"
+echo 3 > "$STUB_STATE/probe"; ctl redirect on >/dev/null; ctl settings-apply PREFETCH=1 >/dev/null
 export UNBOUND_HEALTH_RETRY=1
 
 # Turning the redirect off ends it; no network at all: no fallback.
@@ -818,12 +825,6 @@ in_fallback() { ctl status | grep -q '"health_error":"[^"]*so the network.s DNS 
 calls_mark() { wc -l < "$STUB_STATE/calls.log"; }
 calls_after() { tail -n "+$(( $1 + 1 ))" "$STUB_STATE/calls.log"; }
 in_net() { [ "$(cat "$STUB_STATE/ub.forward" 2>/dev/null)" = "+i . 10.0.2.3 10.0.2.4" ]; }
-# switched_new OLDPID: Unbound was restarted (a new one starts with its own
-# upstream), and the new one is switched.
-switched_new() {
-    _sn="$(cat "$STUB_STATE/unbound.pid" 2>/dev/null)"
-    [ -n "$_sn" ] && [ "$_sn" != "$1" ] && in_net && [ "$(cut -d' ' -f1 "$D/run/netdns" 2>/dev/null)" = "$_sn" ]
-}
 # into_fallback: a new supervisor; Unbound fails, the network's servers answer.
 into_fallback() {
     printf ' /10.0.2.3,/10.0.2.4 ' > "$STUB_STATE/dns-servers"
@@ -868,6 +869,30 @@ new_log_has "health: Unbound resolves again; all DNS goes to it" && pass || fail
 touch "$D/run/recheck"; _s="$(date +%s)"
 assert_eq "redirect on: a stale recheck" "redirect: on" "$(ctl redirect on)"
 [ $(( $(date +%s) - _s )) -le 5 ] && pass || fail "redirect on: a stale recheck is not waited for"
+
+# A look in the fallback can take long: the test Unbound's start, two
+# probes of it, then two of the network's servers. "redirect" waits for it
+# and says how it ended. The supervisor sleeps UNBOUND_POLL seconds (30
+# here) between passes; a wake during a long look is not lost.
+export UNBOUND_POLL=30 UNBOUND_HEALTH_RETRY=30
+health_daemon
+echo none > "$STUB_STATE/probe"; counts 10 10
+sleep 2; ctl redirect on >/dev/null     # wakes it: it finds Unbound cannot resolve
+wait_for 10 in_fallback || fail "slow look: into the fallback"
+echo 5 > "$STUB_STATE/test-start-delay"; echo 3 > "$STUB_STATE/probe-delay"
+echo none > "$STUB_STATE/probe-network"; export UNBOUND_PROBE_TIMEOUT=3
+assert_eq "slow look: redirect on waits for it" "redirect: held off" "$(ctl redirect on)"
+rm -f "$STUB_STATE/test-start-delay" "$STUB_STATE/probe-delay"; echo 3 > "$STUB_STATE/probe-network"
+assert_eq "slow look: back in the fallback" "redirect: on, network DNS fallback (Unbound cannot resolve here)" "$(ctl redirect on)"
+# Turned off during a look that keeps the fallback: off once the look is over.
+echo 5 > "$STUB_STATE/test-start-delay"; echo 3 > "$STUB_STATE/probe-delay"
+touch "$D/run/recheck"; kill -USR1 "$(cat "$D/run/daemon.pid")"
+sleep 2
+assert_eq "slow look: redirect off waits for it" "redirect: off" "$(ctl redirect off)"
+jump_absent && pass || fail "slow look: the redirect is off"
+rm -f "$STUB_STATE/test-start-delay" "$STUB_STATE/probe-delay"; unset UNBOUND_PROBE_TIMEOUT
+echo 3 > "$STUB_STATE/probe"; ctl redirect on >/dev/null
+export UNBOUND_POLL=1 UNBOUND_HEALTH_RETRY=1
 
 # No DNS servers listed for the network: held off, as before.
 rm -f "$STUB_STATE/dns-servers"
@@ -917,15 +942,16 @@ rm -f "$STUB_STATE/ub.forward"; ctl redirect on >/dev/null
 wait_for 10 eval 'in_net && in_fallback && ! bypassed' && ! new_log_has "redirect held off" && pass \
     || fail "fallback: a lost switch made again at the next check"
 
-# Settings applied meanwhile restart Unbound: the new one is switched too.
+# Settings applied meanwhile reload Unbound, which drops the switch: the
+# same Unbound is switched again.
 into_fallback
 _ub="$(cat "$STUB_STATE/unbound.pid")"
 assert_contains "fallback: settings applied" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
-wait_for 10 eval 'switched_new "$_ub" && in_fallback && jump_present' && pass \
-    || fail "fallback: switched again after a restart"
-_ub="$(cat "$STUB_STATE/unbound.pid")"
+wait_for 10 eval 'in_net && in_fallback && jump_present && [ "$(cat "$STUB_STATE/unbound.pid")" = "$_ub" ]' && pass \
+    || fail "fallback: switched again after a settings reload"
 assert_contains "fallback: resolver changed" '"applied":true' "$(ctl settings-apply RESOLVER=quad9)"
-wait_for 10 eval 'switched_new "$_ub" && in_fallback' || fail "fallback: switched after the resolver change"
+wait_for 10 eval 'in_net && in_fallback && jump_present && [ "$(cat "$STUB_STATE/unbound.pid")" = "$_ub" ]' \
+    || fail "fallback: switched after the resolver change"
 echo 3 > "$STUB_STATE/probe"; _m="$(calls_mark)"; ctl redirect on >/dev/null
 wait_for 10 eval '[ -z "$(netdns)" ]'
 assert_contains "fallback: a resolver changed meanwhile is restored" \
@@ -1363,15 +1389,87 @@ assert_eq "reset restores defaults" "$(ctl settings | grep -o '"settings":{[^}]*
 assert_contains "reset rebuilds nxdomain blocks" "always_nxdomain" "$(cat "$D/blocklist.conf")"
 
 # --- settings: applied to a running Unbound, rolled back when it fails ------------
-STUB_UNBOUND_FAIL_IF='cache-max-ttl: 999' sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+echo 'cache-max-ttl: 999' > "$STUB_STATE/fail-if"
+_sn="$(snapshots)"
+sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present
-assert_contains "apply restarts unbound" '"applied":true' "$(ctl settings-apply CACHE_SIZE=small)"
+# Its first statistics snapshot (the fake's read-then-zero is not atomic,
+# so one beside a settings change's could count twice): after it.
+wait_for 10 sh -c "[ \$(grep -c '^unbound-control stats\$' '$STUB_STATE/calls.log') -gt $_sn ]" \
+    || fail "settings: first statistics snapshot"
+reloads() { calls_after "$_m" | grep '^unbound-control \(reload\|reload_keep_cache\|stop\)$'; }
+# A settings change reloads Unbound, keeping its cache, counters and redirect.
+_ub="$(cat "$STUB_STATE/unbound.pid")"; echo 7 > "$STUB_STATE/ub.cached"; echo 5 > "$STUB_STATE/ub.queries"
+_q0="$(queries_now)"; log_mark="$(wc -l < "$D/log/module.log")"; _m="$(calls_mark)"
+assert_contains "settings reload: applied" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
+[ ! -f "$D/run/cache.max" ] && pass || fail "settings reload: the cache's limit is read again"   # before any status call
+assert_eq "settings reload: keeps the cache" "unbound-control reload_keep_cache" "$(reloads)"
+assert_eq "settings reload: same Unbound" "$_ub" "$(cat "$STUB_STATE/unbound.pid")"
+assert_eq "settings reload: cached answers kept" 7 "$(cat "$STUB_STATE/ub.cached")"
+assert_eq "settings reload: counters kept" "$_q0" "$(queries_now)"
+new_log_has "redirect: removed" && fail "settings reload: the redirect stays on" || pass
+# Rebind protection turned on (with another setting): a plain reload.
+_m="$(calls_mark)"; ctl settings-apply REBIND_PROTECT=1 PREFETCH=1 >/dev/null
+assert_eq "rebind on: a plain reload" "unbound-control reload" "$(reloads)"
+assert_eq "rebind on: cache emptied" 0 "$(cat "$STUB_STATE/ub.cached")"
+_m="$(calls_mark)"; ctl settings-apply REBIND_PROTECT=0 >/dev/null
+assert_eq "rebind off: keeps the cache" "unbound-control reload_keep_cache" "$(reloads)"
+# A new block answer: the blocklist just loaded is the last good one.
+ctl settings-apply BLOCK_ANSWER=null >/dev/null
+assert_eq "block answer: last good blocklist" "$(stat -c %i "$D/blocklist.conf")" "$(stat -c %i "$D/run/blocklist.good")"
+ctl settings-apply BLOCK_ANSWER=nxdomain >/dev/null
+# Unbound dies during the reload without a word: rolled back.
+touch "$STUB_STATE/reload-dies"
+out="$(ctl settings-apply PREFETCH=0)"
+assert_contains "died in the reload: not applied" '"ok":false' "$out"
+assert_not_contains "died in the reload: rolled back" "PREFETCH=0" "$(cat "$D/settings.conf")"
+wait_for 10 jump_present && pass || fail "died in the reload: Unbound and the redirect back"
+# Unbound still starting: restarted with the new settings, as before.
+echo 3 > "$STUB_STATE/start-delay"; kill "$(cat "$STUB_STATE/unbound.pid")"; sleep 1
+_m="$(calls_mark)"
+assert_contains "still starting: applied" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
+calls_after "$_m" | grep -q '^unbound-control reload' && fail "still starting: no reload" || pass
+rm -f "$STUB_STATE/start-delay"; ctl settings-apply PREFETCH=1 >/dev/null
+# New listening addresses (::1 gone from loopback): a restart.
+: > "$TMP/if_inet6"; _ub="$(cat "$STUB_STATE/unbound.pid")"; _m="$(calls_mark)"
+assert_contains "new addresses: applied" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
+calls_after "$_m" | grep -q '^unbound-control reload' && fail "new addresses: no reload" || pass
+[ "$(cat "$STUB_STATE/unbound.pid")" != "$_ub" ] && pass || fail "new addresses: Unbound restarted"
+printf '00000000000000000000000000000001 01 80 10 80       lo\n' > "$TMP/if_inet6"
+ctl settings-apply PREFETCH=1 >/dev/null
+# IPv6 to DNS servers off or on: do-ip6 decides whether Unbound listens on
+# ::1 too, and only a start opens it. A restart.
+for _v in 0 1; do
+    _ub="$(cat "$STUB_STATE/unbound.pid")"; _m="$(calls_mark)"
+    assert_contains "ipv6 upstream $_v: applied" '"applied":true' "$(ctl settings-apply UPSTREAM_IPV6=$_v)"
+    calls_after "$_m" | grep -q '^unbound-control reload' && fail "ipv6 upstream $_v: no reload" || pass
+    [ "$(cat "$STUB_STATE/unbound.pid")" != "$_ub" ] && pass || fail "ipv6 upstream $_v: Unbound restarted"
+done
+# A list update under way (it reloads Unbound itself): a restart, which its
+# reload takes for "stopped on purpose", as before.
+sh -c 'mkdir -p "$1/run/update.lock"; echo $$ > "$1/run/update.lock/pid"; sleep 30' ctl.sh "$D" & _holder=$!
+for _i in 1 2 3 4 5; do [ -f "$D/run/update.lock/pid" ] && break; sleep 1; done
+_m="$(calls_mark)"
+assert_contains "list update under way: applied" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
+calls_after "$_m" | grep -q '^unbound-control reload' && fail "list update under way: no reload" || pass
+kill "$_holder" 2>/dev/null; wait "$_holder" 2>/dev/null; rm -rf "$D/run/update.lock"
+_m="$(calls_mark)"; ctl settings-apply PREFETCH=1 >/dev/null
+assert_eq "update lock released after a settings reload" "unbound-control reload_keep_cache" "$(reloads)"
+[ ! -e "$D/run/update.lock" ] && pass || fail "settings reload leaves no update lock"
+# custom.conf replaced by hand, root-only: a reload reads it as the Unbound
+# user, so it is made readable to it again, as at a start.
+chmod 0600 "$D/custom.conf"
+assert_contains "root-only custom.conf: applied" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
+assert_eq "custom.conf readable by Unbound again" "640 3003" "$(stat -c '%a %g' "$D/custom.conf")"
+ctl settings-apply PREFETCH=1 >/dev/null
+assert_contains "apply reaches unbound" '"applied":true' "$(ctl settings-apply CACHE_SIZE=small)"
 out="$(ctl settings-apply CACHE_MAX_TTL=999)"
 assert_contains "bad apply reported" '"ok":false' "$out"
 assert_contains "bad apply shows unbound's error" "value out of range" "$out"
 assert_not_contains "setting rolled back" "CACHE_MAX_TTL=999" "$(cat "$D/settings.conf")"
 assert_contains "earlier setting kept" "CACHE_SIZE=small" "$(cat "$D/settings.conf")"
 wait_for 10 jump_present && pass || fail "unbound and redirect back after rollback"
+rm -f "$STUB_STATE/fail-if"
 
 printf 'server:\n    # my addition\n' > "$TMP/custom.txt"
 assert_contains "custom-set applies" '"applied":true' "$(ctl custom-set "$(base64 < "$TMP/custom.txt" | tr -d '\n')")"
@@ -1424,14 +1522,21 @@ ctl restart >/dev/null
 custom_used() { grep -q '^include: .*custom\.conf"$' "$D/unbound.conf" && ctl status | grep -q '"running":true,.*"custom_refused":""'; }
 wait_for 15 custom_used && pass || fail "custom.conf used again once fixed"
 wait_for 10 jump_present && pass || fail "redirect back after custom.conf fixed"
+# Refused, then replaced through the WebUI: used at once, without a restart.
+printf 'server:\n    username: ""\n' >> "$D/custom.conf"
+ctl restart >/dev/null
+wait_for 15 custom_refused || fail "refused again"
+assert_contains "fixed custom.conf applied" '"applied":true' "$(ctl custom-set "$(base64 < "$TMP/custom-ok.txt" | tr -d '\n')")"
+wait_for 5 custom_used && pass || fail "a fixed custom.conf is used after a reload"
 
 # --- trust anchor -----------------------------------------------------------------------
 assert_contains "anchor up to date" '"changed":false' "$(ctl anchor-update)"
 touch "$STUB_STATE/anchor.fail"
 assert_contains "anchor failure reported" "no address" "$(ctl anchor-update)"
 rm -f "$STUB_STATE/anchor.fail"
-touch "$STUB_STATE/anchor.update"
+touch "$STUB_STATE/anchor.update"; _m="$(calls_mark)"
 assert_contains "anchor updated" '"applied":true' "$(ctl anchor-update)"
+calls_after "$_m" | grep -qx 'unbound-control reload_keep_cache' && pass || fail "anchor updated with a reload"
 assert_contains "new anchor installed" "99999" "$(cat "$D/var/root.key")"
 rm -f "$STUB_STATE/anchor.update"
 # unbound-anchor runs unprivileged (nobody, inet group) in its own folder,
@@ -1541,6 +1646,169 @@ ctl setup
 plain_root_key && pass || fail "pipe in place of root.key replaced"
 ctl stop >/dev/null
 ctl settings-reset >/dev/null
+
+# --- the cache kept across restarts -----------------------------------------------------
+# The fake unbound-control dumps $STUB_STATE/ub.cached answers, answer I
+# with 300 x I seconds left, and loads a dump by counting its answers.
+cache_up() {    # a supervisor started, its Unbound answering, the redirect on
+    log_mark="$(wc -l < "$D/log/module.log")"
+    sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+    { wait_for 10 new_log_has "unbound: running" && wait_for 10 jump_present; } || fail "cache: up"
+}
+restart_wait() {    # a Restart, back once the new Unbound has loaded
+    log_mark="$(wc -l < "$D/log/module.log")"
+    ctl restart >/dev/null
+    { wait_for 10 new_log_has "unbound: running" && wait_for 10 jump_present; } || fail "cache: restarted"
+}
+# aged_start AGE: stop (which saves), date the file AGE seconds back, start.
+aged_start() {
+    ctl stop >/dev/null; touch -d "@$(( $(date +%s) - $1 ))" "$D/run/cache.dump"
+    cache_up
+}
+# loaded_in A B: how many loaded answers have a TTL from A to B.
+loaded_in() { awk -v a="$1" -v b="$2" '/^msg /{ if ($7 >= a && $7 <= b) n++ } END { print n + 0 }' "$STUB_STATE/loaded"; }
+cache_up
+# A Restart keeps the cache: saved before the stop, loaded after the start.
+echo 4 > "$STUB_STATE/ub.cached"
+restart_wait
+assert_eq "restart: cache kept" 4 "$(cat "$STUB_STATE/ub.cached")"
+assert_eq "restart: saved file root's, 0600" "600 0" "$(stat -c '%a %u' "$D/run/cache.dump" 2>/dev/null)"
+new_log_has "cache: 4 answers kept from 0 minutes ago" && pass || fail "restart: load logged"
+# Ten minutes old: TTLs 600 lower (a start takes a second or two); 300 and 600 are gone.
+echo 4 > "$STUB_STATE/ub.cached"; aged_start 600
+assert_eq "10 minutes old: two kept" 2 "$(cat "$STUB_STATE/ub.cached")"
+assert_eq "10 minutes old: aged" "1 1" "$(loaded_in 290 300) $(loaded_in 590 600)"
+# A day old: nothing left to keep; Unbound runs as usual.
+echo 4 > "$STUB_STATE/ub.cached"; aged_start 86400
+assert_eq "a day old: nothing kept" 0 "$(cat "$STUB_STATE/ub.cached")"
+new_log_has "cache: 0 answers kept from 1440 minutes ago" && pass || fail "a day old: logged"
+# Saved "in the future" (the clock went back): not used, deleted.
+echo 4 > "$STUB_STATE/ub.cached"; aged_start -3600
+assert_eq "from the future: not loaded" 0 "$(cat "$STUB_STATE/ub.cached")"
+[ ! -e "$D/run/cache.dump" ] && pass || fail "from the future: deleted"
+new_log_has "cache: saved in the future (clock changed); not used" && pass || fail "from the future: logged"
+# A saved cache Unbound refuses: deleted.
+echo 4 > "$STUB_STATE/ub.cached"; touch "$STUB_STATE/load-refuses"
+restart_wait
+[ ! -e "$D/run/cache.dump" ] && pass || fail "refused: deleted"
+new_log_has "cache: Unbound refused the saved cache; deleted it" && pass || fail "refused: logged"
+rm -f "$STUB_STATE/load-refuses"
+# A dump cut short (Unbound gone mid-way) never replaces a good file.
+echo 3 > "$STUB_STATE/ub.cached"; restart_wait
+cp "$D/run/cache.dump" "$TMP/cache.keep"; echo 5 > "$STUB_STATE/ub.cached"; touch "$STUB_STATE/dump-cut"
+grep -q '^msg ' "$TMP/cache.keep" && pass || fail "cut-short dump: a saved cache to keep"
+restart_wait
+cmp -s "$TMP/cache.keep" "$D/run/cache.dump" && pass || fail "cut-short dump: the good file kept"
+ls "$D"/run/cache.dump.tmp.* >/dev/null 2>&1 && fail "cut-short dump: nothing left over" || pass
+rm -f "$STUB_STATE/dump-cut"
+# Still starting (not answering): nothing to save, the file stays.
+cp "$D/run/cache.dump" "$TMP/cache.keep"
+grep -q '^msg ' "$TMP/cache.keep" && pass || fail "still starting: a saved cache to keep"
+echo 10 > "$STUB_STATE/start-delay"; kill "$(cat "$STUB_STATE/unbound.pid")"; sleep 1
+ctl restart >/dev/null
+cmp -s "$TMP/cache.keep" "$D/run/cache.dump" && pass || fail "still starting: the file stays"
+rm -f "$STUB_STATE/start-delay"
+wait_for 20 jump_present || fail "still starting: back"
+# An Unbound whose start has not loaded the saved cache (run/cache.loaded
+# names another) never saves over it: it would replace it with an empty one.
+cp "$D/run/cache.dump" "$TMP/cache.keep"; echo 1 > "$STUB_STATE/ub.cached"
+( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/daemon.sh"; . "$MOD/lib/cachesave.sh"
+  echo 1 > "$RUN/cache.loaded.x"; mv -f "$RUN/cache.loaded" "$RUN/cache.loaded.keep"; mv -f "$RUN/cache.loaded.x" "$RUN/cache.loaded"
+  cache_save; echo "rc=$?" > "$TMP/cs.rc"; mv -f "$RUN/cache.loaded.keep" "$RUN/cache.loaded" )
+assert_eq "not loaded: no save" "rc=1" "$(cat "$TMP/cs.rc")"
+cmp -s "$TMP/cache.keep" "$D/run/cache.dump" && pass || fail "not loaded: the file stays"
+ctl stop >/dev/null
+# In the network DNS fallback: nothing saved (answers from the network's
+# servers are not kept).
+export UNBOUND_HEALTH=1 UNBOUND_HEALTH_RETRY=1
+into_fallback
+cp "$D/run/cache.dump" "$TMP/cache.keep"; echo 6 > "$STUB_STATE/ub.cached"
+grep -q '^msg ' "$TMP/cache.keep" && pass || fail "fallback: a saved cache to keep"
+ctl stop >/dev/null
+cmp -s "$TMP/cache.keep" "$D/run/cache.dump" && pass || fail "fallback: nothing saved"
+unset UNBOUND_HEALTH UNBOUND_HEALTH_RETRY
+echo 3 > "$STUB_STATE/probe"; rm -f "$STUB_STATE/ub.health"
+# A crash: the next start loads the last periodic save.
+log_mark="$(wc -l < "$D/log/module.log")"
+UNBOUND_MAINT=2 UNBOUND_CACHE_SAVE=1 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+{ wait_for 10 new_log_has "unbound: running" && wait_for 10 jump_present; } || fail "crash: up"
+_t0="$(stat -c %Y "$D/run/cache.dump" 2>/dev/null)"; echo 5 > "$STUB_STATE/ub.cached"
+wait_for 10 eval '[ "$(stat -c %Y "$D/run/cache.dump" 2>/dev/null)" != "$_t0" ]' && pass || fail "periodic save"
+log_mark="$(wc -l < "$D/log/module.log")"
+kill -9 "$(cat "$STUB_STATE/unbound.pid")"
+{ wait_for 15 new_log_has "unbound: running" && wait_for 10 jump_present; } || fail "crash: back"
+assert_eq "crash: the last save loaded" 5 "$(cat "$STUB_STATE/ub.cached")"
+# Unchanged since the last save: not written again.
+_t1="$(stat -c %Y "$D/run/cache.dump")"; sleep 5
+assert_eq "periodic save skipped when nothing changed" "$_t1" "$(stat -c %Y "$D/run/cache.dump")"
+# Forgotten where answers must not come back.
+ctl stop >/dev/null; cache_up
+echo 3 > "$STUB_STATE/ub.cached"; restart_wait
+[ -e "$D/run/cache.dump" ] && pass || fail "forget: a saved cache first"
+ctl cache-clear >/dev/null
+[ ! -e "$D/run/cache.dump" ] && pass || fail "Clear DNS cache: saved cache deleted"
+# Turned off: applied without touching Unbound; nothing saved or loaded then.
+echo 3 > "$STUB_STATE/ub.cached"; restart_wait
+_m="$(calls_mark)"
+assert_contains "keep off: applied" '"applied":true' "$(ctl settings-apply CACHE_KEEP=0)"
+[ ! -e "$D/run/cache.dump" ] && pass || fail "keep off: saved cache deleted"
+calls_after "$_m" | grep -q '^unbound-control \(reload\|reload_keep_cache\|stop\)$' && fail "keep off: Unbound untouched" || pass
+echo 3 > "$STUB_STATE/ub.cached"; restart_wait
+[ ! -e "$D/run/cache.dump" ] && pass || fail "keep off: nothing saved at a stop"
+cp "$TMP/cache.keep" "$D/run/cache.dump"; restart_wait     # a file left from before
+assert_eq "keep off: nothing loaded" 0 "$(cat "$STUB_STATE/ub.cached")"
+ctl settings-apply CACHE_KEEP=1 >/dev/null
+# Rebind protection turned on: the saved cache goes, with a reload...
+rm -f "$D/run/cache.dump"; echo 3 > "$STUB_STATE/ub.cached"; restart_wait
+[ -e "$D/run/cache.dump" ] && pass || fail "rebind: a saved cache first"
+ctl settings-apply REBIND_PROTECT=1 >/dev/null
+[ ! -e "$D/run/cache.dump" ] && pass || fail "rebind on (reload): saved cache deleted"
+ctl settings-apply REBIND_PROTECT=0 >/dev/null
+# ...and with a restart (a list update under way), where the save before
+# the stop would otherwise write the old answers back.
+echo 3 > "$STUB_STATE/ub.cached"; restart_wait
+sh -c 'mkdir -p "$1/run/update.lock"; echo $$ > "$1/run/update.lock/pid"; sleep 30' ctl.sh "$D" & _holder=$!
+for _i in 1 2 3 4 5; do [ -f "$D/run/update.lock/pid" ] && break; sleep 1; done
+log_mark="$(wc -l < "$D/log/module.log")"
+assert_contains "rebind on (restart): applied" '"applied":true' "$(ctl settings-apply REBIND_PROTECT=1)"
+kill "$_holder" 2>/dev/null; wait "$_holder" 2>/dev/null; rm -rf "$D/run/update.lock"
+new_log_has "unbound: running" && pass || fail "rebind on (restart): restarted"
+[ ! -e "$D/run/cache.dump" ] && pass || fail "rebind on (restart): no saved cache"
+assert_eq "rebind on (restart): nothing loaded" 0 "$(cat "$STUB_STATE/ub.cached")"
+ctl settings-apply REBIND_PROTECT=0 >/dev/null
+# The troubleshooting report says what is saved.
+echo 2 > "$STUB_STATE/ub.cached"; restart_wait
+_dg="$(ctl diag)"
+assert_contains "diag: a saved cache section" "== saved cache" "$_dg"
+assert_contains "diag: its size and age" "saved cache: " "$_dg"
+# A saved cache the ageing does not understand (a new Unbound's format,
+# say): nothing loaded, the file deleted.
+echo 3 > "$STUB_STATE/ub.cached"; ctl stop >/dev/null
+sed -i 's/^END_RRSET_CACHE$/NEWTHING 1 2 3\nEND_RRSET_CACHE/' "$D/run/cache.dump"
+cache_up
+assert_eq "not understood: nothing loaded" 0 "$(cat "$STUB_STATE/ub.cached")"
+[ ! -e "$D/run/cache.dump" ] && pass || fail "not understood: deleted"
+new_log_has "cache: saved cache not understood; deleted it" && pass || fail "not understood: logged"
+# Saved by another Unbound version (a module update): not used.
+echo 3 > "$STUB_STATE/ub.cached"; restart_wait; ctl stop >/dev/null
+cp "$MOD/bin/BUILDINFO" "$TMP/BUILDINFO.keep"
+printf 'abi=x86_64\nunbound=9.9.9 openssl=3.5.9\n' > "$MOD/bin/BUILDINFO"
+cache_up
+assert_eq "another version: nothing loaded" 0 "$(cat "$STUB_STATE/ub.cached")"
+[ ! -e "$D/run/cache.dump" ] && pass || fail "another version: deleted"
+new_log_has "cache: saved by another Unbound version; not used" && pass || fail "another version: logged"
+cp "$TMP/BUILDINFO.keep" "$MOD/bin/BUILDINFO"
+# "Clear DNS cache" while Unbound is still starting (it cannot reload yet):
+# the saved cache goes all the same.
+echo 3 > "$STUB_STATE/ub.cached"; restart_wait
+[ -e "$D/run/cache.dump" ] && pass || fail "clear while starting: a saved cache first"
+echo 10 > "$STUB_STATE/start-delay"; kill "$(cat "$STUB_STATE/unbound.pid")"; sleep 1
+ctl cache-clear >/dev/null 2>&1
+[ ! -e "$D/run/cache.dump" ] && pass || fail "clear while starting: saved cache deleted"
+rm -f "$STUB_STATE/start-delay"
+wait_for 20 jump_present || fail "clear while starting: back"
+ctl stop >/dev/null
+rm -f "$D/run/cache.dump"; echo 0 > "$STUB_STATE/ub.cached"
 
 # --- module disabled in the manager -> daemon stops and restores ------------------
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &

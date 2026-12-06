@@ -1,7 +1,7 @@
 'use strict';
 
 const KEYS = ['RESOLVER', 'CACHE_SIZE', 'CACHE_MIN_TTL', 'CACHE_MAX_TTL', 'PREFETCH', 'SERVE_EXPIRED',
-  'THREADS', 'DNSSEC', 'DNSSEC_PERMISSIVE', 'QNAME_MIN', 'REBIND_PROTECT', 'UPSTREAM_IPV6',
+  'CACHE_KEEP', 'THREADS', 'DNSSEC', 'DNSSEC_PERMISSIVE', 'QNAME_MIN', 'REBIND_PROTECT', 'UPSTREAM_IPV6',
   'BLOCK_ANSWER', 'LOG_LEVEL', 'NETWORK_FALLBACK', 'NOTIFY'];
 
 const form = $('settings-form');
@@ -125,13 +125,13 @@ async function act(text, args, okText) {
 }
 
 // Settings only the supervisor reads apply without restarting Unbound.
-const NO_RESTART = ['NOTIFY'];
+const NO_RESTART = ['NOTIFY', 'CACHE_KEEP'];
 
 async function apply() {
   const c = changes();
   if (!c.length) return;
   const restart = c.some((kv) => !NO_RESTART.includes(kv.split('=')[0]));
-  await act(restart ? 'Applying… Unbound is restarting' : 'Saving…', ['settings-apply', ...c],
+  await act(restart ? 'Applying…' : 'Saving…', ['settings-apply', ...c],
     (r) => (r.applied ? 'Applied' : 'Saved; used when Unbound starts'));
 }
 
@@ -146,7 +146,7 @@ async function loadCustom() {
 async function saveCustom() {
   const text = $('custom-conf').value || '\n';
   const b64 = btoa(unescape(encodeURIComponent(text)));
-  const r = await act('Saving custom.conf… Unbound is restarting', ['custom-set', b64],
+  const r = await act('Saving custom.conf…', ['custom-set', b64],
     (r) => (r.applied ? 'custom.conf applied' : 'custom.conf saved'));
   // After a rollback this shows the restored file; a refused draft stays
   // in the editor, to be corrected.
@@ -169,7 +169,7 @@ function init() {
     () => act('Restoring the built-in trust anchor…', ['anchor-reset'], 'Built-in trust anchor restored'),
     { class: 'btn', text: 'Reset to built-in', armedText: 'Tap again to reset' }));
   $('defaults-slot').replaceWith(confirmButton('Restore all defaults',
-    () => act('Restoring defaults… Unbound is restarting', ['settings-reset'], 'All settings are back to their defaults'),
+    () => act('Restoring defaults…', ['settings-reset'], 'All settings are back to their defaults'),
     { class: 'btn', text: 'Restore all defaults', armedText: 'Tap again to restore' }));
   $('advanced').addEventListener('toggle', (e) => { if (e.target.open) loadCustom(); });
   $('custom-save').addEventListener('click', saveCustom);

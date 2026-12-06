@@ -200,8 +200,8 @@ say "encrypted forwarding (Quad9, DNS-over-TLS) and back"
 qa="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
 out="$(ctl settings-apply RESOLVER=quad9)"
 qb="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
-[ "${qb:-0}" -ge "${qa:-1}" ] && [ "${qa:-0}" -gt 0 ] && ok "query totals survive the restart ($qa -> $qb)" \
-    || bad "query totals dropped on restart ($qa -> $qb)"
+[ "${qb:-0}" -ge "${qa:-1}" ] && [ "${qa:-0}" -gt 0 ] && ok "query totals survive the change ($qa -> $qb)" \
+    || bad "query totals dropped on the change ($qa -> $qb)"
 echo "$out" | grep -q '"applied":true' && ok "switched to Quad9" || bad "switch to Quad9: $out"
 q0="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
 wait_until 30 "resolves through Quad9 over TLS" resolves www.wikimedia.org
@@ -212,6 +212,28 @@ dot="$(sh_dev "cat /proc/net/tcp /proc/net/tcp6" | awk '$3 ~ /:0355$/ && $8 == 3
 out="$(ctl settings-apply RESOLVER=recursive)"
 echo "$out" | grep -q '"applied":true' && ok "back to recursive" || bad "back to recursive: $out"
 wait_until 30 "resolves recursively again" resolves www.mozilla.org
+
+say "DNSSEC off and on again (a settings reload that changes Unbound's modules)"
+pid0="$(ctl status | sed -n 's/.*"pid":\([0-9]*\).*/\1/p')"
+out="$(ctl settings-apply DNSSEC=0)"
+echo "$out" | grep -q '"applied":true' && ok "DNSSEC off" || bad "DNSSEC off: $out"
+wait_until 30 "resolves with DNSSEC off" resolves www.mozilla.org
+out="$(ctl settings-apply DNSSEC=1)"
+echo "$out" | grep -q '"applied":true' && ok "DNSSEC on again" || bad "DNSSEC on again: $out"
+wait_until 30 "resolves with DNSSEC on again" resolves www.wikimedia.org
+pid1="$(ctl status | sed -n 's/.*"pid":\([0-9]*\).*/\1/p')"
+[ -n "$pid0" ] && [ "$pid1" = "$pid0" ] && ok "the same Unbound throughout: reloaded, not restarted" \
+    || bad "Unbound restarted for DNSSEC ($pid0 -> $pid1)"
+
+say "the cache kept across a restart"
+# The lookups just above are in the cache: saved at the stop, loaded at the
+# start (the bundled Unbound's own dump format, aged and loaded back).
+n0="$(sh_dev "wc -l < /data/adb/unbound/log/module.log" | tr -dc 0-9)"
+ctl restart >/dev/null
+# Only what this restart logged counts.
+cache_kept() { sh_dev "tail -n +$(( ${n0:-0} + 1 )) /data/adb/unbound/log/module.log" | grep -q 'cache: [1-9][0-9]* answers kept from '; }
+wait_until 30 "saved cache loaded at the start" cache_kept
+wait_until 30 "redirect back after the restart" redirect_active
 
 say "trust anchor"
 out="$(ctl anchor-update)"

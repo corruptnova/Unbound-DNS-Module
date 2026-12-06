@@ -8,7 +8,9 @@
 # The cache holds $STUB_STATE/ub.cached answers until a plain "reload".
 # Like the real one, a reload answers "ok" before Unbound reads its
 # configuration; one it cannot load (see the fake unbound) then ends it, as
-# does any reload while $STUB_STATE/reload-dies exists (once).
+# does any reload while $STUB_STATE/reload-dies exists (once). A config it
+# refuses (BROKEN in custom.conf, $STUB_STATE/fail-if) is logged like the
+# fake unbound's start does.
 shift 2   # -c CONF
 # "stats" is logged once it has zeroed the counters, so a test that waits
 # for that line can set new ones without them being zeroed after.
@@ -26,6 +28,17 @@ unloadable() {
     if [ -f "$STUB_STATE/restart-on-reload" ]; then
         rm -f "$STUB_STATE/restart-on-reload"
         sh "$UNBOUND_MODDIR/ctl.sh" restart >/dev/null 2>&1
+    fi
+    _ul="$UNBOUND_DATA/log/unbound.log"
+    if grep -q BROKEN "$UNBOUND_DATA/custom.conf" 2>/dev/null; then
+        echo "/data/adb/unbound/custom.conf:1: error: syntax error" >> "$_ul"
+        kill -9 "$pid"; rm -f "$STUB_STATE/unbound.pid"
+        return 0
+    fi
+    if [ -s "$STUB_STATE/fail-if" ] && grep -q "$(cat "$STUB_STATE/fail-if")" "$UNBOUND_DATA/options.conf" 2>/dev/null; then
+        echo "/data/adb/unbound/options.conf: error: value out of range" >> "$_ul"
+        kill -9 "$pid"; rm -f "$STUB_STATE/unbound.pid"
+        return 0
     fi
     _bl="$UNBOUND_DATA/blocklist.conf"
     if grep -q '"too-big.example\."' "$_bl" 2>/dev/null || { [ -f "$STUB_STATE/max-zones" ] \
@@ -70,5 +83,34 @@ case "$1" in
     forward_add) up && { shift; echo "$*" > "$STUB_STATE/ub.forward"; } && echo ok ;;
     forward_remove) up && [ ! -f "$STUB_STATE/forward-remove-fails" ] && rm -f "$STUB_STATE/ub.forward" && echo ok ;;
     insecure_remove|flush_zone|flush_negative|set_option) up && echo ok ;;
+    # The cache as text: answer I has 300 x I seconds left. With
+    # $STUB_STATE/dump-cut, Unbound goes before the dump's EOF line.
+    dump_cache)
+        up || exit 1
+        echo START_RRSET_CACHE
+        i=1; while [ "$i" -le "$c" ]; do
+            printf ';rrset %s 1 0 8 0\nn%s.example.\t%s\tIN\tA\t192.0.2.%s\n' "$((300 * i))" "$i" "$((300 * i))" "$i"
+            i=$((i + 1))
+        done
+        echo END_RRSET_CACHE
+        echo START_MSG_CACHE
+        i=1; while [ "$i" -le "$c" ]; do
+            printf 'msg n%s.example. IN A 33152 1 %s 0 1 0 0 -1\nn%s.example. IN A 0\n' "$i" "$((300 * i))" "$i"
+            i=$((i + 1))
+        done
+        echo END_MSG_CACHE
+        [ -f "$STUB_STATE/dump-cut" ] && exit 1
+        echo EOF ;;
+    # What it read is kept in $STUB_STATE/loaded; refused with
+    # $STUB_STATE/load-refuses, or without the EOF line.
+    load_cache)
+        up || exit 1
+        cat > "$STUB_STATE/loaded"
+        if [ -f "$STUB_STATE/load-refuses" ] || [ "$(tail -n 1 "$STUB_STATE/loaded")" != EOF ]; then
+            echo "error load failed"; exit 1
+        fi
+        grep -c '^msg ' "$STUB_STATE/loaded" > "$STUB_STATE/ub.cached.new"
+        mv -f "$STUB_STATE/ub.cached.new" "$STUB_STATE/ub.cached"
+        echo ok ;;
     *) exit 1 ;;
 esac

@@ -66,6 +66,12 @@ custom_locked() {
 # sets a locked option ($RUN/custom.refused says which, for status).
 write_main_conf() {
     cp -f "$MODDIR/conf/unbound.conf" "$CONF"
+    # A reload reads custom.conf as the Unbound user: readable to it, even
+    # after an edit by hand as root.
+    if [ -f "$DATA/custom.conf" ]; then
+        chown 0:"$UB_UID" "$DATA/custom.conf" 2>/dev/null
+        chmod 0640 "$DATA/custom.conf"
+    fi
     _cl="$(custom_locked "$DATA/custom.conf")"
     if [ -n "$_cl" ]; then
         sed -i '/^include: "[^"]*\/custom\.conf"$/d' "$CONF"
@@ -171,6 +177,24 @@ private_dns_restore() {
 
 # --- Unbound process ------------------------------------------------------------
 
+# ublog_mark: where Unbound's log ends now, for ublog_since.
+ublog_mark() { : >> "$UBLOG"; echo $(( $(wc -c < "$UBLOG") + 1 )); }
+
+# ublog_since MARK: the lines Unbound has logged since ublog_mark gave MARK.
+ublog_since() { tail -c +"$1" "$UBLOG" 2>/dev/null | grep -v '^[[:space:]]*$'; }
+
+# listen_lines: what in runtime.conf decides where Unbound listens: its
+# addresses, and do-ip6 (with "no", it does not listen on ::1 either).
+listen_lines() { grep -E '^[[:space:]]*(interface|do-ip6):' "$DATA/runtime.conf" 2>/dev/null; }
+
+# listen_changed: runtime.conf would have Unbound listen otherwise than the
+# running one started with, or that is not known. Only a start opens
+# addresses; a reload does not.
+listen_changed() {
+    [ -f "$RUN/unbound.listen" ] || return 0
+    [ "$(listen_lines)" != "$(cat "$RUN/unbound.listen")" ]
+}
+
 # start_unbound: launch in the foreground mode under us and wait until it
 # answers on the control socket. Blocklist loading can take a while.
 start_unbound() {
@@ -179,11 +203,11 @@ start_unbound() {
     rm -f "$RUN/cache.max"      # the cache's limit, read again from this run
     # Unbound logs to stderr (see unbound.conf). Only what this start wrote
     # is looked at when it fails.
-    : >> "$UBLOG"
-    _mark=$(( $(wc -c < "$UBLOG") + 1 ))
+    _mark="$(ublog_mark)"
     # The blocklist this start reads, kept as the last one loaded once it
     # answers (whatever replaces blocklist.conf meanwhile).
     blocklist_keep blocklist.starting
+    listen_lines > "$RUN/unbound.listen"
     "$BIN/unbound" -d -c "$CONF" >> "$UBLOG" 2>&1 &
     _ub=$!
     echo "$_ub" > "$RUN/unbound.pid"
@@ -191,7 +215,15 @@ start_unbound() {
     while [ "$_t" -lt "${UNBOUND_START_TIMEOUT:-90}" ]; do
         if ! alive "$_ub"; then
             wait "$_ub" 2>/dev/null
-            _out="$(tail -c +"$_mark" "$UBLOG" | grep -v '^[[:space:]]*$')"
+            # Stopped on purpose (a restart asked for meanwhile, as when
+            # settings apply): no failure, for status or for the waiting
+            # settings change to take for its own.
+            if [ "$(cat "$RUN/unbound.stopped" 2>/dev/null)" = "$_ub" ]; then
+                log "unbound: stopped while starting"
+                rm -f "$RUN/unbound.pid" "$RUN/blocklist.starting" "$RUN/blocklist.starting.count"
+                return 1
+            fi
+            _out="$(ublog_since "$_mark")"
             log "unbound: failed to start: $(printf '%s\n' "$_out" | tail -n 3 | tr '\n' ' ')"
             # Kept until a start succeeds, for status and rollback messages.
             # Replaced in one step so a status read never sees it empty.
@@ -210,6 +242,7 @@ start_unbound() {
             fi
             mv -f "$RUN/blocklist.starting.count" "$BLOCK_GOOD.count" 2>/dev/null
             rm -f "$RUN/blocklist.starting"
+            cache_load                      # before the redirect is back
             return 0
         fi
         sleep 1
@@ -355,6 +388,7 @@ stop_unbound() {
         # take its end for a configuration it could not load.
         echo "$_ub" > "$RUN/unbound.stopped"
         stats_bank
+        cache_save                          # loaded back at the next start
         ubctl stop >/dev/null 2>&1 || kill "$_ub" 2>/dev/null
         _t=0
         while alive "$_ub" && [ "$_t" -lt 10 ]; do sleep 1; _t=$((_t + 1)); done
@@ -436,6 +470,13 @@ apply_timeout() {
     _at="${UNBOUND_APPLY_TIMEOUT:-30}"
     [ -f "$RUN/health.error" ] && _at=$((_at + 3 * ${UNBOUND_PROBE_TIMEOUT:-10}))
     echo "$_at"
+}
+
+# look_timeout: seconds one health look may take at the most. The longest
+# is in the network DNS fallback: the test Unbound's start and two probes
+# of it, then two probes of the network's servers.
+look_timeout() {
+    echo $(( ${UNBOUND_TEST_START_TIMEOUT:-10} + 4 * ${UNBOUND_PROBE_TIMEOUT:-10} ))
 }
 
 # redirect_settled: with Unbound up, the redirect is as it should be: on, off
@@ -938,7 +979,7 @@ daemon_main() {
     rm -f "$RUN/stop"
     _stop=0
     trap '_stop=1' TERM INT
-    trap ':' USR1                       # "something changed": look now
+    trap '_woken=1' USR1                # "something changed": look now
     trap ':' CHLD                       # Unbound or a list update exited: look now
     log "daemon: started ($(module_version), unbound $(unbound_version))"
     _ms_shown="Starting"; _ms_res=""
@@ -969,9 +1010,11 @@ daemon_main() {
     _sf_last=""; _sf_count=0
     watch_start
     uptime_now; _next_maint="$_now"
+    _cs_next=$((_now + ${UNBOUND_CACHE_SAVE:-1800})); _cs_count=""
     _h_next=$((_now + ${UNBOUND_HEALTH:-60})); _h_quiet=0
     _h_netlook=0; _h_netkey=""; _h_said=""; _h_tusaid=""
     while [ "$_stop" = 0 ] && [ ! -f "$RUN/stop" ] && ! module_off; do
+        _woken=0                                # this pass looks at everything
         uptime_now
         _maint=0
         if [ "$_now" -ge "$_next_maint" ]; then
@@ -1038,6 +1081,11 @@ daemon_main() {
         fi
 
         [ "$_maint" = 1 ] && lists_late_check
+        # Settings applied with a reload (ctl.sh): the resolver now in use.
+        if [ -f "$RUN/settings.reloaded" ]; then
+            rm -f "$RUN/settings.reloaded"
+            _ms_res="$(resolver_label "$(opt RESOLVER)")"
+        fi
         module_status_line
         if [ "$_ms" != "$_ms_shown" ]; then
             module_status "$_ms"
@@ -1048,6 +1096,7 @@ daemon_main() {
         if [ "$_maint" = 1 ]; then
             rotate_logs
             stats_bank
+            cache_tick
         fi
 
         # Checked just before sleeping: a child that exited during this pass
@@ -1060,7 +1109,9 @@ daemon_main() {
         fi
 
         # Sleep until the next poll, a retry is due, a signal arrives or a
-        # child exits, whichever comes first.
+        # child exits, whichever comes first. Not at all when woken during
+        # this pass (a long health look, say): that wake would be lost.
+        [ "$_woken" = 1 ] && continue
         _wait="$_poll"
         if ! child_alive; then
             uptime_now

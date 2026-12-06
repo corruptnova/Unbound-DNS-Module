@@ -58,6 +58,8 @@
           <span class="switch"><input type="checkbox" name="PREFETCH"><span></span></span></label>
         <label class="toggle"><span>Answer from expired cache on slow links<span class="muted small block">Serve stale (RFC 8767) when an answer takes over 1.8 s.</span></span>
           <span class="switch"><input type="checkbox" name="SERVE_EXPIRED"><span></span></span></label>
+        <label class="toggle"><span>Keep the cache across restarts<span class="muted small block">Saved to the phone (root only) and loaded at start, so lookups after a reboot are fast.</span></span>
+          <span class="switch"><input type="checkbox" name="CACHE_KEEP"><span></span></span></label>
       </section>
 
       <section class="card" aria-labelledby="perf-title">
@@ -144,7 +146,7 @@
   <div class="overlay" id="busy" hidden>
     <div class="overlay-box" role="status" aria-live="polite">
       <div class="spinner" aria-hidden="true"></div>
-      <div id="busy-text">Restarting Unbound…</div>
+      <div id="busy-text">Applying…</div>
     </div>
   </div>
 

@@ -4,6 +4,18 @@ Notes for module revisions. Releases list the bundled versions on top of
 these notes. Keep each entry to a line or two about what changed for the
 user; the how and why belong in the commit message.
 
+## Unreleased
+
+- The DNS cache is kept across restarts and reboots (Settings → Cache →
+  Keep the cache across restarts).
+- Saving settings no longer empties the DNS cache, and apps no longer
+  bypass the blocklist while they apply.
+- Fix: settings saved while Unbound was still starting are applied, not
+  rolled back as "Not applied".
+- Fix: turning the redirect on or off during a slow health check takes
+  effect as soon as the check ends, not up to 30 s later, and the Action
+  button then says how it ended.
+
 ## v1.26.2-r15
 
 - Fix: Unbound failing to start once (as when memory is short for a moment

@@ -19,6 +19,7 @@ UNBOUND_MODDIR="${UNBOUND_MODDIR:-$(cd "${0%/*}" && pwd)}"
 . "$LIB_DIR/settings.sh"
 . "$LIB_DIR/daemon.sh"
 . "$LIB_DIR/fallback.sh"
+. "$LIB_DIR/cachesave.sh"
 umask 022
 
 usage() {
@@ -167,7 +168,7 @@ APPLY_FILES="$SETTINGS $FORWARDERS $DATA/custom.conf"   # plus root.key, see bel
 # backup_files: keep what a change may change, to put it back if Unbound
 # does not come up with it.
 backup_files() {
-    _oldblock="$(opt BLOCK_ANSWER)"
+    _oldblock="$(opt BLOCK_ANSWER)"; _oldrebind="$(opt REBIND_PROTECT)"
     rm -rf "$RUN/backup"; mkdir -p "$RUN/backup"
     for _f in $APPLY_FILES; do
         if [ -f "$_f" ]; then cp -p "$_f" "$RUN/backup/${_f##*/}"
@@ -193,6 +194,42 @@ regenerate() {
     return 0
 }
 
+# apply_reload: have the running Unbound read the changed files again,
+# keeping its cache, as a list update does; a restart would empty it.
+# Unbound empties the cache itself where the change needs it (a new cache
+# size or thread count). Turning rebind protection on empties it too:
+# private addresses cached before must not be served. Returns 0 once
+# Unbound has loaded them; 1 when it did not survive the reload, with what
+# it logged in $_err; 2 when a start is the way: Unbound is not answering
+# (still starting, say), it would listen elsewhere (only a start opens
+# addresses), a list update is under way (it reloads Unbound itself, and
+# takes a restart for "stopped on purpose"), or Unbound was not up for it.
+apply_reload() {
+    _err=""
+    { unbound_running && ubctl status >/dev/null 2>&1; } || return 2
+    listen_changed && return 2
+    lock update || return 2                 # no list update starts meanwhile either
+    write_main_conf                         # custom.conf in or out, as a start does
+    _rlf=""
+    [ -n "${_rebind_on:-}" ] && _rlf=fresh
+    stats_bank                              # a reload zeroes Unbound's counters
+    _rlm="$(ublog_mark)"
+    reload_unbound ${_rlf:+"$_rlf"}; _rlr=$?
+    case "$_rlr" in
+        0)
+            blocklist_keep blocklist.good
+            rm -f "$RUN/cache.max"          # its limit may have changed
+            # Unbound could not resolve: ask again at once, with these.
+            [ -f "$RUN/health.error" ] && touch "$RUN/recheck"
+            : > "$RUN/settings.reloaded"    # the supervisor shows the resolver
+            wake_daemon ;;
+        1)
+            _err="$(ublog_since "$_rlm" | tail -n 2 | tr '\n' ' ')"; _err="${_err% }" ;;
+    esac
+    unlock update
+    return "$_rlr"
+}
+
 # apply_with_rollback WHAT: the caller has backed up and changed files.
 # Prints a JSON result; on failure the previous files are restored. The
 # blocklist is rebuilt when the answer for blocked names changed (and again
@@ -201,23 +238,34 @@ apply_with_rollback() {
     _rebuild=0
     [ "$(opt BLOCK_ANSWER)" != "$_oldblock" ] && _rebuild=1
     regenerate
+    # Rebind protection turned on: private addresses answered before must
+    # not come back, from memory (a plain reload empties it) or from the
+    # saved cache; nor may a restart's stop save them again.
+    _rebind_on=""
+    if [ "${_oldrebind:-0}" != 1 ] && [ "$(opt REBIND_PROTECT)" = 1 ]; then
+        _rebind_on=1; cache_forget; _cache_nosave=1
+    fi
     if ! daemon_running; then
         rm -rf "$RUN/backup"
         log "settings: saved ($1); used when Unbound next starts"
         printf '{"ok":true,"applied":false}\n'
         return 0
     fi
-    if restart_unbound_wait failfast; then
+    apply_reload; _ar=$?
+    if [ "$_ar" = 0 ] || { [ "$_ar" = 2 ] && restart_unbound_wait failfast; }; then
         rm -rf "$RUN/backup"
         log "settings: applied ($1)"
         printf '{"ok":true,"applied":true}\n'
         return 0
     fi
-    _err="$(cat "$RUN/start_error" 2>/dev/null)"
+    [ "$_ar" = 1 ] || _err="$(cat "$RUN/start_error" 2>/dev/null)"
     log "settings: $1 failed: ${_err:-Unbound did not answer}; restoring the previous settings"
     restore_files
     regenerate
-    restart_unbound_wait failfast || log "settings: Unbound did not come back after restoring; see the log"
+    # After a reload Unbound did not survive, the supervisor may be starting
+    # it with the files that failed: that start failing says nothing of these.
+    _rbf=failfast; [ "$_ar" = 1 ] && _rbf=""
+    restart_unbound_wait ${_rbf:+"$_rbf"} || log "settings: Unbound did not come back after restoring; see the log"
     rm -rf "$RUN/backup"
     printf '{"ok":false,"error":"%s"}\n' "$(json_esc "Not applied: ${_err:-Unbound did not answer with these settings}. The previous settings are back.")"
     return 1
@@ -269,13 +317,15 @@ _setting_save() {
 }
 
 _do_settings_apply() {
-    # Only read by the supervisor: saved without restarting Unbound.
+    # Only read by the supervisor and this script: saved without touching
+    # Unbound.
     _sup_only=1
     for _kv in "$@"; do
-        case "${_kv%%=*}" in NOTIFY) ;; *) _sup_only=0 ;; esac
+        case "${_kv%%=*}" in NOTIFY|CACHE_KEEP) ;; *) _sup_only=0 ;; esac
     done
     if [ "$_sup_only" = 1 ]; then
         for _kv in "$@"; do _setting_save "${_kv%%=*}" "${_kv#*=}"; done
+        [ "$(opt CACHE_KEEP)" = 1 ] || cache_forget
         log "settings: applied ($*)"
         printf '{"ok":true,"applied":true}\n'
         return 0
@@ -290,6 +340,7 @@ _do_settings_apply() {
         fi
         _setting_save "$_k" "$_v"
     done
+    [ "$(opt CACHE_KEEP)" = 1 ] || cache_forget
     apply_with_rollback "$*"
 }
 
@@ -449,6 +500,8 @@ cmd_diag() {
     fi
     _sec "module log (last 40)"
     tail -n 40 "$MODLOG" 2>/dev/null
+    _sec "saved cache"
+    cache_saved_info
     _sec "unbound log (last 40)"
     tail -n 40 "$UBLOG" 2>/dev/null
     if [ -f "$RUN/test-unbound.log" ]; then
@@ -463,10 +516,12 @@ cmd_diag() {
 # configuration and zeroes the counters, which are saved first. Queries wait
 # for it, a moment with big blocklists.
 _do_cache_clear() {
+    cache_forget                        # the saved one goes, whatever happens next
     unbound_running || die "Unbound is not running"
     stats_bank
     ubctl reload >/dev/null 2>&1 || die "Unbound did not reload"
     netdns_reloaded
+    cache_forget                        # nor does the saved one come back
     rm -f "$RUN/cache.max"
     log "cache: cleared"
     printf '{"ok":true}\n'
@@ -484,8 +539,10 @@ cmd_redirect() {
     [ "$_want" = 1 ] && [ -f "$RUN/health.error" ] && touch "$RUN/recheck"
     if daemon_running; then
         wake_daemon
+        # Through a health look under way or asked for, then a pass.
+        _lim=$(( $(look_timeout) + 10 ))
         _t=0
-        while [ "$_t" -lt "$(( ${UNBOUND_PROBE_TIMEOUT:-10} + 10 ))" ]; do
+        while [ "$_t" -lt "$_lim" ]; do
             if redirect_active; then _is=1; else _is=0; fi
             # Asked to look again (above): wait for that look too.
             [ "$_is" = "$_want" ] && { [ "$_want" = 0 ] || [ ! -f "$RUN/recheck" ]; } && break
@@ -496,10 +553,11 @@ cmd_redirect() {
             sleep 1; _t=$((_t + 1))
         done
     fi
-    if redirect_active; then
+    # Held off: the supervisor takes the redirect away in the same pass.
+    if [ "$_want" = 1 ] && [ -f "$RUN/bypass" ]; then echo "redirect: held off"
+    elif redirect_active; then
         if [ -f "$RUN/netdns" ]; then echo "redirect: on, network DNS fallback (Unbound cannot resolve here)"
         else echo "redirect: on"; fi
-    elif [ "$_want" = 1 ] && [ -f "$RUN/bypass" ]; then echo "redirect: held off"
     else echo "redirect: off"; fi
 }
 

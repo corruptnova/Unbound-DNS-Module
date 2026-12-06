@@ -3,6 +3,7 @@
 # as if the phone had no memory for it, on a blocklist blocking
 # too-big.example or with more blocks than $STUB_STATE/max-zones; otherwise
 # "serves" until killed. $STUB_STATE/start-delay: seconds before it answers.
+# $STUB_STATE/fail-if: a pattern; an options.conf matching it is refused.
 # $STUB_STATE/start-fails N: the next N starts fail for a passing reason
 # (its port not free yet), whatever the blocklist.
 # Started with test.conf, it is the network DNS fallback's test Unbound: it
@@ -40,7 +41,7 @@ if [ "$test" = 1 ]; then
 else
     [ -f "$STUB_STATE/start-delay" ] && sleep "$(cat "$STUB_STATE/start-delay")"
 fi
-if [ -n "${STUB_UNBOUND_FAIL_IF:-}" ] && grep -q "$STUB_UNBOUND_FAIL_IF" "$UNBOUND_DATA/options.conf" 2>/dev/null; then
+if [ -s "$STUB_STATE/fail-if" ] && grep -q "$(cat "$STUB_STATE/fail-if")" "$UNBOUND_DATA/options.conf" 2>/dev/null; then
     echo "/data/adb/unbound/options.conf: error: value out of range" >&2
     exit 1
 fi
@@ -53,7 +54,7 @@ if [ "$test" = 1 ]; then
 fi
 rm -f "$STUB_STATE/ub.forward"   # a new Unbound has the configured upstream
 echo $$ > "$STUB_STATE/unbound.pid"
-for k in queries hits miss servfail; do echo 0 > "$STUB_STATE/ub.$k"; done   # a fresh start counts from zero
+for k in queries hits miss servfail cached; do echo 0 > "$STUB_STATE/ub.$k"; done   # a fresh start: counters and cache empty
 if [ -f "$STUB_STATE/ub.health" ]; then
     echo '0 0' > "$STUB_STATE/ub.health.new" && mv -f "$STUB_STATE/ub.health.new" "$STUB_STATE/ub.health"
 fi
