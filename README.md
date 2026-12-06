@@ -27,6 +27,7 @@ behind on security fixes.
   without DNSSEC, until it can resolve again. If those fail too, apps use
   the network's DNS without blocking. The module list, the WebUI and a
   notification say so, and Settings can turn this off.
+- **Cache kept across restarts and reboots;** Settings can turn it off.
 - **Blocklists:**
   - downloaded lists in hosts, domain, adblock, dnsmasq or Unbound format,
     refreshed daily;

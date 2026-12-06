@@ -309,6 +309,24 @@ function check(name, ok, detail = '') {
         await page.waitForFunction(() => document.getElementById('toast').textContent === 'Applied', null, { timeout: 30000 });
         check('notifications back on', !settingsFile().includes('NOTIFY='));
 
+        // Keeping the cache across restarts: read by the module, not Unbound,
+        // so it too is saved without touching Unbound.
+        check('keep the cache is on by default', await page.isChecked('input[name=CACHE_KEEP]'));
+        pidBefore = ubPid();
+        await page.evaluate(() => { window.busyTexts = []; });
+        await page.uncheck('input[name=CACHE_KEEP]');
+        await clearToast();
+        await page.click('#apply-btn');
+        await page.waitForFunction(() => document.getElementById('toast').textContent === 'Applied', null, { timeout: 30000 });
+        check('keep the cache turned off', settingsFile().includes('CACHE_KEEP=0'));
+        check('says saving for it', (await page.evaluate(() => window.busyTexts)).includes('Saving…'));
+        check('Unbound untouched for it', ubPid() === pidBefore);
+        await page.check('input[name=CACHE_KEEP]');
+        await clearToast();
+        await page.click('#apply-btn');
+        await page.waitForFunction(() => document.getElementById('toast').textContent === 'Applied', null, { timeout: 30000 });
+        check('keep the cache back on', !settingsFile().includes('CACHE_KEEP='));
+
         await page.check('input[name=RESOLVER][value=custom]');
         check('custom server box shown', await page.isVisible('#forwarders'));
         await page.fill('#forwarders', '1.2.3.4');

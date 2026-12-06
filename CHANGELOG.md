@@ -6,6 +6,8 @@ user; the how and why belong in the commit message.
 
 ## Unreleased
 
+- The DNS cache is kept across restarts and reboots (Settings → Cache →
+  Keep the cache across restarts).
 - Saving settings no longer empties the DNS cache, and apps no longer
   bypass the blocklist while they apply.
 - Fix: settings saved while Unbound was still starting are applied, not

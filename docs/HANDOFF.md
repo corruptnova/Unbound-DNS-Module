@@ -31,11 +31,18 @@ for what the module does; this file is about where things stand.
   a restart, the update lock is held during the reload, custom.conf made
   readable to Unbound). `CHANGELOG.md` has all of it under `## Unreleased`.
   Not on main, not released.
-- **Next, agreed with the owner:** keeping the cache across reboots
-  (`unbound-control dump_cache` / `load_cache`), its own design first.
-  Facts found: dump skips expired answers; load restarts each answer's
-  countdown (`daemon/cachedump.c`), so the module must age them by the
-  time since saving; `run/` survives reboots.
+- **Then, on the branch: the cache kept across restarts and reboots**
+  (design `docs/superpowers/specs/2026-12-06-keep-cache-across-restarts-design.md`,
+  owner-approved). `module/lib/cachesave.sh` saves Unbound's
+  `dump_cache` to `run/cache.dump` at every stop on purpose and every 30
+  minutes, and loads it at each start through `module/lib/cacheage.awk`,
+  which ages every TTL by the time since the save (`load_cache` restarts
+  countdowns). Setting `CACHE_KEEP` (default on). Forgotten on "Clear DNS
+  cache", rebind protection on, or the setting off. Only the Unbound that
+  went through the load saves (`run/cache.loaded`).
+- **Next, asked by the owner:** trim README.md for end users (one or two
+  lines per feature; implementation detail moved to `docs/`; fold in the
+  README edits waiting below).
 - No open pull requests. No scheduled tasks or PR subscriptions are left
   running from this session.
 

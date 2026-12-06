@@ -1,7 +1,7 @@
 'use strict';
 
 const KEYS = ['RESOLVER', 'CACHE_SIZE', 'CACHE_MIN_TTL', 'CACHE_MAX_TTL', 'PREFETCH', 'SERVE_EXPIRED',
-  'THREADS', 'DNSSEC', 'DNSSEC_PERMISSIVE', 'QNAME_MIN', 'REBIND_PROTECT', 'UPSTREAM_IPV6',
+  'CACHE_KEEP', 'THREADS', 'DNSSEC', 'DNSSEC_PERMISSIVE', 'QNAME_MIN', 'REBIND_PROTECT', 'UPSTREAM_IPV6',
   'BLOCK_ANSWER', 'LOG_LEVEL', 'NETWORK_FALLBACK', 'NOTIFY'];
 
 const form = $('settings-form');
@@ -125,7 +125,7 @@ async function act(text, args, okText) {
 }
 
 // Settings only the supervisor reads apply without restarting Unbound.
-const NO_RESTART = ['NOTIFY'];
+const NO_RESTART = ['NOTIFY', 'CACHE_KEEP'];
 
 async function apply() {
   const c = changes();
