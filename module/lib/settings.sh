@@ -49,12 +49,17 @@ setting_valid() {
 
 is_setting_key() { case " $SETTING_KEYS " in *" $1 "*) return 0 ;; esac; return 1; }
 
-# valid_forwarder "addr[@port]#tls-name": IPv4 or IPv6 address, optional
-# port, and the TLS name the server's certificate must carry.
+# valid_forwarder "addr[@port]#tls-name": IPv4 (each part 0-255, no
+# leading zeros, as Unbound reads it) or IPv6 address, optional port
+# (1-65535), and the TLS name the server's certificate must carry.
 valid_forwarder() {
     no_newline "$1" || return 1
     printf '%s\n' "$1" | grep -Eq \
-        '^([0-9]{1,3}(\.[0-9]{1,3}){3}|[0-9A-Fa-f]{0,4}(:[0-9A-Fa-f]{0,4}){2,7})(@[0-9]{1,5})?#[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$'
+        '^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}|[0-9A-Fa-f]{0,4}(:[0-9A-Fa-f]{0,4}){2,7})(@[0-9]{1,5})?#[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$' \
+        || return 1
+    case "$1" in
+        *@*#*) _vfp="${1#*@}"; _vfp="${_vfp%%#*}"; [ "$_vfp" -ge 1 ] && [ "$_vfp" -le 65535 ] ;;
+    esac
 }
 
 # Encrypted (DNS-over-TLS) resolvers offered in the installer and WebUI.

@@ -120,7 +120,20 @@ function renderStatus(s) {
   }
 }
 
-async function refreshStatus() {
+// One status read at a time: a slow one (a big blocklist loading) is not
+// joined by the next poll's. A refresh asked for meanwhile reads again once
+// it ends.
+let statusRead = null;
+let statusAgain = false;
+function refreshStatus() {
+  if (statusRead) { statusAgain = true; return statusRead; }
+  statusRead = (async () => {
+    do { statusAgain = false; await readStatus(); } while (statusAgain);
+  })().finally(() => { statusRead = null; });
+  return statusRead;
+}
+
+async function readStatus() {
   try {
     const s = await ctlJson('status');
     const prev = state.status;
@@ -340,7 +353,7 @@ function init() {
 
   refreshStatus();
   refreshLists();
-  setInterval(() => { if (!document.hidden && !state.busy) refreshStatus(); }, 3000);
+  setInterval(() => { if (!document.hidden && !state.busy && !statusRead) refreshStatus(); }, 3000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshStatus(); });
 }
 

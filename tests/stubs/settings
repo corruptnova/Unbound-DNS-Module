@@ -1,8 +1,10 @@
 #!/bin/sh
 # Fake Android "settings": settings get|put|delete global KEY [VALUE]
 d="$STUB_STATE/settings"; mkdir -p "$d"
+# $STUB_STATE/settings-delay: seconds each "get" takes (a slow phone).
 case "$1" in
-    get) cat "$d/$3" 2>/dev/null || echo null ;;
+    get) [ -f "$STUB_STATE/settings-delay" ] && sleep "$(cat "$STUB_STATE/settings-delay")"
+         cat "$d/$3" 2>/dev/null || echo null ;;
     put) printf '%s\n' "$4" > "$d/$3" ;;
     delete) rm -f "$d/$3" ;;
 esac

@@ -186,6 +186,32 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
   off is untested; the fallback settings test checks the redirect only at
   the end.
 
+### Second review list (2026-12-06), as checked against the code
+
+Fixed, test-first: `dropexec run` closes every inherited descriptor above
+3 (3 is how callers hand over a file, so not `close_range(3, ...)` as
+suggested) and its own descriptor of PROG unless PROG is a `#!` script;
+`custom-set` stages to `run/custom.new.$$`, so a second call cannot swap
+the text a first one checked; `valid_forwarder` takes IPv4 parts 0-255
+without leading zeros and ports 1-65535; the captive portal app is exempt
+for every user (`/data/user/N/PKG`); the WebUI reads status one at a time.
+
+Not changed, with the reason:
+- `dropexec run` passes root's environment on: root chose it, it holds
+  nothing the user could not see anyway, and `cmd` may need Android's
+  variables.
+- `dropexec probe .`: nothing asks for the root name.
+- Lock order apply then update: every wait has a time limit and nothing
+  takes them the other way round; the USR1 window was M6, fixed
+  (`_woken`).
+- "Rejects one-letter TLS names": it does not (`1.1.1.1#a` passes, tested).
+- `eval` in `problem_tick`: `$_pk` only ever holds the module's own words.
+- `dynlib-file`, `python-script` in `CUSTOM_LOCKED`: the bundled Unbound is
+  built without those modules (`--without-pythonmodule`, no dynlib).
+- `ln -f` across file systems: `run/` and `blocklist.conf` are both in
+  `/data/adb/unbound`. Busybox `sort` works in memory, not in `TMPDIR`.
+- NUL in WebUI input: `ctl.sh` refuses the value, as the finding says.
+
 ### Limits accepted on purpose during the review
 
 Not bugs to fix unless the owner asks; listed so they are not rediscovered

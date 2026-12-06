@@ -12,7 +12,7 @@ printf 'id=unbound-dns\nversion=v1.26.2-r1\ndescription=%s\nupdateJson=https://e
     "$BASE" > "$MOD/module.prop"
 
 export STUB_STATE="$TMP/state"
-export UNBOUND_MODDIR="$MOD" UNBOUND_DATA="$TMP/data" UNBOUND_APPDATA="$TMP/appdata"
+export UNBOUND_MODDIR="$MOD" UNBOUND_DATA="$TMP/data" UNBOUND_APPDATA="$TMP/appdata" UNBOUND_USERDATA="$TMP/userdata"
 export UNBOUND_NO_BUSYBOX_REEXEC=1 UNBOUND_POLL=1 UNBOUND_START_TIMEOUT=5 UNBOUND_APPLY_TIMEOUT=10
 export UNBOUND_IF_INET6="$TMP/if_inet6" UNBOUND_CA_BUNDLE="$TMP/ca.pem"
 export UNBOUND_PROC_NET_UDP="$STUB_STATE/proc_net_udp"
@@ -20,6 +20,8 @@ mkdir -p "$TMP/cg/v2" "$TMP/cg/acct"; : > "$TMP/cg/v2/cgroup.procs"; : > "$TMP/c
 export UNBOUND_CGROUPS="$TMP/cg/v2 $TMP/cg/acct $TMP/cg/missing"
 export PATH="$TESTS_DIR/stubs:$PATH"
 mkdir -p "$STUB_STATE/www" "$STUB_STATE/settings" "$TMP/appdata/com.android.captiveportallogin"
+# The same app for a second user on the phone (its own uid).
+mkdir -p "$TMP/userdata/10/com.android.captiveportallogin"; chown 1010099 "$TMP/userdata/10/com.android.captiveportallogin"
 echo hostname > "$STUB_STATE/settings/private_dns_mode"
 echo dns.example.net > "$STUB_STATE/settings/private_dns_specifier"
 echo "fake" > "$TMP/ca.pem"
@@ -376,6 +378,7 @@ rules="$(nat iptables UNBOUND_DNS)"
 assert_eq "first rule exempts unbound uid" "-m owner --uid-owner 3003 -j RETURN" "$(echo "$rules" | head -n 1)"
 assert_contains "network stack exempt" "--uid-owner 1073 -j RETURN" "$rules"
 assert_contains "captive portal app exempt" "--uid-owner $(stat -c %u "$TMP/appdata/com.android.captiveportallogin") -j RETURN" "$rules"
+assert_contains "captive portal app exempt for a second user" "--uid-owner 1010099 -j RETURN" "$rules"
 assert_contains "udp redirect" "-p udp --dport 53 -j REDIRECT --to-ports 5335" "$rules"
 assert_contains "tcp redirect" "-p tcp --dport 53 -j REDIRECT --to-ports 5335" "$rules"
 assert_contains "ipv6 redirect" "-p udp --dport 53 -j REDIRECT --to-ports 5335" "$(nat ip6tables UNBOUND_DNS)"
@@ -1348,6 +1351,8 @@ before_settings="$(cat "$D/settings.conf")"
 for bad in "RESOLVER=mullvad" "CACHE_SIZE=huge" "THREADS=9" "THREADS=1;id" "CACHE_MIN_TTL=-1" \
            "LOG_LEVEL=" "NOPE=1" "DNSSEC=yes" "RESOLVER=custom" "FORWARDERS=1.2.3.4" \
            "FORWARDERS=1.2.3.4#a b" 'FORWARDERS=$(id)#x.com' "FORWARDERS=1.2.3.4#x.com;reboot" \
+           "FORWARDERS=256.1.1.1#dns.example" "FORWARDERS=1.1.1.01#dns.example" \
+           "FORWARDERS=1.1.1.1@0#dns.example" "FORWARDERS=1.1.1.1@65536#dns.example" \
            "PREFETCH"; do
     assert_fails "reject setting: $bad" ctl settings-apply "$bad"
 done
@@ -1369,6 +1374,8 @@ ctl settings-apply RESOLVER=controld >/dev/null
 assert_contains "controld server" 'forward-addr: 76.76.2.0@853#p0.freedns.controld.com' "$(cat "$D/options.conf")"
 ctl settings-apply RESOLVER=cloudflare >/dev/null
 assert_contains "cloudflare server" 'forward-addr: 1.1.1.1@853#cloudflare-dns.com' "$(cat "$D/options.conf")"
+assert_contains "server: highest port, one-letter name" '"ok":true' \
+    "$(ctl settings-apply "RESOLVER=custom" "FORWARDERS=192.0.2.255@65535#a")"
 ctl settings-apply "RESOLVER=custom" "FORWARDERS=192.0.2.1#dns.example,2001:db8::1@8853#dns.example" >/dev/null
 assert_eq "custom servers stored" "192.0.2.1#dns.example
 2001:db8::1@8853#dns.example" "$(cat "$D/forwarders.list")"
@@ -1532,6 +1539,18 @@ assert_contains "refusal names the options" "may not set username, chroot:" \
     username: ""
     chroot: ""')" 2>&1)"
 assert_eq "custom.conf unchanged after refusals" "$(cat "$TMP/custom.txt")" "$(cat "$D/custom.conf")"
+# One custom-set waiting for its turn, another refused meanwhile: each keeps
+# its own text, so the waiting one installs what it checked.
+sh -c 'mkdir -p "$1/run/apply.lock"; echo $$ > "$1/run/apply.lock/pid"; sleep 4' ctl.sh "$D" & _holder=$!
+for _i in 1 2 3 4 5; do [ -f "$D/run/apply.lock/pid" ] && break; sleep 1; done
+printf 'server:\n    # waited for its turn\n' > "$TMP/custom-wait.txt"
+ctl custom-set "$(base64 < "$TMP/custom-wait.txt" | tr -d '\n')" > "$TMP/cs.out" 2>&1 & _cs=$!
+wait_for 5 sh -c "ls '$D'/run/custom.new* >/dev/null 2>&1" || fail "custom-set waiting: staged"
+ctl custom-set "$(b64 'server:
+    username: ""')" >/dev/null 2>&1 && fail "custom-set meanwhile: refused" || pass
+wait "$_holder"; wait "$_cs"
+assert_eq "custom-set waiting: its own text installed" "$(cat "$TMP/custom-wait.txt")" "$(cat "$D/custom.conf")"
+ls "$D"/run/custom.new* >/dev/null 2>&1 && fail "custom-set: nothing staged left" || pass
 # A quoted heredoc keeps the text exactly as written.
 cat > "$TMP/custom-ok.txt" <<'EOF'
 # username: "" here is only a comment

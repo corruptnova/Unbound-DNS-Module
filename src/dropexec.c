@@ -6,7 +6,9 @@
  *       Run PROG (an absolute path) as UID:GID with the supplementary groups
  *       GROUPS (comma-separated gids, or "-" for none). PROG is opened before
  *       privileges are dropped, so it may live in a folder the user cannot
- *       enter (/data/adb is root-only).
+ *       enter (/data/adb is root-only). PROG gets descriptors 0 to 3 (a
+ *       caller hands over a file on 3); every other one root has open is
+ *       closed first.
  *
  *   dropexec read UID GID DIR NAME MAX
  *       Copy DIR/NAME to stdout with UID:GID's rights. DIR is opened as root,
@@ -137,16 +139,48 @@ static void drop(const char *uid_s, const char *gid_s, const char *groups_s)
         die(126, "no_new_privs");
 }
 
+/* Close every descriptor above 3 but keep: whatever started the root script
+ * may have left some open, and they must not reach the user. */
+static void close_above_3(int keep)
+{
+    DIR *d = opendir("/proc/self/fd");
+    struct dirent *e;
+    long i, max;
+
+    if (d) {
+        while ((e = readdir(d)) != NULL) {
+            char *end;
+
+            i = strtol(e->d_name, &end, 10);
+            if (*end == '\0' && end != e->d_name && i > 3 && i != keep && i != dirfd(d))
+                close((int)i);
+        }
+        closedir(d);
+        return;
+    }
+    max = sysconf(_SC_OPEN_MAX);
+    if (max < 0 || max > 65536)
+        max = 65536;
+    for (i = 4; i < max; i++)
+        if (i != keep)
+            close((int)i);
+}
+
 static int do_run(char **a)    /* UID GID GROUPS PROG [ARG...] */
 {
+    char head[2];
     int fd;
 
     if (a[3][0] != '/')
         fail(126, "PROG needs an absolute path");
-    /* Not close-on-exec: a script's interpreter reads it as /dev/fd/N. */
     fd = open(a[3], O_RDONLY);
     if (fd < 0)
         die(127, a[3]);
+    close_above_3(fd);
+    /* A script's interpreter reads it as /dev/fd/N; anything else needs no
+     * descriptor of it. */
+    if (pread(fd, head, 2, 0) != 2 || head[0] != '#' || head[1] != '!')
+        fcntl(fd, F_SETFD, FD_CLOEXEC);
     drop(a[0], a[1], a[2]);
     if (chdir("/") != 0)
         die(126, "chdir");

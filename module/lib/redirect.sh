@@ -29,8 +29,11 @@ NAT64_AT_V6=60          # 40-byte IPv6 header
 exempt_uids() {
     echo "$UB_UID"
     echo "$AID_NETWORK_STACK"
+    # For each user on the phone: each runs its own copy, with its own uid.
     for _p in $CAPTIVE_PORTAL_PKGS; do
-        [ -d "$APPDATA/$_p" ] && stat -c %u "$APPDATA/$_p" 2>/dev/null
+        for _d in "$APPDATA/$_p" "$USERDATA"/*/"$_p"; do
+            [ -d "$_d" ] && stat -c %u "$_d" 2>/dev/null
+        done
     done
 }
 

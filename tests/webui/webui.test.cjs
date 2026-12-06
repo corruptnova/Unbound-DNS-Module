@@ -64,15 +64,19 @@ const env = {
 };
 
 const executed = [];
+// Status reads running at once, now and at the most.
+const statusRuns = { now: 0, max: 0 };
 function run(cmd) {
   executed.push(cmd);
+  const isStatus = /ctl\.sh '?status'?$/.test(cmd);
+  if (isStatus) { statusRuns.now++; statusRuns.max = Math.max(statusRuns.max, statusRuns.now); }
   const real = cmd.split('/data/adb/modules/unbound-dns').join(MOD);
   return new Promise((resolve) => {
     const p = spawn(shell[0], [...shell.slice(1), '-c', real], { env });
     let stdout = ''; let stderr = '';
     p.stdout.on('data', (d) => { stdout += d; });
     p.stderr.on('data', (d) => { stderr += d; });
-    p.on('close', (code) => resolve({ errno: code, stdout, stderr }));
+    p.on('close', (code) => { if (isStatus) statusRuns.now--; resolve({ errno: code, stdout, stderr }); });
   });
 }
 
@@ -416,6 +420,14 @@ function check(name, ok, detail = '') {
           try { await ctl('status'); return 'resolved'; } catch (e) { return e.message; } finally { window.ksu.spawn = orig; }
         });
         check('spawn error without exit fails', er === 'cannot run', er);
+        // A status read slower than the 3 s poll: the next poll waits for
+        // it, so reads never pile up.
+        fs.writeFileSync(path.join(STATE, 'settings-delay'), '7\n');
+        await page.waitForTimeout(4000);    // a read under way, if one was not already
+        statusRuns.max = statusRuns.now;
+        await page.waitForTimeout(10000);
+        fs.rmSync(path.join(STATE, 'settings-delay'));
+        check('slow status reads do not pile up', statusRuns.max <= 1, JSON.stringify(statusRuns));
       }
       else check('commands run through ksu.exec without spawn', used.exec > 0 && used.spawn === 0, JSON.stringify(used));
       await page.close();
