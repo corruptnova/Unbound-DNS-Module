@@ -54,7 +54,7 @@ if [ "$test" = 1 ]; then
 fi
 rm -f "$STUB_STATE/ub.forward"   # a new Unbound has the configured upstream
 echo $$ > "$STUB_STATE/unbound.pid"
-for k in queries hits miss servfail; do echo 0 > "$STUB_STATE/ub.$k"; done   # a fresh start counts from zero
+for k in queries hits miss servfail cached; do echo 0 > "$STUB_STATE/ub.$k"; done   # a fresh start: counters and cache empty
 if [ -f "$STUB_STATE/ub.health" ]; then
     echo '0 0' > "$STUB_STATE/ub.health.new" && mv -f "$STUB_STATE/ub.health.new" "$STUB_STATE/ub.health"
 fi

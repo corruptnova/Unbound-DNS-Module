@@ -19,6 +19,7 @@ UNBOUND_MODDIR="${UNBOUND_MODDIR:-$(cd "${0%/*}" && pwd)}"
 . "$LIB_DIR/settings.sh"
 . "$LIB_DIR/daemon.sh"
 . "$LIB_DIR/fallback.sh"
+. "$LIB_DIR/cachesave.sh"
 umask 022
 
 usage() {

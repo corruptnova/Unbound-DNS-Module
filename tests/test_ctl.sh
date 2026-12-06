@@ -1642,6 +1642,103 @@ plain_root_key && pass || fail "pipe in place of root.key replaced"
 ctl stop >/dev/null
 ctl settings-reset >/dev/null
 
+# --- the cache kept across restarts -----------------------------------------------------
+# The fake unbound-control dumps $STUB_STATE/ub.cached answers, answer I
+# with 300 x I seconds left, and loads a dump by counting its answers.
+cache_up() {    # a supervisor started, its Unbound answering, the redirect on
+    log_mark="$(wc -l < "$D/log/module.log")"
+    sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+    { wait_for 10 new_log_has "unbound: running" && wait_for 10 jump_present; } || fail "cache: up"
+}
+restart_wait() {    # a Restart, back once the new Unbound has loaded
+    log_mark="$(wc -l < "$D/log/module.log")"
+    ctl restart >/dev/null
+    { wait_for 10 new_log_has "unbound: running" && wait_for 10 jump_present; } || fail "cache: restarted"
+}
+# aged_start AGE: stop (which saves), date the file AGE seconds back, start.
+aged_start() {
+    ctl stop >/dev/null; touch -d "@$(( $(date +%s) - $1 ))" "$D/run/cache.dump"
+    cache_up
+}
+# loaded_in A B: how many loaded answers have a TTL from A to B.
+loaded_in() { awk -v a="$1" -v b="$2" '/^msg /{ if ($7 >= a && $7 <= b) n++ } END { print n + 0 }' "$STUB_STATE/loaded"; }
+cache_up
+# A Restart keeps the cache: saved before the stop, loaded after the start.
+echo 4 > "$STUB_STATE/ub.cached"
+restart_wait
+assert_eq "restart: cache kept" 4 "$(cat "$STUB_STATE/ub.cached")"
+assert_eq "restart: saved file root's, 0600" "600 0" "$(stat -c '%a %u' "$D/run/cache.dump" 2>/dev/null)"
+new_log_has "cache: 4 answers kept from 0 minutes ago" && pass || fail "restart: load logged"
+# Ten minutes old: TTLs 600 lower (a start takes a second or two); 300 and 600 are gone.
+echo 4 > "$STUB_STATE/ub.cached"; aged_start 600
+assert_eq "10 minutes old: two kept" 2 "$(cat "$STUB_STATE/ub.cached")"
+assert_eq "10 minutes old: aged" "1 1" "$(loaded_in 290 300) $(loaded_in 590 600)"
+# A day old: nothing left to keep; Unbound runs as usual.
+echo 4 > "$STUB_STATE/ub.cached"; aged_start 86400
+assert_eq "a day old: nothing kept" 0 "$(cat "$STUB_STATE/ub.cached")"
+new_log_has "cache: 0 answers kept from 1440 minutes ago" && pass || fail "a day old: logged"
+# Saved "in the future" (the clock went back): not used, deleted.
+echo 4 > "$STUB_STATE/ub.cached"; aged_start -3600
+assert_eq "from the future: not loaded" 0 "$(cat "$STUB_STATE/ub.cached")"
+[ ! -e "$D/run/cache.dump" ] && pass || fail "from the future: deleted"
+new_log_has "cache: saved in the future (clock changed); not used" && pass || fail "from the future: logged"
+# A saved cache Unbound refuses: deleted.
+echo 4 > "$STUB_STATE/ub.cached"; touch "$STUB_STATE/load-refuses"
+restart_wait
+[ ! -e "$D/run/cache.dump" ] && pass || fail "refused: deleted"
+new_log_has "cache: Unbound refused the saved cache; deleted it" && pass || fail "refused: logged"
+rm -f "$STUB_STATE/load-refuses"
+# A dump cut short (Unbound gone mid-way) never replaces a good file.
+echo 3 > "$STUB_STATE/ub.cached"; restart_wait
+cp "$D/run/cache.dump" "$TMP/cache.keep"; echo 5 > "$STUB_STATE/ub.cached"; touch "$STUB_STATE/dump-cut"
+grep -q '^msg ' "$TMP/cache.keep" && pass || fail "cut-short dump: a saved cache to keep"
+restart_wait
+cmp -s "$TMP/cache.keep" "$D/run/cache.dump" && pass || fail "cut-short dump: the good file kept"
+ls "$D"/run/cache.dump.tmp.* >/dev/null 2>&1 && fail "cut-short dump: nothing left over" || pass
+rm -f "$STUB_STATE/dump-cut"
+# Still starting (not answering): nothing to save, the file stays.
+cp "$D/run/cache.dump" "$TMP/cache.keep"
+grep -q '^msg ' "$TMP/cache.keep" && pass || fail "still starting: a saved cache to keep"
+echo 10 > "$STUB_STATE/start-delay"; kill "$(cat "$STUB_STATE/unbound.pid")"; sleep 1
+ctl restart >/dev/null
+cmp -s "$TMP/cache.keep" "$D/run/cache.dump" && pass || fail "still starting: the file stays"
+rm -f "$STUB_STATE/start-delay"
+wait_for 20 jump_present || fail "still starting: back"
+# An Unbound whose start has not loaded the saved cache (run/cache.loaded
+# names another) never saves over it: it would replace it with an empty one.
+cp "$D/run/cache.dump" "$TMP/cache.keep"; echo 1 > "$STUB_STATE/ub.cached"
+( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/daemon.sh"; . "$MOD/lib/cachesave.sh"
+  echo 1 > "$RUN/cache.loaded.x"; mv -f "$RUN/cache.loaded" "$RUN/cache.loaded.keep"; mv -f "$RUN/cache.loaded.x" "$RUN/cache.loaded"
+  cache_save; echo "rc=$?" > "$TMP/cs.rc"; mv -f "$RUN/cache.loaded.keep" "$RUN/cache.loaded" )
+assert_eq "not loaded: no save" "rc=1" "$(cat "$TMP/cs.rc")"
+cmp -s "$TMP/cache.keep" "$D/run/cache.dump" && pass || fail "not loaded: the file stays"
+ctl stop >/dev/null
+# In the network DNS fallback: nothing saved (answers from the network's
+# servers are not kept).
+export UNBOUND_HEALTH=1 UNBOUND_HEALTH_RETRY=1
+into_fallback
+cp "$D/run/cache.dump" "$TMP/cache.keep"; echo 6 > "$STUB_STATE/ub.cached"
+grep -q '^msg ' "$TMP/cache.keep" && pass || fail "fallback: a saved cache to keep"
+ctl stop >/dev/null
+cmp -s "$TMP/cache.keep" "$D/run/cache.dump" && pass || fail "fallback: nothing saved"
+unset UNBOUND_HEALTH UNBOUND_HEALTH_RETRY
+echo 3 > "$STUB_STATE/probe"; rm -f "$STUB_STATE/ub.health"
+# A crash: the next start loads the last periodic save.
+log_mark="$(wc -l < "$D/log/module.log")"
+UNBOUND_MAINT=2 UNBOUND_CACHE_SAVE=1 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+{ wait_for 10 new_log_has "unbound: running" && wait_for 10 jump_present; } || fail "crash: up"
+_t0="$(stat -c %Y "$D/run/cache.dump" 2>/dev/null)"; echo 5 > "$STUB_STATE/ub.cached"
+wait_for 10 eval '[ "$(stat -c %Y "$D/run/cache.dump" 2>/dev/null)" != "$_t0" ]' && pass || fail "periodic save"
+log_mark="$(wc -l < "$D/log/module.log")"
+kill -9 "$(cat "$STUB_STATE/unbound.pid")"
+{ wait_for 15 new_log_has "unbound: running" && wait_for 10 jump_present; } || fail "crash: back"
+assert_eq "crash: the last save loaded" 5 "$(cat "$STUB_STATE/ub.cached")"
+# Unchanged since the last save: not written again.
+_t1="$(stat -c %Y "$D/run/cache.dump")"; sleep 5
+assert_eq "periodic save skipped when nothing changed" "$_t1" "$(stat -c %Y "$D/run/cache.dump")"
+ctl stop >/dev/null
+rm -f "$D/run/cache.dump"; echo 0 > "$STUB_STATE/ub.cached"
+
 # --- module disabled in the manager -> daemon stops and restores ------------------
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present

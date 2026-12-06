@@ -242,6 +242,7 @@ start_unbound() {
             fi
             mv -f "$RUN/blocklist.starting.count" "$BLOCK_GOOD.count" 2>/dev/null
             rm -f "$RUN/blocklist.starting"
+            cache_load                      # before the redirect is back
             return 0
         fi
         sleep 1
@@ -387,6 +388,7 @@ stop_unbound() {
         # take its end for a configuration it could not load.
         echo "$_ub" > "$RUN/unbound.stopped"
         stats_bank
+        cache_save                          # loaded back at the next start
         ubctl stop >/dev/null 2>&1 || kill "$_ub" 2>/dev/null
         _t=0
         while alive "$_ub" && [ "$_t" -lt 10 ]; do sleep 1; _t=$((_t + 1)); done
@@ -1008,6 +1010,7 @@ daemon_main() {
     _sf_last=""; _sf_count=0
     watch_start
     uptime_now; _next_maint="$_now"
+    _cs_next=$((_now + ${UNBOUND_CACHE_SAVE:-1800})); _cs_count=""
     _h_next=$((_now + ${UNBOUND_HEALTH:-60})); _h_quiet=0
     _h_netlook=0; _h_netkey=""; _h_said=""; _h_tusaid=""
     while [ "$_stop" = 0 ] && [ ! -f "$RUN/stop" ] && ! module_off; do
@@ -1093,6 +1096,7 @@ daemon_main() {
         if [ "$_maint" = 1 ]; then
             rotate_logs
             stats_bank
+            cache_tick
         fi
 
         # Checked just before sleeping: a child that exited during this pass
