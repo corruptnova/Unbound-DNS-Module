@@ -44,8 +44,10 @@ node tests/webui/webui.test.cjs  # the WebUI, in Chromium (Playwright)
 
 ## Releases
 
-- **ci** runs on every push, and on pull requests from forks: lint, tests,
-  builds for all three architectures, and the emulator test.
+- **ci** runs on every push except to `main`, and on pull requests from
+  forks: lint, tests, builds for all three architectures, and the emulator
+  test. What reaches `main` has passed on its branch, and a release builds
+  and tests it again before publishing.
 - **check-updates** runs daily on `main`. It pins new upstream versions
   whose signatures check out, then builds, tests and publishes a release.
   A release signed with an unknown key stops it until `keys/` is updated.

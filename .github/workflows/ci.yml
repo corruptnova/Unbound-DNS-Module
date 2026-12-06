@@ -1,8 +1,10 @@
 name: ci
 
 on:
+  # Not main: what reaches it has passed here on its branch, and a release
+  # (or the daily update check) builds and tests it again before publishing.
   push:
-    branches: ['**']
+    branches-ignore: [main]
   pull_request:
   workflow_dispatch:
 
