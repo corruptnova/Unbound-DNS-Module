@@ -1,61 +1,28 @@
 # Handoff: state of the work, and what is left
 
-Written 2026-12-05 for the next agent working on this repository. It covers
-one long working session (2026-12-02 to 2026-12-05). Read the README first
-for what the module does; this file is about where things stand.
+Updated 2026-12-07 for the next agent working on this repository. It covers
+the working sessions of 2026-12-02 to 2026-12-07. Read the README for what
+the module does and `docs/DEVELOPMENT.md` for how it is built and how it
+works; this file is about where things stand.
 
 ## Where things stand
 
-- **main** is at `ab1310d`, released as **v1.26.2-r15** (published
-  2026-12-05 by the `release` workflow on that commit, emulator included;
-  main was fast-forwarded from the branch at the owner's word). It holds,
-  since r14: `f0bbc7e` (retry a blocklist three times before blaming it
-  for a failed start, finding #1), this handoff file (`16cf055`),
-  `8f7b13c` (finding #4 / M2, below) and `d16095b`, a complexity pass with
-  no change in behaviour apart from a fix to `8f7b13c` itself ("Update
-  lists" with no lists added counted the reload as failed; never
-  released) and the removal, at the owner's word, of the SELinux test
-  builds' start-time cleanup. The owner said no to the pass's two other
-  ideas, which cost something: one tokenizer for `custom_locked` and
-  `custom_sets_root` (one is broad on purpose, the other exact), and
-  dropping the test Unbound (each fallback check would put Unbound back on
-  its failing upstream for up to about 20 s).
-- **Branch `claude/affectionate-mccarthy-vhps8n`**: main plus, after r15,
-  the M6 fix (below) and **settings that keep the DNS cache**: a settings
-  change reloads Unbound instead of restarting it (design
-  `docs/superpowers/specs/2026-12-06-keep-cache-on-settings-change-design.md`,
-  plan in `docs/superpowers/plans/`, owner-approved). It also fixed a
-  released bug: settings saved while Unbound was still starting were
-  rolled back. A fresh reviewer checked the branch; its important findings
-  were fixed test-first (do-ip6 restarts, a list update under way makes it
-  a restart, the update lock is held during the reload, custom.conf made
-  readable to Unbound). `CHANGELOG.md` has all of it under `## Unreleased`.
-  Not on main, not released.
-- **Then, on the branch: the cache kept across restarts and reboots**
-  (design `docs/superpowers/specs/2026-12-06-keep-cache-across-restarts-design.md`,
-  owner-approved). `module/lib/cachesave.sh` saves Unbound's
-  `dump_cache` to `run/cache.dump` at every stop on purpose and every 30
-  minutes, and loads it at each start through `module/lib/cacheage.awk`,
-  which ages every TTL by the time since the save (`load_cache` restarts
-  countdowns). Setting `CACHE_KEEP` (default on). Forgotten on "Clear DNS
-  cache", rebind protection on, or the setting off. Only the Unbound that
-  went through the load saves (`run/cache.loaded`).
-- **README trimmed for end users** (owner's request, 2026-12-06): one or
-  two lines per feature, what the WebUI pages and toggles do, the Action
-  button, a few commands and troubleshooting. Building, testing, releases
-  and how the module works moved to `docs/DEVELOPMENT.md`. The four README
-  edits this file used to list are in.
-- All of the above was merged to main as PR #6 (`412831a`); not released.
-- **Then, on branch `claude/unbound-dns-kernelsu-module-0d5kfl`: the open
-  findings fixed** (2026-12-06, the owner
-  asked for every known bug to be done), test-first: IPv6 DNS with "Use
-  IPv6 to reach DNS servers" off, M5, the stale comments and help text, a
-  settings change that cannot get the update lock (`regenerate` used to
-  `die` mid-apply), and five gaps in the saved cache (below).
+- **main** is at `210fc04` (PR #9). The last release is **v1.26.2-r16**
+  (`8281e6c`, published 2026-12-06 by the `release` workflow, emulator
+  included). Since r16, main has the Settings page spacing fix (in
+  `CHANGELOG.md` under `## Unreleased`) and `ci.yml` skipping pushes to
+  main.
+- r16 holds, since r15: settings changes that reload Unbound and keep its
+  cache, the cache kept across restarts and reboots (`CACHE_KEEP`), the M6
+  fix, the README trimmed for users, and two rounds of review fixes
+  (below).
+- **Branch `claude/unbound-dns-kernelsu-module-0d5kfl`** is the working
+  branch; it equals main. `claude/affectionate-mccarthy-vhps8n` was used
+  up to PR #6 and is merged.
 - No open pull requests. No scheduled tasks or PR subscriptions are left
-  running from this session.
+  running.
 
-## What was done in this session
+## What was done
 
 In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 
@@ -93,7 +60,7 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
    redirect is held off as before. Code: `module/lib/fallback.sh`, with
    `health_*` in `module/lib/daemon.sh`.
 9. **Code review fixes** (`bfceb6a`): findings #2, #3, #5 to #8 of the
-   review (see "Open review findings" for the rest).
+   review (see "Review findings, fixed" for the rest).
 10. **Smaller fallback fixes** (`7085b94`, `8eb2f25`): diagnostics include
     the test Unbound's log; only root or the Unbound user on port 5336
     counts as the test Unbound; the network's server list is read from the
@@ -116,6 +83,33 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     blocklist until the next list update. Trade-off: if Unbound hangs
     instead of failing, each try waits 90 s, so up to about 4.5 minutes
     before the fallback.
+14. **M6** (`81b6cf1`): `ctl.sh redirect` waits through a slow health look,
+    and the supervisor loses no wake (see "Review findings, fixed").
+15. **Settings keep the DNS cache** (`4e39902`, `21b5fb1`; design and plan
+    `2026-12-06-keep-cache-on-settings-change*`): a settings change reloads
+    Unbound (`apply_reload` in `ctl.sh`) instead of restarting it. It
+    restarts only when Unbound is not answering, where it listens or sends
+    from changes (`listen_changed`), or a list update holds the update
+    lock. Also fixed a released bug: settings saved while Unbound was still
+    starting were rolled back.
+16. **Cache kept across restarts and reboots** (`802d653` to `7cd18ee`;
+    design and plan `2026-12-06-keep-cache-across-restarts*`):
+    `module/lib/cachesave.sh` saves `dump_cache` to `run/cache.dump` at
+    every stop on purpose and every 30 minutes, and loads it at each start
+    through `module/lib/cacheage.awk`, which ages every TTL by the time
+    since the save. Setting `CACHE_KEEP` (default on). Forgotten on "Clear
+    DNS cache", rebind protection turned on, or the setting off.
+17. **README trimmed for users** (`9d9d93f`): building, testing, releases
+    and how the module works moved to `docs/DEVELOPMENT.md`. Items 14 to 17
+    were PR #6 (`412831a`).
+18. **Open findings fixed** (PR #7, `e7b65e8`) and **the second review
+    list** (PR #8, `cebabaa`), test-first: see "Review findings, fixed"
+    and "Second review list".
+19. **Release r16** (`8281e6c`): pushed straight to main and released at
+    the owner's word.
+20. **Settings page spacing and CI on main** (PR #9, `210fc04`): the
+    Settings cards sat in a `<form>` outside `main`'s gap (a WebUI test now
+    measures it); `ci.yml` no longer runs on pushes to main.
 
 ## What is left
 
@@ -129,62 +123,46 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
   if the owner asks (`gh api -X PATCH repos/OWNER/REPO -f description=...`,
   `gh api -X PUT repos/OWNER/REPO/topics -f 'names[]=...'`).
 
-### Open review findings (the owner said "leave the rest for now")
+### Test gaps
 
-- **#4 / M2: fixed (2026-12-05).** A `custom.conf` that sets something for
-  the root that the switch replaces (a forward or stub zone for `.`,
-  `domain-insecure: "."`, `val-permissive-mode`; `custom_sets_root` in
+- The restart path's longer `apply_timeout` while DNS is held off is
+  untested.
+- The fallback settings test checks the redirect only at the end.
+
+### Review findings, fixed
+
+Kept for reference, so they are not reported as new:
+- **#4 / M2 (2026-12-05).** A `custom.conf` that sets something for the
+  root that the fallback switch replaces (`custom_sets_root` in
   `fallback.sh`) makes `upstream_restore` reload Unbound instead
-  (`reload_unbound fresh`), which puts back exactly what the files say;
-  everyone else keeps the instant switch back. The owner chose this over
-  always reloading. Checked with a real Unbound: a root `forward-zone` in
-  `custom.conf` wins over the one in `options.conf` (Unbound keeps the last
-  and logs "duplicate forward zone . ignored"), so this applied to every
-  resolver setting, not only recursive.
-- **M6: fixed (2026-12-05).** `ctl.sh redirect` printed a stale state
-  after a slow health look. Three causes: `cmd_redirect` waited 20 s, but a
-  look can take `look_timeout` (test Unbound start plus four probes, 50 s);
-  the supervisor lost a wake (USR1) that came during a pass, so it acted
-  only after its next sleep (`UNBOUND_POLL`, 30 s); and a look that ended
-  held off could be printed as "on" just before the redirect came off.
-  Now `cmd_redirect` waits `look_timeout + 10`, a wake during a pass skips
-  the next sleep (`_woken` in `daemon_main`), and the line says "held off"
-  whenever `run/bypass` is there.
-- **IPv6 DNS with "Use IPv6 to reach DNS servers" off: fixed
-  (2026-12-06).** `do-ip6: no` also stopped Unbound listening on `::1`,
-  where ip6tables redirects IPv6 DNS. Now, when loopback has `::1`,
-  `runtime.conf` always has `do-ip6: yes`, plus `outgoing-interface:
-  0.0.0.0` when the setting is off (Unbound 1.26.2's
-  `iterator_set_ip46_support` then sends over IPv4 alone).
-  `outgoing-interface` is in `listen_lines`, so the toggle still restarts.
-  Checked by the live test (CI's host has `::1`) and the emulator
-  (`/proc/net/udp6`).
-- **M5: fixed (2026-12-06).** `unbound.conf` and `runtime.conf` are
-  written to a temp file and renamed into place (`conf_install` in
+  (`reload_unbound fresh`); everyone else keeps the instant switch back.
+- **M6 (2026-12-05).** `cmd_redirect` waits `look_timeout + 10`; a wake
+  during a supervisor pass skips the next sleep (`_woken`); the line says
+  "held off" whenever `run/bypass` is there.
+- **IPv6 DNS with "Use IPv6 to reach DNS servers" off (2026-12-06).**
+  `do-ip6: no` also stopped Unbound listening on `::1`, where ip6tables
+  redirects IPv6 DNS. Now, when loopback has `::1`, `runtime.conf` has
+  `do-ip6: yes`, plus `outgoing-interface: 0.0.0.0` with the setting off
+  (Unbound then sends over IPv4 alone). `outgoing-interface` is in
+  `listen_lines`, so the toggle restarts. Checked by the live test on CI
+  (its host has `::1`) and the emulator (`/proc/net/udp6`).
+- **M5 (2026-12-06).** `unbound.conf`, `runtime.conf` and `control.conf`
+  are written to a temp file and renamed into place (`conf_install` in
   `daemon.sh`), owner 0:3003, mode 0640.
-- **Saved cache, fixed (2026-12-06):** a load cut short by a restart no
-  longer deletes the file (`run/unbound.stopped`); rebind protection
-  forgets the saved cache again after the apply, and saves and
-  `cache_forget` take turns (`cachesave` lock), so a save under way never
-  lands after; the save time is in the file's first line, not its mtime;
-  leftover `cache.dump.tmp.PID` files of dead processes go at the
-  supervisor's start; `run/cache.loaded` is removed at each start (pids
-  repeat across reboots); `ctl.sh diag` no longer aborts on a file that
-  vanishes or has no save time.
-- **Settings vs a long list update: fixed (2026-12-06).** A new block
-  answer rebuilds the blocklist under the update lock; `regenerate` used
-  `run_locked`, which `die`d after 5 minutes with the new settings saved
-  and the backup left. Now it waits `UNBOUND_UPDATE_WAIT` (300) seconds,
-  then the apply is undone with "Not applied: a blocklist update is
-  running".
-- **Stale text: fixed (2026-12-06):** `ctl.sh help` for settings-apply,
-  the resolver-label comments in `daemon.sh`, the `HEALTH_ZONE` block
-  comment (the network DNS fallback first), and `run_locked`'s busy
-  message for the apply lock. The emulator's "held off right after a
-  restart" stage now restarts first (settings changes reload).
-- **Test gaps left:** the restart path's longer `apply_timeout` while held
-  off is untested; the fallback settings test checks the redirect only at
-  the end.
+- **Saved cache (2026-12-06).** A load cut short by a restart keeps the
+  file (`run/unbound.stopped`); rebind protection forgets it again after
+  the apply, and saves and `cache_forget` take turns (`cachesave` lock);
+  the save time is in the file's first line, not its mtime; leftover
+  `cache.dump.tmp.PID` files of dead processes go at the supervisor's
+  start; `run/cache.loaded` is removed at each start (pids repeat across
+  reboots); `ctl.sh diag` survives a vanished or old-format file.
+- **Settings vs a long list update (2026-12-06).** `regenerate` waits
+  `UNBOUND_UPDATE_WAIT` (300) seconds for the update lock, then the apply
+  is undone ("Not applied: a blocklist update is running"). Before, a
+  nested `run_locked` died mid-apply and left the apply lock behind.
+- **Stale text (2026-12-06):** `ctl.sh help`, comments in `daemon.sh`, the
+  busy message; the emulator's "held off right after a restart" stage
+  restarts first.
 
 ### Second review list (2026-12-06), as checked against the code
 
@@ -221,8 +199,6 @@ as new:
   may write it during a check.
 - A network whose IPv6 server list keeps changing triggers a check every
   30 s.
-- Out-of-range addresses such as `999.1.1.1` can pass the server parser;
-  the result is the redirect held off, as before.
 - A Wi-Fi name containing ` lp{` could set its own network's servers (no
   gain for an attacker: whoever runs the network already picks them).
 - `dumpsys` runs every 30 s while Unbound cannot resolve.
@@ -253,7 +229,7 @@ From the session's suggestion lists; none is in the code yet:
 ### Tests
 
 ```sh
-sh tests/run.sh                    # all shell tests, ~8 min (busybox ash if present)
+sh tests/run.sh                    # all shell tests, ~13 min (busybox ash if present)
 sh tests/run.sh test_ctl.sh        # one file; test_ctl takes most of the time
 node tests/webui/webui.test.cjs    # WebUI (Playwright)
 shellcheck -S warning -s dash -x module/ctl.sh module/lib/*.sh module/service.sh \
@@ -264,9 +240,9 @@ shellcheck -S warning -s dash -x module/ctl.sh module/lib/*.sh module/service.sh
 shellcheck -S warning -x -P scripts scripts/*.sh tests/emulator/smoke.sh
 ```
 
-Counts on the branch after the settings reload: blocklist 21, ctl 630,
-dropexec 60, install 29, signatures 9, live Unbound 49, and the WebUI test
-passes.
+Counts on main (2026-12-07): blocklist 21, cacheage 8, ctl 718, dropexec
+63, install 29, signatures 9, live Unbound 54 (57 where loopback has
+`::1`, as on CI), and the WebUI test passes.
 
 - `tests/stubs/` fakes Android tools and the module's binaries
   (`tests/stubs/bin/unbound`, `unbound-control`, `dropexec`, `curl`). They
@@ -287,8 +263,10 @@ passes.
 
 ### CI and releases
 
-- `ci` (push to any branch, PRs from forks, manual) calls `build.yml`:
-  versions, test, builds for three ABIs, package, emulator. About 40 min.
+- `ci` (push to any branch but main, PRs from forks, manual) calls
+  `build.yml`: versions, test, builds for three ABIs, package, emulator.
+  About 40 min. A merge commit on main gets no run of its own; a release
+  builds and tests main again before publishing.
 - `check-updates` (daily, main only) pins new upstream versions whose
   signatures check out, then builds and publishes. It uses the
   `## Unreleased` notes when there is no section for the new version.
@@ -296,7 +274,8 @@ passes.
   `versions.env`; notes come from the CHANGELOG section of that version.
 - To release by hand: bump `MODULE_REVISION` in `versions.env`, rename
   `## Unreleased` to `## v<unbound>-r<rev>` in `CHANGELOG.md` (see
-  `e701f26`), merge to main, then start `release` on main:
+  `8281e6c`), get it onto main (a PR, or a fast-forward when the owner
+  says so), then start `release` on main:
   `gh api -X POST repos/corruptnova/Unbound-DNS-Module/actions/workflows/release.yml/dispatches -f ref=main`.
   In this session's cloud environment pushing a tag was refused by the
   egress proxy (HTTP 403), so the manual run was used.
@@ -305,13 +284,17 @@ passes.
 
 ### The owner's preferences seen so far
 
-- Open a PR, merge or release only when asked. They often merge
-  themselves; they asked for r14 to be merged and released in one go.
+- Open a PR, merge or release only when asked. They usually merge PRs
+  themselves (#6 to #9); they asked for r14 to be merged and released in
+  one go, and for r16 to be released straight from main.
 - Plain, short wording in user-facing text. Changelog entries are one or
   two lines about what changed for the user; the how and why go in the
   commit message.
 - Commit messages: a short imperative subject, then prose explaining what
-  and why.
+  and why, ending with only the `Co-Authored-By` line. No session links in
+  commits or PR bodies.
+- Short replies; one report when something finishes, not a message per
+  CI job.
 - They review designs before building larger features
   (`docs/superpowers/specs/`, then a plan in `docs/superpowers/plans/`).
 
@@ -325,7 +308,11 @@ passes.
   `health.error`, `recheck`, `netdns` ("PID ADDR..." while in the network
   DNS fallback), `reloaded`, `test-unbound.pid`, `test-unbound.log`,
   `blocklist.good` (+`.count`), `blocklist.starting`, `blocklist.held`,
-  `blocklist.error`, `start_error`.
+  `blocklist.error`, `start_error`; `unbound.listen` (where the running
+  Unbound listens and sends from, for `listen_changed`), `unbound.stopped`
+  (the pid stopped on purpose), `settings.reloaded`; the saved cache
+  `cache.dump` (first line `# unbound VERSION saved EPOCH`) and
+  `cache.loaded` (the pid whose start loaded it; only that one saves).
 - Switching upstream at runtime: `upstream_network` =
   `forward_add +i . ADDRS` + `set_option val-permissive-mode: yes`;
   `upstream_restore` = `forward_remove +i .` (recursive) or
@@ -333,7 +320,9 @@ passes.
   setting, then flushes. A reload undoes the switch, so the supervisor
   redoes it (`netdns_reloaded`, `netdns_reapply`).
 - Settings: `module/lib/settings.sh` (`SETTING_KEYS`); `NETWORK_FALLBACK`
-  (default 1) turns both fallbacks off; `NOTIFY` (default 1).
+  (default 1) turns both fallbacks off; `NOTIFY` (default 1) and
+  `CACHE_KEEP` (default 1) are read only by the supervisor and `ctl.sh`,
+  so changing them does not touch Unbound.
 - Blocklists: `module/lib/blocklist.awk` parses any list format to
   `B`/`A` lines; `lists_merge` (`module/lib/lists.sh`) and
   `module/lib/merge.awk` dedupe across lists, drop subdomains of blocked
