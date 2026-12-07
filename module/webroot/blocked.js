@@ -14,16 +14,8 @@ function refresh() {
   return blockedRead;
 }
 
-const pad = (n) => String(n).padStart(2, '0');
 
 // The time of day, with the date when it is not today.
-function sinceText(epoch) {
-  const d = new Date(epoch * 1000);
-  const t = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  if (d.toDateString() === new Date().toDateString()) return t;
-  return `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} ${t}`;
-}
-
 function row(n) {
   const main = el('div', { class: 'item-main' }, el('div', { class: 'item-title' }, n.name));
   if (n.zone && n.zone !== n.name) main.append(el('div', { class: 'item-sub' }, `caught by ${n.zone}`));

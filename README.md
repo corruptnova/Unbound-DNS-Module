@@ -43,7 +43,8 @@ need a WebUI host app such as KsuWebUI or MMRL.
   cache, blocklists (add, update now, how often to refresh), your own
   blocklist, the allowlist, and the logs with a diagnostics report.
 - **Blocked lookups** (the icon on the main page): switch recording on to
-  see which names were blocked and how often; Clear empties the list.
+  see which names were blocked and how often; Clear empties the list. While
+  it records, the main page's Blocked tile shows how many were blocked.
 - **Settings** (changes apply at once; one Unbound can't run with is undone):
   - **Resolver:** recursive, or an encrypted forwarder.
   - **Cache:** its size; how long answers are kept at least and at most;

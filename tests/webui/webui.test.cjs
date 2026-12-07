@@ -402,6 +402,12 @@ function check(name, ok, detail = '') {
       await page.click('#back-link');
       await page.waitForSelector('#status-text');
 
+      // The Blocked tile with recording off: a link that says to turn it on.
+      await page.waitForFunction(() => /Blocked/.test(document.getElementById('stats').textContent), null, { timeout: 15000 }).catch(() => {});
+      const tileOff = page.locator('#stats a[href="blocked.html"]');
+      check(`blocked tile: asks to turn recording on (${scheme})`, (await tileOff.count()) === 1
+        && (await tileOff.textContent()).trim() === 'Turn on recording', await page.textContent('#stats'));
+      await shot(page, `blocked-tile-off-${scheme}`);
       // Blocked lookups page.
       await page.click('#blocked-link');
       await page.waitForSelector('#blocked-switch');
@@ -433,6 +439,17 @@ function check(name, ok, detail = '') {
       check(`blocked: count (${scheme})`, rows.includes('×2'), rows);
       check(`blocked: summary (${scheme})`, (await page.textContent('#blocked-summary')).trim().startsWith('3 blocked since'), await page.textContent('#blocked-summary'));
       await shot(page, `blocked-list-${scheme}`);
+      // The main page's Blocked tile shows the same total, and opens this page.
+      await page.click('#back-link');
+      await page.waitForSelector('#status-text');
+      await page.waitForFunction(() => (document.getElementById('blocked-tile-count') || {}).textContent === '3', null, { timeout: 15000 }).catch(() => {});
+      check(`blocked tile: the total (${scheme})`, (await page.locator('#blocked-tile-count').count()) === 1
+        && (await page.textContent('#blocked-tile-count')) === '3'
+        && (await page.textContent('#blocked-tile')).includes('since'), await page.textContent('#stats'));
+      await shot(page, `blocked-tile-${scheme}`);
+      await page.click('#stats a[href="blocked.html"]');
+      await page.waitForSelector('#blocked-switch');
+      await page.waitForFunction(() => document.getElementById('blocked-list').textContent.includes('x.tracker.net'), null, { timeout: 15000 }).catch(() => {});
       const clr = page.locator('button[aria-label="Clear"]');
       await clr.click();
       check(`blocked: clear asks first (${scheme})`, (await clr.textContent()) === 'Tap again to clear');
