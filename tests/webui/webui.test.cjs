@@ -401,6 +401,46 @@ function check(name, ok, detail = '') {
       }
       await page.click('#back-link');
       await page.waitForSelector('#status-text');
+
+      // Blocked lookups page.
+      await page.click('#blocked-link');
+      await page.waitForSelector('#blocked-switch');
+      check(`blocked: heading (${scheme})`, (await page.textContent('h1')).trim() === 'Blocked lookups');
+      check(`blocked: blurb (${scheme})`, (await page.textContent('main')).includes(
+        "Off by default. While on, every blocked lookup is written to the phone's storage: a little more wear and battery, and a record of the blocked names this phone looked up, kept until you clear it. It can't tell which app asked."));
+      await page.waitForFunction(() => document.getElementById('blocked-empty').textContent.trim() !== '', null, { timeout: 15000 }).catch(() => {});
+      check(`blocked: switch off at first (${scheme})`, !(await page.isChecked('#blocked-switch')));
+      check(`blocked: off message (${scheme})`, (await page.textContent('#blocked-empty')).trim() === 'Recording is off.', await page.textContent('#blocked-empty'));
+      await shot(page, `blocked-off-${scheme}`);
+      await page.click('label.toggle:has(#blocked-switch)');
+      await page.waitForFunction(() => document.getElementById('blocked-empty').textContent.trim() === 'Nothing blocked yet.', null, { timeout: 15000 }).catch(() => {});
+      check(`blocked: recording on (${scheme})`, settingsFile().includes('LOG_BLOCKED=1'), settingsFile());
+      check(`blocked: nothing yet (${scheme})`, (await page.textContent('#blocked-empty')).trim() === 'Nothing blocked yet.', await page.textContent('#blocked-empty'));
+      const blk = (t, zone, name) => `Dec 07 ${t} unbound[4242:0] info: ${zone}. always_nxdomain 127.0.0.1@41234 ${name}. A IN\n`;
+      fs.appendFileSync(path.join(data, 'log/unbound.log'),
+        blk('12:04:29', 'ads.example.com', 'ads.example.com') + blk('12:04:30', 'ads.example.com', 'ads.example.com')
+        + blk('12:04:31', 'tracker.net', 'x.tracker.net'));
+      await page.waitForFunction(() => document.getElementById('blocked-list').textContent.includes('x.tracker.net'), null, { timeout: 15000 }).catch(() => {});
+      const rows = (await page.textContent('#blocked-list')).replace(/\s+/g, ' ');
+      check(`blocked: newest first (${scheme})`, rows.indexOf('x.tracker.net') >= 0 && rows.indexOf('x.tracker.net') < rows.indexOf('ads.example.com'), rows);
+      check(`blocked: caught by zone (${scheme})`, rows.includes('caught by tracker.net') && !rows.includes('caught by ads.example.com'), rows);
+      check(`blocked: count (${scheme})`, rows.includes('×2'), rows);
+      check(`blocked: summary (${scheme})`, (await page.textContent('#blocked-summary')).trim().startsWith('3 blocked since'), await page.textContent('#blocked-summary'));
+      await shot(page, `blocked-list-${scheme}`);
+      const clr = page.locator('button[aria-label="Clear"]');
+      await clr.click();
+      check(`blocked: clear asks first (${scheme})`, (await clr.textContent()) === 'Tap again to clear');
+      await clr.click();
+      await page.waitForFunction(() => document.getElementById('blocked-list').children.length === 0, null, { timeout: 15000 }).catch(() => {});
+      check(`blocked: cleared (${scheme})`, (await page.locator('#blocked-list').locator('li').count()) === 0
+        && (await page.textContent('#blocked-empty')).trim() === 'Nothing blocked yet.');
+      await page.click('label.toggle:has(#blocked-switch)');
+      await page.waitForFunction(() => document.getElementById('blocked-empty').textContent.trim() === 'Recording is off.', null, { timeout: 15000 }).catch(() => {});
+      check(`blocked: recording off (${scheme})`, !settingsFile().includes('LOG_BLOCKED'), settingsFile());
+      const overflowB = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+      check(`blocked: no horizontal scroll (${scheme})`, !overflowB);
+      await page.click('#back-link');
+      await page.waitForSelector('#status-text');
       check(`no page errors (${scheme})`, errors.length === 0, errors.join('; '));
       // The exec path waits for a frame before its first call.
       await page.waitForFunction(() => window.__used.exec + window.__used.spawn > 0, null, { timeout: 10000 }).catch(() => {});

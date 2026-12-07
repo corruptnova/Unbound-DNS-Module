@@ -642,3 +642,7 @@ details > summary + * { margin-top: 0; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* --- blocked lookups --------------------------------------------------------- */
+.blk-time { flex: none; width: 4.6em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.blk-count { flex: none; color: var(--md-on-surface-variant); font-variant-numeric: tabular-nums; }
