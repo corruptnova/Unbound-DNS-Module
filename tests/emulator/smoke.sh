@@ -51,6 +51,8 @@ net_diag() {
 # for www.wikipedia.org, so accept any name followed by an address.
 resolves() { sh_dev "ping -c 1 -W 2 $1 2>&1; true" | grep -qE '^PING [^ ]+ \([0-9a-fA-F.:]+\)'; }
 unresolvable() { sh_dev "ping -c 1 -W 2 $1 2>&1; true" | grep -qiE "unknown host|no address|name or service"; }
+# A function, as wait_until cannot run `ctl` inside `sh -c`.
+blocked_has() { ctl blocked | grep -q "\"name\":\"$1\""; }
 status_has() { ctl status | grep -q "$1"; }
 redirect_active() { sh_dev "iptables -w -t nat -C OUTPUT -j UNBOUND_DNS && echo yes" | grep -q yes; }
 redirect_inactive() { ! redirect_active; }
@@ -195,6 +197,26 @@ ctl block-add '*.example.org' >/dev/null
 wait_until 15 "own block applies (example.org)" unresolvable example.org
 ctl block-remove example.org >/dev/null
 wait_until 20 "removing it unblocks" resolves example.org
+
+say "blocked lookups"
+# Fresh names throughout: Android caches answers, and a name it has seen never
+# reaches Unbound. The block comes first, so that recording is switched on
+# while Unbound runs: that proves set_option works on this Unbound (a reload
+# would read the new options.conf and prove nothing).
+ctl block-add example.org >/dev/null
+n1="r$RANDOM$RANDOM.example.org"
+wait_until 15 "blocked (example.org, $n1)" unresolvable "$n1"
+out="$(ctl settings-apply LOG_BLOCKED=1)"
+case "$out" in *'"applied":true'*) ok "recording turned on, no reload" ;; *) bad "LOG_BLOCKED=1: $out" ;; esac
+n2="r$RANDOM$RANDOM.example.org"
+unresolvable "$n2" || true   # the lookup is what counts
+wait_until 40 "blocked lookup recorded ($n2)" blocked_has "$n2"
+ctl block-remove example.org >/dev/null
+ctl blocked-clear >/dev/null
+out="$(ctl settings-apply LOG_BLOCKED=0)"
+case "$out" in *'"applied":true'*) ok "recording turned off" ;; *) bad "LOG_BLOCKED=0: $out" ;; esac
+# www.example.org was not looked up while blocked, so nothing caches it as missing.
+wait_until 20 "unblocked again (www.example.org)" resolves www.example.org
 
 say "encrypted forwarding (Quad9, DNS-over-TLS) and back"
 qa="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"

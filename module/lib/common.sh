@@ -10,7 +10,7 @@ LIB_DIR="$MODDIR/lib"
 
 VAR="$DATA/var"            # the only folder the Unbound user can write: root.key
 RUN="$DATA/run"            # root-only runtime state: pids, locks, flags, control socket
-LOGDIR="$DATA/log"         # root-only: module.log, unbound.log
+LOGDIR="$DATA/log"         # root-only: module.log, unbound.log, blocked (names looked up)
 LISTS="$DATA/lists"
 CACHE="$LISTS/cache"
 LOCAL_LISTS="$LISTS/local"

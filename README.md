@@ -21,6 +21,7 @@ release is published whenever Unbound or one of its libraries updates.
   asks the network's own DNS servers instead and keeps blocking, without
   DNSSEC, until it can resolve on its own again.
 - **Cache kept across restarts and reboots.**
+- **Blocked lookups:** optionally see which names were blocked (off by default).
 - **Wi-Fi login pages and IPv6-only carriers** keep working.
 
 ## Install
@@ -41,6 +42,8 @@ need a WebUI host app such as KsuWebUI or MMRL.
 - **Main page:** status and statistics, the redirect switch, Clear DNS
   cache, blocklists (add, update now, how often to refresh), your own
   blocklist, the allowlist, and the logs with a diagnostics report.
+- **Blocked lookups** (the icon on the main page): switch recording on to
+  see which names were blocked and how often; Clear empties the list.
 - **Settings** (changes apply at once; one Unbound can't run with is undone):
   - **Resolver:** recursive, or an encrypted forwarder.
   - **Cache:** its size; how long answers are kept at least and at most;

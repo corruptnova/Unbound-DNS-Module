@@ -1925,6 +1925,174 @@ assert_contains "diag: a saved cache of unknown age" "bytes, age unknown" "$_dg"
 assert_contains "diag: to its end" "== unbound log" "$_dg"
 rm -f "$D/run/cache.dump"; echo 0 > "$STUB_STATE/ub.cached"
 
+# --- blocked lookups ------------------------------------------------------------------
+ctl stop >/dev/null 2>&1
+rm -f "$D/log/unbound.log" "$D/log/blocked" "$D/run/blocked.pos"; mkdir -p "$D/log"
+# blocked_line NAME ZONE [TYPE] [TIME]: a line as Unbound's log-local-actions writes it.
+blocked_line() { printf '%s unbound[4242:0] info: %s. %s 127.0.0.1@41234 %s. A IN\n' \
+    "${4:-Dec 07 12:04:31}" "$2" "${3:-always_nxdomain}" "$1" >> "$D/log/unbound.log"; }
+assert_contains "blocked: off by default" '"LOG_BLOCKED":"0"' "$(ctl settings)"
+assert_fails "blocked: LOG_BLOCKED=2 rejected" ctl settings-apply LOG_BLOCKED=2
+blocked_line a.example a.example; blocked_line b.example b.example
+bj="$(ctl blocked)"
+assert_json "blocked json (off)" "$bj"
+assert_contains "blocked: off" '"on":false' "$bj"
+assert_contains "blocked: nothing while off" '"names":[]' "$bj"
+assert_ok "blocked: turn on" ctl settings-apply LOG_BLOCKED=1
+bj="$(ctl blocked)"
+assert_contains "blocked: on" '"on":true' "$bj"
+assert_contains "blocked: earlier lines not counted" '"total":0' "$bj"
+blocked_line ads.example.com ads.example.com; blocked_line ads.example.com ads.example.com
+blocked_line ads.example.com ads.example.com
+blocked_line x.tracker.net tracker.net always_null "Dec 07 12:05:00"
+bj="$(ctl blocked)"
+assert_json "blocked json" "$bj"
+assert_contains "blocked: newest first" '"names":[{"name":"x.tracker.net","zone":"tracker.net","count":1,"last":"Dec 07 12:05:00"}' "$bj"
+assert_contains "blocked: counted" '"name":"ads.example.com","zone":"ads.example.com","count":3' "$bj"
+assert_contains "blocked: total" '"total":4' "$bj"
+blocked_line ok.ads.example.com ok.ads.example.com transparent
+blocked_line localhost localhost static
+bj="$(ctl blocked)"
+assert_not_contains "blocked: transparent not a block" 'ok.ads.example.com' "$bj"
+assert_not_contains "blocked: static not a block" '"localhost"' "$bj"
+assert_contains "blocked: total unchanged" '"total":4' "$bj"
+printf 'Dec 07 12:06:00 unbound[4242:0] info: half.example. always_nxdomain 127.0.0.1@1 half.ex' >> "$D/log/unbound.log"
+assert_not_contains "blocked: cut line waits" 'half.' "$(ctl blocked)"
+printf 'ample. A IN\n' >> "$D/log/unbound.log"
+bj="$(ctl blocked)"
+assert_contains "blocked: finished line counted once" '"name":"half.example","zone":"half.example","count":1' "$bj"
+blocked_line 'we\\"ird\\032.example' weird.example
+assert_json "blocked json with escapes" "$(ctl blocked)"
+printf '[1796600000] unbound[4242:0] info: epoch.example. always_nxdomain 127.0.0.1@1 epoch.example. A IN\n' >> "$D/log/unbound.log"
+assert_contains "blocked: epoch log time" '"name":"epoch.example"' "$(ctl blocked)"
+cp "$D/log/unbound.log" "$D/log/unbound.log.1"; : > "$D/log/unbound.log"
+blocked_line rot.example rot.example; blocked_line rot.example rot.example
+assert_contains "blocked: after rotation" '"name":"rot.example","zone":"rot.example","count":2' "$(ctl blocked)"
+n=1; while [ "$n" -le 510 ]; do blocked_line "cap$n.example" cap.example; n=$((n + 1)); done
+bj="$(ctl blocked)"
+assert_json "blocked json at the cap" "$bj"
+assert_eq "blocked: at most 500 names" 500 "$(printf '%s' "$bj" | grep -o '"name"' | wc -l | tr -d ' ')"
+assert_not_contains "blocked: oldest dropped" '"cap10.example"' "$bj"
+assert_contains "blocked: first kept" '"cap11.example"' "$bj"
+assert_contains "blocked: last kept" '"cap510.example"' "$bj"
+bt="$(ls -ln "$D/log/blocked")"
+case "$bt" in -rw-------\ *\ 0\ *) pass ;; *) fail "blocked: tally is root's, mode 600 ($bt)" ;; esac
+blocked_line gone.example gone.example
+assert_ok "blocked: clear" ctl blocked-clear
+bj="$(ctl blocked)"
+assert_contains "blocked: cleared total" '"total":0' "$bj"
+assert_contains "blocked: cleared names" '"names":[]' "$bj"
+since="$(printf '%s' "$bj" | sed 's/.*"since":\([0-9]*\).*/\1/')"
+[ $(( $(date +%s) - since )) -le 5 ] && pass || fail "blocked: since is now ($since)"
+blocked_line new.example new.example
+assert_not_contains "blocked: pre-clear line not counted" 'gone.example' "$(ctl blocked)"
+assert_contains "blocked: post-clear line counted" '"name":"new.example"' "$(ctl blocked)"
+blocked_line late.example late.example
+assert_ok "blocked: turn off" ctl settings-apply LOG_BLOCKED=0
+assert_contains "blocked: switching off keeps the latest lookups" '"name":"late.example"' "$(ctl blocked)"
+blocked_line after.example after.example
+bj="$(ctl blocked)"
+assert_contains "blocked: list kept when off" '"name":"new.example"' "$bj"
+assert_not_contains "blocked: nothing counted when off" 'after.example' "$bj"
+assert_contains "blocked: reported off" '"on":false' "$bj"
+# The switch applies at once: options.conf for the next start, set_option for the running one.
+assert_contains "blocked: on, Unbound down: saved only" '"applied":false' "$(ctl settings-apply LOG_BLOCKED=1)"
+assert_contains "blocked: options.conf has the line" 'log-local-actions: yes' "$(cat "$D/options.conf")"
+ctl settings-apply LOG_BLOCKED=0 >/dev/null
+assert_not_contains "blocked: options.conf without it when off" 'log-local-actions' "$(cat "$D/options.conf")"
+cache_up
+_m="$(calls_mark)"; _ub="$(cat "$STUB_STATE/unbound.pid")"
+assert_contains "blocked: on, applied at once" '"applied":true' "$(ctl settings-apply LOG_BLOCKED=1)"
+_c="$(calls_after "$_m")"
+assert_contains "blocked: set_option yes" 'unbound-control set_option log-local-actions: yes' "$_c"
+assert_not_contains "blocked: no reload (on)" 'reload' "$_c"
+assert_not_contains "blocked: no stop (on)" 'stop' "$_c"
+assert_eq "blocked: same Unbound (on)" "$_ub" "$(cat "$STUB_STATE/unbound.pid")"
+assert_contains "blocked: options.conf has the line (running)" 'log-local-actions: yes' "$(cat "$D/options.conf")"
+_m="$(calls_mark)"
+assert_contains "blocked: off, applied at once" '"applied":true' "$(ctl settings-apply LOG_BLOCKED=0)"
+_c="$(calls_after "$_m")"
+assert_contains "blocked: set_option no" 'unbound-control set_option log-local-actions: no' "$_c"
+assert_not_contains "blocked: no reload (off)" 'reload' "$_c"
+assert_not_contains "blocked: no stop (off)" 'stop' "$_c"
+assert_eq "blocked: same Unbound (off)" "$_ub" "$(cat "$STUB_STATE/unbound.pid")"
+assert_not_contains "blocked: options.conf without it (running)" 'log-local-actions' "$(cat "$D/options.conf")"
+# Unbound still starting (alive, not answering yet): the switch waits for it, then reaches it.
+echo 3 > "$STUB_STATE/start-delay"; kill "$(cat "$STUB_STATE/unbound.pid")"; sleep 1
+_m="$(calls_mark)"
+assert_contains "blocked: on while Unbound starts: applied" '"applied":true' "$(ctl settings-apply LOG_BLOCKED=1)"
+_c="$(calls_after "$_m")"
+assert_eq "blocked: on while Unbound starts: set_option sent once" 1 "$(printf '%s\n' "$_c" | grep -c 'set_option log-local-actions: yes')"
+rm -f "$STUB_STATE/start-delay"
+wait_for 10 jump_present || fail "blocked: Unbound back after the starting test"
+_m="$(calls_mark)"
+assert_contains "blocked: with another setting, applied" '"applied":true' "$(ctl settings-apply LOG_BLOCKED=1 PREFETCH=0)"
+assert_contains "blocked: another setting reloads" 'reload' "$(calls_after "$_m")"
+assert_contains "blocked: options.conf has the line (with reload)" 'log-local-actions: yes' "$(cat "$D/options.conf")"
+ctl settings-apply LOG_BLOCKED=1 >/dev/null
+blocked_line reset.example reset.example
+ctl settings-reset >/dev/null
+assert_contains "blocked: reset keeps the latest lookups" '"name":"reset.example"' "$(ctl blocked)"
+assert_contains "blocked: reset turns it off" '"LOG_BLOCKED":"0"' "$(ctl settings)"
+assert_not_contains "blocked: reset, no line" 'log-local-actions' "$(cat "$D/options.conf")"
+daemon_gone() { ! [ -f "$D/run/daemon.pid" ]; }
+# Blocked lines stay out of every view of Unbound's log.
+for _lb in 1 0; do
+    ctl settings-apply LOG_BLOCKED=$_lb >/dev/null
+    : > "$D/log/unbound.log"
+    blocked_line v1.example v1.example; echo 'error: x' >> "$D/log/unbound.log"
+    blocked_line v2.example v2.example always_null
+    blocked_line v3.example v3.example transparent
+    blocked_line localhost localhost static
+    blocked_line v4.example v4.example inform
+    _o="$(ctl log unbound 200)"
+    assert_contains "blocked: log view keeps errors (LOG_BLOCKED=$_lb)" 'error: x' "$_o"
+    assert_not_contains "blocked: log view without blocked lines (LOG_BLOCKED=$_lb)" 'always_' "$_o"
+    assert_not_contains "blocked: log view without transparent lines (LOG_BLOCKED=$_lb)" ' transparent ' "$_o"
+    assert_not_contains "blocked: log view without static lines (LOG_BLOCKED=$_lb)" ' static ' "$_o"
+    assert_contains "blocked: log view keeps inform lines (LOG_BLOCKED=$_lb)" ' inform ' "$_o"
+    _o="$(ctl diag)"
+    assert_contains "blocked: diag keeps errors (LOG_BLOCKED=$_lb)" 'error: x' "$_o"
+    assert_not_contains "blocked: diag without blocked lines (LOG_BLOCKED=$_lb)" 'always_' "$_o"
+    assert_not_contains "blocked: diag without transparent lines (LOG_BLOCKED=$_lb)" ' transparent ' "$_o"
+done
+ctl settings-reset >/dev/null 2>&1
+# A refused setting shows Unbound's error, not the blocked line logged after it
+# (the supervisor of the tests above is still running).
+ctl settings-apply LOG_BLOCKED=1 >/dev/null
+echo 'cache-max-ttl: 999' > "$STUB_STATE/fail-if"; touch "$STUB_STATE/log-after-error"
+_o="$(ctl settings-apply CACHE_MAX_TTL=999 2>&1)"
+assert_contains "blocked: refused setting shows the error" 'value out of range' "$_o"
+assert_not_contains "blocked: refused setting without blocked line" 'always_nxdomain' "$_o"
+rm -f "$STUB_STATE/fail-if" "$STUB_STATE/log-after-error"
+ctl stop >/dev/null 2>&1
+ctl settings-reset >/dev/null 2>&1; rm -f "$D/log/unbound.log" "$D/log/blocked" "$D/run/blocked.pos"
+# The supervisor folds by itself.
+ctl settings-apply LOG_BLOCKED=1 >/dev/null
+: > "$D/log/unbound.log"
+blocked_has() { grep -q "$1" "$D/log/blocked" 2>/dev/null; }
+UNBOUND_POLL=1 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present
+blocked_line pass.example pass.example
+wait_for 5 blocked_has pass.example && pass || fail "blocked: supervisor folds each pass"
+ctl stop >/dev/null 2>&1
+wait_for 10 daemon_gone
+# Rotation keeps everything but the blocked lines, and counts them first.
+rm -f "$D/log/unbound.log" "$D/log/unbound.log.1" "$D/log/blocked" "$D/run/blocked.pos"
+: > "$D/log/unbound.log"
+UNBOUND_POLL=1 UNBOUND_MAINT=2 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present
+# The marker lines first: a rotation can then never come between them and the filler.
+blocked_line big.example big.example; echo 'error: keep me' >> "$D/log/unbound.log"
+_n=0; while [ "$_n" -lt 9000 ]; do echo "Dec 07 12:00:00 unbound[4242:0] info: ordinary filler line number $_n padding padding"; _n=$((_n + 1)); done >> "$D/log/unbound.log"
+wait_for 10 test -f "$D/log/unbound.log.1" && pass || fail "blocked: log rotated"
+assert_contains "blocked: rotated copy keeps other lines" 'keep me' "$(cat "$D/log/unbound.log.1")"
+assert_not_contains "blocked: rotated copy without blocked lines" 'always_nxdomain' "$(cat "$D/log/unbound.log.1")"
+assert_contains "blocked: counted before rotating" 'big.example' "$(ctl blocked)"
+ctl stop >/dev/null 2>&1
+wait_for 10 daemon_gone
+ctl settings-reset >/dev/null 2>&1; rm -f "$D/log/unbound.log" "$D/log/unbound.log.1"
+
 # --- module disabled in the manager -> daemon stops and restores ------------------
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present

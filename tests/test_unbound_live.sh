@@ -256,6 +256,14 @@ printf 'U null.example\n' | lists_merge "$T/blocklist.conf" "$T/count" always_nu
 "$UCTL" -c "$T/control.conf" reload_keep_cache >/dev/null 2>&1
 assert_eq "always_null answers 0.0.0.0" "0.0.0.0" "$(q +short null.example A)"
 assert_eq "always_null answers ::" "::" "$(q +short null.example AAAA)"
+# log-local-actions lines for blocked names: blocked.awk reads what Unbound writes.
+ubctl set_option log-local-actions: yes >/dev/null
+q null.example A >/dev/null
+sleep 1
+tail -n 5 "$TMP/unbound.out" | LC_ALL=C awk -v tally=/dev/null -v now=0 -f "$LIB_DIR/blocked.awk" > "$TMP/blocked.tally"
+awk -F'\t' '$4 == "null.example" && $5 == "null.example" && $2 == 1' "$TMP/blocked.tally" | grep -q . \
+    && pass || fail "live: blocked.awk reads Unbound's log-local-actions line ($(tail -n 3 "$TMP/unbound.out"))"
+ubctl set_option log-local-actions: no >/dev/null
 assert_contains "logs to stderr (saved by the module)" "start of service" "$(cat "$TMP/unbound.out")"
 others=""
 for f in "$T"/var/* "$T"/var/.[!.]*; do

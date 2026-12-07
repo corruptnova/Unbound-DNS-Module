@@ -20,6 +20,7 @@ UNBOUND_MODDIR="${UNBOUND_MODDIR:-$(cd "${0%/*}" && pwd)}"
 . "$LIB_DIR/daemon.sh"
 . "$LIB_DIR/fallback.sh"
 . "$LIB_DIR/cachesave.sh"
+. "$LIB_DIR/blocked.sh"
 umask 022
 
 usage() {
@@ -56,6 +57,8 @@ usage: ctl.sh <command> [args]
   diag                       troubleshooting report (paste it into a bug report)
   stats-reset                start the query statistics from zero
   cache-clear                empty Unbound's DNS cache
+  blocked                    blocked lookups recorded (JSON)
+  blocked-clear              empty that list
 
   setup | daemon | uninstall-cleanup   used by the module itself
 EOF
@@ -335,17 +338,35 @@ _setting_save() {
 }
 
 _do_settings_apply() {
-    # Only read by the supervisor and this script: saved without touching
-    # Unbound.
-    _sup_only=1
+    # Turning the recording on starts from the log's end: what was logged
+    # while it was off is not counted.
+    case " $* " in *" LOG_BLOCKED=1 "*)
+        [ "$(opt LOG_BLOCKED)" = 1 ] || blocked_mark_end ;;
+    # Turning it off: what was logged since the last pass is counted first.
+    *" LOG_BLOCKED=0 "*)
+        [ "$(opt LOG_BLOCKED)" = 1 ] && blocked_fold ;;
+    esac
+    # Only read by the supervisor and this script, or set on the running
+    # Unbound with unbound-control (LOG_BLOCKED): saved without a reload.
+    _sup_only=1; _lb=0
     for _kv in "$@"; do
-        case "${_kv%%=*}" in NOTIFY|CACHE_KEEP) ;; *) _sup_only=0 ;; esac
+        case "${_kv%%=*}" in
+            NOTIFY|CACHE_KEEP) ;;
+            LOG_BLOCKED) _lb=1 ;;
+            *) _sup_only=0 ;;
+        esac
     done
     if [ "$_sup_only" = 1 ]; then
         for _kv in "$@"; do _setting_save "${_kv%%=*}" "${_kv#*=}"; done
         [ "$(opt CACHE_KEEP)" = 1 ] || cache_forget
-        log "settings: applied ($*)"
-        printf '{"ok":true,"applied":true}\n'
+        _lbok=true
+        if [ "$_lb" = 1 ]; then
+            write_options_conf
+            _blocked_set_option || _lbok=false
+        fi
+        if [ "$_lbok" = true ]; then log "settings: applied ($*)"
+        else log "settings: saved ($*); used when Unbound next starts"; fi
+        printf '{"ok":true,"applied":%s}\n' "$_lbok"
         return 0
     fi
     backup_files
@@ -362,7 +383,22 @@ _do_settings_apply() {
     apply_with_rollback "$*"
 }
 
+# _blocked_set_option: LOG_BLOCKED's value to the running Unbound, which is
+# waited for while it is still starting (it answers once it has read its
+# lists), as a reload does. Fails when there is none or it does not answer.
+_blocked_set_option() {
+    unbound_running || return 1
+    _lbp="$(unbound_pid)"; _lbt=0
+    until ubctl status >/dev/null 2>&1; do
+        alive "$_lbp" unbound && [ "$_lbt" -lt "${UNBOUND_START_TIMEOUT:-90}" ] || return 1
+        sleep 1; _lbt=$((_lbt + 1))
+    done
+    ubctl set_option "log-local-actions: $(_yn "$(opt LOG_BLOCKED)")" >/dev/null 2>&1
+}
+
 _do_settings_reset() {
+    # LOG_BLOCKED goes back to off: count what was logged since the last pass.
+    [ "$(opt LOG_BLOCKED)" = 1 ] && blocked_fold
     backup_files
     for _k in $SETTING_KEYS; do setting_set "$_k" ""; done
     rm -f "$FORWARDERS"
@@ -523,7 +559,7 @@ cmd_diag() {
     _sec "saved cache"
     cache_saved_info
     _sec "unbound log (last 40)"
-    tail -n 40 "$UBLOG" 2>/dev/null
+    cat "$UBLOG" 2>/dev/null | ublog_filter | tail -n 40
     if [ -f "$RUN/test-unbound.log" ]; then
         _sec "test Unbound log (the network DNS fallback's last check)"
         tail -n 20 "$RUN/test-unbound.log" 2>/dev/null
@@ -684,7 +720,7 @@ case "$cmd" in
             esac
         done
         if [ "$_which" = unbound ]; then
-            cat "$UBLOG.1" "$UBLOG" 2>/dev/null | tail -n "$_n"
+            cat "$UBLOG.1" "$UBLOG" 2>/dev/null | ublog_filter | tail -n "$_n"
         else
             cat "$MODLOG.1" "$MODLOG" 2>/dev/null | tail -n "$_n"
         fi ;;
@@ -694,6 +730,8 @@ case "$cmd" in
     diag) cmd_diag ;;
     stats-reset) stats_reset && printf '{"ok":true}\n' ;;
     cache-clear) run_locked apply 60 _do_cache_clear ;;
+    blocked) blocked_fold; blocked_json ;;
+    blocked-clear) blocked_clear && printf '{"ok":true}\n' ;;
     settings) settings_json ;;
     settings-apply) cmd_settings_apply "$@" ;;
     settings-reset) run_locked apply 120 _do_settings_reset ;;

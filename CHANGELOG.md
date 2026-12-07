@@ -6,6 +6,8 @@ user; the how and why belong in the commit message.
 
 ## Unreleased
 
+- A Blocked lookups page (from the main screen) can record which names are
+  blocked; off by default.
 - Fix: the sections of the Settings page had no space between them.
 
 ## v1.26.2-r16
