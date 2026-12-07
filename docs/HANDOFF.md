@@ -110,6 +110,11 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 20. **Settings page spacing and CI on main** (PR #9, `210fc04`): the
     Settings cards sat in a `<form>` outside `main`'s gap (a WebUI test now
     measures it); `ci.yml` no longer runs on pushes to main.
+21. **Blocked lookups page** (design and plan `2026-12-07-blocked-lookups*`):
+    setting `LOG_BLOCKED` turns on Unbound's `log-local-actions`; the
+    supervisor folds the log into `log/blocked` (`module/lib/blocked.sh`,
+    `blocked.awk`); `ctl.sh blocked` and `blocked-clear`; a filter keeps
+    those lines out of the log views; WebUI page `blocked.html`.
 
 ## What is left
 
@@ -312,7 +317,9 @@ Counts on main (2026-12-07): blocklist 21, cacheage 8, ctl 718, dropexec
   Unbound listens and sends from, for `listen_changed`), `unbound.stopped`
   (the pid stopped on purpose), `settings.reloaded`; the saved cache
   `cache.dump` (first line `# unbound VERSION saved EPOCH`) and
-  `cache.loaded` (the pid whose start loaded it; only that one saves).
+  `cache.loaded` (the pid whose start loaded it; only that one saves);
+  `blocked.pos` (how far the supervisor has read `log/unbound.log` for the
+  blocked-lookups tally, which is `log/blocked`).
 - Switching upstream at runtime: `upstream_network` =
   `forward_add +i . ADDRS` + `set_option val-permissive-mode: yes`;
   `upstream_restore` = `forward_remove +i .` (recursive) or
@@ -322,7 +329,8 @@ Counts on main (2026-12-07): blocklist 21, cacheage 8, ctl 718, dropexec
 - Settings: `module/lib/settings.sh` (`SETTING_KEYS`); `NETWORK_FALLBACK`
   (default 1) turns both fallbacks off; `NOTIFY` (default 1) and
   `CACHE_KEEP` (default 1) are read only by the supervisor and `ctl.sh`,
-  so changing them does not touch Unbound.
+  so changing them does not touch Unbound. `LOG_BLOCKED` (default 0) is
+  applied with `unbound-control set_option log-local-actions`, no reload.
 - Blocklists: `module/lib/blocklist.awk` parses any list format to
   `B`/`A` lines; `lists_merge` (`module/lib/lists.sh`) and
   `module/lib/merge.awk` dedupe across lists, drop subdomains of blocked

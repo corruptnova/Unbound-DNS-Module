@@ -119,6 +119,16 @@ own time is not used, as a copy from a backup changes it. A file from
 another Unbound version, or one the ageing does not understand, is
 deleted, not loaded.
 
+**Blocked lookups.** With `LOG_BLOCKED=1`, `ctl.sh` runs
+`unbound-control set_option log-local-actions: yes` (no reload), so Unbound
+logs each lookup answered by a local zone. The supervisor folds the new
+lines of `log/unbound.log` into the tally `log/blocked` through
+`lib/blocked.sh` and `lib/blocked.awk`, remembering its place in
+`run/blocked.pos`; only `always_nxdomain` and `always_null` zones count, and
+the tally keeps the 500 most recently blocked names. A filter keeps these
+lines out of every view of Unbound's log. `ctl.sh blocked` prints the tally
+as JSON and `blocked-clear` empties it.
+
 **Files** (all under `/data/adb/unbound`):
 - `settings.conf`, `custom.conf`, `forwarders.list` and `lists/`: what the
   user configured;

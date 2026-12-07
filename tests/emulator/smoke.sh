@@ -51,6 +51,8 @@ net_diag() {
 # for www.wikipedia.org, so accept any name followed by an address.
 resolves() { sh_dev "ping -c 1 -W 2 $1 2>&1; true" | grep -qE '^PING [^ ]+ \([0-9a-fA-F.:]+\)'; }
 unresolvable() { sh_dev "ping -c 1 -W 2 $1 2>&1; true" | grep -qiE "unknown host|no address|name or service"; }
+# A function, as wait_until cannot run `ctl` inside `sh -c`.
+blocked_has() { ctl blocked | grep -q "\"name\":\"$1\""; }
 status_has() { ctl status | grep -q "$1"; }
 redirect_active() { sh_dev "iptables -w -t nat -C OUTPUT -j UNBOUND_DNS && echo yes" | grep -q yes; }
 redirect_inactive() { ! redirect_active; }
@@ -195,6 +197,18 @@ ctl block-add '*.example.org' >/dev/null
 wait_until 15 "own block applies (example.org)" unresolvable example.org
 ctl block-remove example.org >/dev/null
 wait_until 20 "removing it unblocks" resolves example.org
+
+say "blocked lookups"
+out="$(ctl settings-apply LOG_BLOCKED=1)"
+case "$out" in *'"applied":true'*) ok "recording turned on" ;; *) bad "LOG_BLOCKED=1: $out" ;; esac
+ctl block-add example.org >/dev/null
+wait_until 15 "blocked again (example.org)" unresolvable example.org
+wait_until 40 "blocked lookup recorded" blocked_has example.org
+ctl block-remove example.org >/dev/null
+ctl blocked-clear >/dev/null
+out="$(ctl settings-apply LOG_BLOCKED=0)"
+case "$out" in *'"applied":true'*) ok "recording turned off" ;; *) bad "LOG_BLOCKED=0: $out" ;; esac
+wait_until 20 "unblocked again (example.org)" resolves example.org
 
 say "encrypted forwarding (Quad9, DNS-over-TLS) and back"
 qa="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
