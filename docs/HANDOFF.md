@@ -224,8 +224,6 @@ as new:
 ### Ideas suggested earlier, not started
 
 From the session's suggestion lists; none is in the code yet:
-- "Show what's blocked" for a few minutes (`log-local-actions`, WebUI list
-  with an Allow button).
 - Local network names (`*.lan`, `home.arpa`, the network's own domain,
   private reverse zones) sent to the router; can reuse `netdns_read`.
 - Rebinding protection: `settings.sh` (`REBIND_PROTECT`) lacks
@@ -241,6 +239,8 @@ From the session's suggestion lists; none is in the code yet:
 - Blocklist merging already removes duplicates across lists and
   subdomains covered by a blocked parent. Per-list "adds N unique domains"
   was offered and declined.
+- "Show what's blocked" is built as the Blocked lookups page (r17). Its
+  Allow button was left out at the owner's word.
 
 ## How to work here
 
