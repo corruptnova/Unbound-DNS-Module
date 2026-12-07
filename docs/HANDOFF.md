@@ -221,19 +221,23 @@ as new:
   the emptying are lost, as before this feature. If the lock stays busy
   for 10 s, the rotation waits for the next check.
 
+### Next up (the owner's choice, 2026-12-07)
+
+In this order; each goes through a design the owner reviews first.
+1. **Local network names** (`*.lan`, `home.arpa`, the network's own domain,
+   private reverse zones) sent to the router; can reuse `netdns_read`.
+2. **Hardening:** `unwanted-reply-threshold` in `module/conf/unbound.conf`;
+   honour CAs disabled in Android settings (`/data/misc/user/0/cacerts-removed`)
+   in `ca_bundle`; resource limits for curl and `unbound-anchor` in
+   `src/dropexec.c`; build provenance attestations for releases.
+
 ### Ideas suggested earlier, not started
 
 From the session's suggestion lists; none is in the code yet:
-- Local network names (`*.lan`, `home.arpa`, the network's own domain,
-  private reverse zones) sent to the router; can reuse `netdns_read`.
 - Rebinding protection: `settings.sh` (`REBIND_PROTECT`) lacks
   `127.0.0.0/8`, `0.0.0.0/8`, `::1/128`, `::/128`; plus a
   `private-domain` exceptions field.
 - Opt-in fail-closed mode for DoT users while Unbound is down.
-- Hardening: `unwanted-reply-threshold` in `module/conf/unbound.conf`;
-  honour CAs disabled in Android settings (`/data/misc/user/0/cacerts-removed`)
-  in `ca_bundle`; resource limits for curl and `unbound-anchor` in
-  `src/dropexec.c`; build provenance attestations for releases.
 - Later: app picker for redirect exemptions, settings/list export and
   import, one-tap suggested lists.
 - Blocklist merging already removes duplicates across lists and
