@@ -8,6 +8,13 @@ BLOCKED_POS="$RUN/blocked.pos"      # how far into unbound.log it has been read
 
 # blocked_mark_end: the log as it is now counts as read.
 blocked_mark_end() {
+    lock_wait blocked 10 || return 1
+    _blocked_mark
+    unlock blocked
+}
+
+# _blocked_mark: the same, for a caller that holds the blocked lock.
+_blocked_mark() {
     _bme="$(wc -c < "$UBLOG" 2>/dev/null)"
     printf '%s\n' "$((${_bme:-0} + 0))" > "$BLOCKED_POS"
 }
@@ -51,7 +58,7 @@ blocked_clear() {
     : > "$_bct"; chmod 0600 "$_bct"
     printf '#\t%s\t0\t0\n' "$(now)" > "$_bct"
     mv -f "$_bct" "$BLOCKED_FILE"
-    blocked_mark_end
+    _blocked_mark
     unlock blocked
 }
 

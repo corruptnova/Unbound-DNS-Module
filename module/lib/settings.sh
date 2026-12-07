@@ -136,6 +136,7 @@ write_options_conf() {
         echo "    serve-expired: $(_yn "$(opt SERVE_EXPIRED)")"
         echo "    qname-minimisation: $(_yn "$(opt QNAME_MIN)")"
         echo "    verbosity: $(opt LOG_LEVEL)"
+        if [ "$(opt LOG_BLOCKED)" = 1 ]; then echo "    log-local-actions: yes"; fi
         if [ "$(opt DNSSEC)" = 1 ]; then
             echo '    module-config: "validator iterator"'
             echo "    val-permissive-mode: $(_yn "$(opt DNSSEC_PERMISSIVE)")"

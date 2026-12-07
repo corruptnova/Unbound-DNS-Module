@@ -1993,6 +1993,36 @@ bj="$(ctl blocked)"
 assert_contains "blocked: list kept when off" '"name":"new.example"' "$bj"
 assert_not_contains "blocked: nothing counted when off" 'after.example' "$bj"
 assert_contains "blocked: reported off" '"on":false' "$bj"
+# The switch applies at once: options.conf for the next start, set_option for the running one.
+assert_contains "blocked: on, Unbound down: saved only" '"applied":false' "$(ctl settings-apply LOG_BLOCKED=1)"
+assert_contains "blocked: options.conf has the line" 'log-local-actions: yes' "$(cat "$D/options.conf")"
+ctl settings-apply LOG_BLOCKED=0 >/dev/null
+assert_not_contains "blocked: options.conf without it when off" 'log-local-actions' "$(cat "$D/options.conf")"
+cache_up
+_m="$(calls_mark)"; _ub="$(cat "$STUB_STATE/unbound.pid")"
+assert_contains "blocked: on, applied at once" '"applied":true' "$(ctl settings-apply LOG_BLOCKED=1)"
+_c="$(calls_after "$_m")"
+assert_contains "blocked: set_option yes" 'unbound-control set_option log-local-actions: yes' "$_c"
+assert_not_contains "blocked: no reload (on)" 'reload' "$_c"
+assert_not_contains "blocked: no stop (on)" 'stop' "$_c"
+assert_eq "blocked: same Unbound (on)" "$_ub" "$(cat "$STUB_STATE/unbound.pid")"
+assert_contains "blocked: options.conf has the line (running)" 'log-local-actions: yes' "$(cat "$D/options.conf")"
+_m="$(calls_mark)"
+assert_contains "blocked: off, applied at once" '"applied":true' "$(ctl settings-apply LOG_BLOCKED=0)"
+_c="$(calls_after "$_m")"
+assert_contains "blocked: set_option no" 'unbound-control set_option log-local-actions: no' "$_c"
+assert_not_contains "blocked: no reload (off)" 'reload' "$_c"
+assert_not_contains "blocked: no stop (off)" 'stop' "$_c"
+assert_eq "blocked: same Unbound (off)" "$_ub" "$(cat "$STUB_STATE/unbound.pid")"
+assert_not_contains "blocked: options.conf without it (running)" 'log-local-actions' "$(cat "$D/options.conf")"
+_m="$(calls_mark)"
+assert_contains "blocked: with another setting, applied" '"applied":true' "$(ctl settings-apply LOG_BLOCKED=1 PREFETCH=0)"
+assert_contains "blocked: another setting reloads" 'reload' "$(calls_after "$_m")"
+assert_contains "blocked: options.conf has the line (with reload)" 'log-local-actions: yes' "$(cat "$D/options.conf")"
+ctl settings-reset >/dev/null
+assert_contains "blocked: reset turns it off" '"LOG_BLOCKED":"0"' "$(ctl settings)"
+assert_not_contains "blocked: reset, no line" 'log-local-actions' "$(cat "$D/options.conf")"
+ctl stop >/dev/null 2>&1
 ctl settings-reset >/dev/null 2>&1; rm -f "$D/log/unbound.log" "$D/log/unbound.log.1"
 
 # --- module disabled in the manager -> daemon stops and restores ------------------

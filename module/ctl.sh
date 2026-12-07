@@ -343,17 +343,28 @@ _do_settings_apply() {
     case " $* " in *" LOG_BLOCKED=1 "*)
         [ "$(opt LOG_BLOCKED)" = 1 ] || blocked_mark_end ;;
     esac
-    # Only read by the supervisor and this script: saved without touching
-    # Unbound.
-    _sup_only=1
+    # Only read by the supervisor and this script, or set on the running
+    # Unbound with unbound-control (LOG_BLOCKED): saved without a reload.
+    _sup_only=1; _lb=0
     for _kv in "$@"; do
-        case "${_kv%%=*}" in NOTIFY|CACHE_KEEP) ;; *) _sup_only=0 ;; esac
+        case "${_kv%%=*}" in
+            NOTIFY|CACHE_KEEP) ;;
+            LOG_BLOCKED) _lb=1 ;;
+            *) _sup_only=0 ;;
+        esac
     done
     if [ "$_sup_only" = 1 ]; then
         for _kv in "$@"; do _setting_save "${_kv%%=*}" "${_kv#*=}"; done
         [ "$(opt CACHE_KEEP)" = 1 ] || cache_forget
-        log "settings: applied ($*)"
-        printf '{"ok":true,"applied":true}\n'
+        _applied=true
+        if [ "$_lb" = 1 ]; then
+            write_options_conf
+            if unbound_running && ubctl set_option "log-local-actions: $(_yn "$(opt LOG_BLOCKED)")" >/dev/null 2>&1; then :
+            else _applied=false; fi
+        fi
+        if [ "$_applied" = true ]; then log "settings: applied ($*)"
+        else log "settings: saved ($*); used when Unbound next starts"; fi
+        printf '{"ok":true,"applied":%s}\n' "$_applied"
         return 0
     fi
     backup_files
