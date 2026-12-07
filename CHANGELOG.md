@@ -4,10 +4,11 @@ Notes for module revisions. Releases list the bundled versions on top of
 these notes. Keep each entry to a line or two about what changed for the
 user; the how and why belong in the commit message.
 
-## Unreleased
+## v1.26.2-r17
 
 - A Blocked lookups page (from the main screen) can record which names are
   blocked; off by default.
+- While recording, the main page shows how many lookups were blocked.
 - Fix: the sections of the Settings page had no space between them.
 
 ## v1.26.2-r16

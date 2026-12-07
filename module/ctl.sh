@@ -115,6 +115,14 @@ status_json() {
         "$(( $(stat_get QUERIES) + _uc_q ))" "$(( $(stat_get CACHE_HITS) + _uc_h ))" \
         "$(stat_get SINCE)" "$_uc_up" "$(json_num "$_mem")"
     printf '"cache_bytes":%s,"cache_max_bytes":%s,"cache_answers":%s,' "$_uc_cb" "$(json_num "$_cm")" "$_uc_ca"
+    # Lookups blocked since recording started or was cleared (the Blocked
+    # lookups page), from the record's first line, as last folded.
+    setting_var LOG_BLOCKED 0
+    # shellcheck disable=SC2154  # _sv is set by setting_var (common.sh)
+    _blr="$_sv"; _bls=0; _blt=0
+    [ -f "$BLOCKED_FILE" ] && IFS="$TAB" read -r _blh _bls _blt _blq < "$BLOCKED_FILE"
+    printf '"blocked_recording":%s,"blocked_lookups":%s,"blocked_since":%s,' \
+        "$(json_bool "$_blr")" "$(json_num "$_blt")" "$(json_num "$_bls")"
     printf '"blocked":%s,"updating":%s,"last_update":%s,"last_update_ok":%s,' \
         "$(json_num "$(cat "$BLOCK_COUNT" 2>/dev/null)")" "$(locked update && echo true || echo false)" \
         "$(json_num "$(setting_get LAST_UPDATE 0)")" "$(json_bool "$(setting_get LAST_UPDATE_OK 1)")"

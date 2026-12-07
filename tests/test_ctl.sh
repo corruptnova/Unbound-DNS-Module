@@ -2091,6 +2091,22 @@ assert_not_contains "blocked: rotated copy without blocked lines" 'always_nxdoma
 assert_contains "blocked: counted before rotating" 'big.example' "$(ctl blocked)"
 ctl stop >/dev/null 2>&1
 wait_for 10 daemon_gone
+# The main page's Blocked tile: the total from the status, and whether
+# recording is on (the tile asks for it when off).
+ctl settings-apply LOG_BLOCKED=0 >/dev/null
+st="$(ctl status)"
+assert_json "status with recording off: JSON" "$st"
+assert_contains "status: recording off" '"blocked_recording":false' "$st"
+ctl settings-apply LOG_BLOCKED=1 >/dev/null; ctl blocked-clear >/dev/null
+blocked_line tile.example tile.example; blocked_line tile2.example tile2.example; blocked_line tile.example tile.example
+ctl blocked >/dev/null      # a fold, as the supervisor does every pass
+st="$(ctl status)"
+assert_json "status with recording on: JSON" "$st"
+assert_contains "status: recording on" '"blocked_recording":true' "$st"
+assert_contains "status: lookups blocked" '"blocked_lookups":3,' "$st"
+assert_contains "status: since when" "\"blocked_since\":$(head -n 1 "$D/log/blocked" | cut -f 2)," "$st"
+rm -f "$D/log/blocked"
+assert_contains "status: no record yet" '"blocked_lookups":0,' "$(ctl status)"
 ctl settings-reset >/dev/null 2>&1; rm -f "$D/log/unbound.log" "$D/log/unbound.log.1"
 
 # --- module disabled in the manager -> daemon stops and restores ------------------

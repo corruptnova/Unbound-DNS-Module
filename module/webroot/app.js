@@ -72,10 +72,18 @@ function renderStatus(s) {
   btn.classList.toggle('primary', !s.redirect_enabled);
 
   const hit = s.queries ? Math.round((100 * s.cache_hits) / s.queries) : 0;
+  // Blocked lookups are only counted while recording is on (Blocked
+  // lookups page); the tile says so, and opens that page.
+  const blockedTile = (st) => (st.blocked_recording
+    ? el('a', { href: 'blocked.html', id: 'blocked-tile' },
+      el('span', { id: 'blocked-tile-count' }, nf.format(st.blocked_lookups || 0)),
+      el('span', { class: 'muted small block' }, `since ${sinceText(st.blocked_since)}`))
+    : el('a', { href: 'blocked.html', id: 'blocked-tile', class: 'tile-action' }, 'Turn on recording'));
   const stats = $('stats');
   stats.replaceChildren(
     ...[
       ['Queries', nf.format(s.queries || 0)],
+      ['Blocked', blockedTile(s)],
       ['From cache', s.queries ? `${hit}%` : '—'],
       ['DNS cache', s.running ? cacheSize(s.cache_bytes, s.cache_max_bytes) : '—'],
       ['Cached answers', s.running ? nf.format(s.cache_answers || 0) : '—'],

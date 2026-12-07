@@ -156,6 +156,15 @@ function toast(msg, bad = false) {
   toastTimer = setTimeout(() => { t.hidden = true; }, bad ? 6000 : 2500);
 }
 
+// sinceText EPOCH: "12:04" today, "Dec 6 12:04" before.
+const pad = (n) => String(n).padStart(2, '0');
+function sinceText(epoch) {
+  const d = new Date(epoch * 1000);
+  const t = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (d.toDateString() === new Date().toDateString()) return t;
+  return `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} ${t}`;
+}
+
 function el(tag, props = {}, ...children) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
