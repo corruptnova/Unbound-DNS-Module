@@ -7,19 +7,13 @@ works; this file is about where things stand.
 
 ## Where things stand
 
-- **main** is at `210fc04` (PR #9). The last release is **v1.26.2-r16**
-  (`8281e6c`, published 2026-12-06 by the `release` workflow, emulator
-  included). Since r16, main has the Settings page spacing fix (in
-  `CHANGELOG.md` under `## Unreleased`) and `ci.yml` skipping pushes to
-  main.
-- r16 holds, since r15: settings changes that reload Unbound and keep its
-  cache, the cache kept across restarts and reboots (`CACHE_KEEP`), the M6
-  fix, the README trimmed for users, and two rounds of review fixes
-  (below).
+- **main** is at `7ee6350` (PR #11), released as **v1.26.2-r17**
+  (published 2026-12-07 by the `release` workflow, emulator included).
+- r17 holds, since r16: the Blocked lookups page (PR #10), the main page's
+  Blocked tile (PR #11), the Settings page spacing fix (PR #9), and
+  `ci.yml` skipping pushes to main.
 - **Branch `claude/unbound-dns-kernelsu-module-0d5kfl`** is the working
-  branch. It has the blocked lookups feature (spec in
-  `docs/superpowers/specs/2026-12-07-blocked-lookups-design.md`) on top of
-  main; that is not merged and not released.
+  branch, started again from main after each merged PR (#7 to #11).
   `claude/affectionate-mccarthy-vhps8n` was used up to PR #6 and is merged.
 - No open pull requests. No scheduled tasks or PR subscriptions are left
   running.
@@ -116,7 +110,16 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     setting `LOG_BLOCKED` turns on Unbound's `log-local-actions`; the
     supervisor folds the log into `log/blocked` (`module/lib/blocked.sh`,
     `blocked.awk`); `ctl.sh blocked` and `blocked-clear`; a filter keeps
-    those lines out of the log views; WebUI page `blocked.html`.
+    those lines out of the log views; WebUI page `blocked.html`. Built
+    task by task by subagents with a review after each, then a whole-branch
+    review whose fixes were re-reviewed (PR #10, `2ed62d1`).
+22. **Blocked tile on the main page** (PR #11, with the r17 version bump):
+    Unbound has no counter for answers from local zones, so `ctl.sh status`
+    reads the record's first line (`blocked_recording`, `blocked_lookups`,
+    `blocked_since`); the tile shows the count while recording, and "Turn on
+    recording" otherwise; both open the Blocked lookups page.
+23. **Release r17** (`7ee6350`): the version bump came in PR #11; the
+    `release` workflow was started on main once the owner merged it.
 
 ## What is left
 
@@ -255,9 +258,9 @@ shellcheck -S warning -s dash -x module/ctl.sh module/lib/*.sh module/service.sh
 shellcheck -S warning -x -P scripts scripts/*.sh tests/emulator/smoke.sh
 ```
 
-Counts on main (2026-12-07): blocklist 21, cacheage 8, ctl 718, dropexec
-63, install 29, signatures 9, live Unbound 54 (57 where loopback has
-`::1`, as on CI), and the WebUI test passes.
+Counts on main (2026-12-07, r17): blocklist 21, cacheage 8, ctl 808,
+dropexec 63, install 29, signatures 9, live Unbound 55 (58 where loopback
+has `::1`, as on CI), and the WebUI test passes.
 
 - `tests/stubs/` fakes Android tools and the module's binaries
   (`tests/stubs/bin/unbound`, `unbound-control`, `dropexec`, `curl`). They
@@ -289,7 +292,7 @@ Counts on main (2026-12-07): blocklist 21, cacheage 8, ctl 718, dropexec
   `versions.env`; notes come from the CHANGELOG section of that version.
 - To release by hand: bump `MODULE_REVISION` in `versions.env`, rename
   `## Unreleased` to `## v<unbound>-r<rev>` in `CHANGELOG.md` (see
-  `8281e6c`), get it onto main (a PR, or a fast-forward when the owner
+  `9ce0d9d`), get it onto main (a PR, or a fast-forward when the owner
   says so), then start `release` on main:
   `gh api -X POST repos/corruptnova/Unbound-DNS-Module/actions/workflows/release.yml/dispatches -f ref=main`.
   In this session's cloud environment pushing a tag was refused by the
@@ -300,8 +303,9 @@ Counts on main (2026-12-07): blocklist 21, cacheage 8, ctl 718, dropexec
 ### The owner's preferences seen so far
 
 - Open a PR, merge or release only when asked. They usually merge PRs
-  themselves (#6 to #9); they asked for r14 to be merged and released in
-  one go, and for r16 to be released straight from main.
+  themselves (#6 to #11); they asked for r14 to be merged and released in
+  one go, for r16 to be released straight from main, and for r17's bump to
+  ride in its PR and be released once they merged it.
 - Plain, short wording in user-facing text. Changelog entries are one or
   two lines about what changed for the user; the how and why go in the
   commit message.
