@@ -15,6 +15,7 @@ export STUB_STATE="$TMP/state"
 export UNBOUND_MODDIR="$MOD" UNBOUND_DATA="$TMP/data" UNBOUND_APPDATA="$TMP/appdata" UNBOUND_USERDATA="$TMP/userdata"
 export UNBOUND_NO_BUSYBOX_REEXEC=1 UNBOUND_POLL=1 UNBOUND_START_TIMEOUT=5 UNBOUND_APPLY_TIMEOUT=10
 export UNBOUND_IF_INET6="$TMP/if_inet6" UNBOUND_CA_BUNDLE="$TMP/ca.pem"
+export UNBOUND_FIB_TRIE="$TMP/fib_trie"
 export UNBOUND_PROC_NET_UDP="$STUB_STATE/proc_net_udp"
 mkdir -p "$TMP/cg/v2" "$TMP/cg/acct"; : > "$TMP/cg/v2/cgroup.procs"; : > "$TMP/cg/acct/cgroup.procs"
 export UNBOUND_CGROUPS="$TMP/cg/v2 $TMP/cg/acct $TMP/cg/missing"
@@ -26,6 +27,18 @@ echo hostname > "$STUB_STATE/settings/private_dns_mode"
 echo dns.example.net > "$STUB_STATE/settings/private_dns_specifier"
 echo "fake" > "$TMP/ca.pem"
 printf '00000000000000000000000000000001 01 80 10 80       lo\n' > "$TMP/if_inet6"
+cat > "$TMP/fib_trie" <<'EOF'
+Main:
+  +-- 0.0.0.0/0 3 0 5
+     +-- 192.168.1.0/24 2 0 2
+        |-- 192.168.1.0
+           /32 link BROADCAST
+           /24 link UNICAST
+        |-- 192.168.1.23
+           /32 host LOCAL
+        |-- 192.168.1.255
+           /32 link BROADCAST
+EOF
 
 ctl() { sh "$MOD/ctl.sh" "$@"; }
 D="$UNBOUND_DATA"
@@ -238,29 +251,70 @@ assert_eq "counts with thousands separators" "0 7 999 1,000 12,345 312,456 1,234
 
 # --- the network's DNS servers, read from dumpsys ----------------------------------
 # The stub also lists a second network (192.0.2.99), which must never be read.
-# shellcheck disable=SC2154  # _nd_net and _nd_dns are set by netdns_read (fallback.sh)
-nd() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/daemon.sh"; . "$MOD/lib/fallback.sh"; netdns_read; echo "rc=$? net=$_nd_net dns=$_nd_dns" ); }
+# shellcheck disable=SC2154  # _nd_* are set by netdns_read (fallback.sh)
+nd() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/daemon.sh"; . "$MOD/lib/fallback.sh"; netdns_read; echo "rc=$? net=$_nd_net dns=$_nd_dns lan=$_nd_lan domains=$_nd_domains" ); }
 printf ' /10.0.2.3,/10.0.2.4 ' > "$STUB_STATE/dns-servers"
-assert_eq "network DNS: Android 14 format" "rc=0 net=100 dns=10.0.2.3 10.0.2.4" "$(nd)"
+assert_eq "network DNS: Android 14 format" "rc=0 net=100 dns=10.0.2.3 10.0.2.4 lan=1 domains=" "$(nd)"
 printf '10.0.2.3' > "$STUB_STATE/dns-servers"
-assert_eq "network DNS: without slashes" "rc=0 net=100 dns=10.0.2.3" "$(nd)"
+assert_eq "network DNS: without slashes" "rc=0 net=100 dns=10.0.2.3 lan=1 domains=" "$(nd)"
 printf ' /10.0.0.1,/10.0.0.2,/10.0.0.3,/10.0.0.4,/10.0.0.5 ' > "$STUB_STATE/dns-servers"
-assert_eq "network DNS: at most four" "rc=0 net=100 dns=10.0.0.1 10.0.0.2 10.0.0.3 10.0.0.4" "$(nd)"
+assert_eq "network DNS: at most four" "rc=0 net=100 dns=10.0.0.1 10.0.0.2 10.0.0.3 10.0.0.4 lan=1 domains=" "$(nd)"
 printf ' /fe80::1%%wlan0,/2001:db8::53,/10.0.2.3 ' > "$STUB_STATE/dns-servers"
-assert_eq "network DNS: IPv6 kept, link-local left out" "rc=0 net=100 dns=2001:db8::53 10.0.2.3" "$(nd)"
-assert_eq "network DNS: IPv6 left out when IPv6 is off" "rc=0 net=100 dns=10.0.2.3" "$(UNBOUND_IF_INET6=/nonexistent nd)"
+assert_eq "network DNS: IPv6 kept, link-local left out" "rc=0 net=100 dns=2001:db8::53 10.0.2.3 lan=1 domains=" "$(nd)"
+assert_eq "network DNS: IPv6 left out when IPv6 is off" "rc=0 net=100 dns=10.0.2.3 lan=1 domains=" "$(UNBOUND_IF_INET6=/nonexistent nd)"
 printf ' /fe80::1%%wlan0 ' > "$STUB_STATE/dns-servers"
-assert_eq "network DNS: only link-local: none" "rc=1 net=100 dns=" "$(nd)"
+assert_eq "network DNS: only link-local: none" "rc=1 net=100 dns= lan=1 domains=" "$(nd)"
 printf 'garbage' > "$STUB_STATE/dns-servers"
-assert_eq "network DNS: unknown format: none" "rc=1 net=100 dns=" "$(nd)"
+assert_eq "network DNS: unknown format: none" "rc=1 net=100 dns= lan=1 domains=" "$(nd)"
 # The Wi-Fi's name is listed before its link: only the link's servers count.
 printf ' /10.0.2.3 ' > "$STUB_STATE/dns-servers"; printf ' DnsAddresses: [ /6.6.6.6 ]' > "$STUB_STATE/ssid"
-assert_eq "network DNS: a Wi-Fi name is not read as servers" "rc=0 net=100 dns=10.0.2.3" "$(nd)"
+assert_eq "network DNS: a Wi-Fi name is not read as servers" "rc=0 net=100 dns=10.0.2.3 lan=1 domains=" "$(nd)"
 rm -f "$STUB_STATE/ssid"
+# The transports and the announced domains: the default network's own only.
+printf ' /10.0.2.3 ' > "$STUB_STATE/dns-servers"
+assert_eq "network: Wi-Fi is local" "rc=0 net=100 dns=10.0.2.3 lan=1 domains=" "$(nd)"
+echo CELLULAR > "$STUB_STATE/transport"
+assert_eq "network: cellular is not local" "rc=0 net=100 dns=10.0.2.3 lan=0 domains=" "$(nd)"
+echo 'WIFI VPN' > "$STUB_STATE/transport"
+assert_eq "network: Wi-Fi under a VPN is not local" "rc=0 net=100 dns=10.0.2.3 lan=0 domains=" "$(nd)"
+echo ETHERNET > "$STUB_STATE/transport"
+assert_eq "network: Ethernet is local" "rc=0 net=100 dns=10.0.2.3 lan=1 domains=" "$(nd)"
+rm -f "$STUB_STATE/transport"
+echo 'lan home.example' > "$STUB_STATE/domains"
+assert_eq "network: announced domains" "rc=0 net=100 dns=10.0.2.3 lan=1 domains=lan home.example" "$(nd)"
+echo 'lan,home.example' > "$STUB_STATE/domains"
+assert_eq "network: domains split on commas too" "rc=0 net=100 dns=10.0.2.3 lan=1 domains=lan home.example" "$(nd)"
+rm -f "$STUB_STATE/domains"
+# A Wi-Fi name that looks like transports or domains is not read as them.
+echo CELLULAR > "$STUB_STATE/transport"; printf ' Transports: WIFI ] Domains: evil.example' > "$STUB_STATE/ssid"
+assert_eq "network: a Wi-Fi name is not read as transports or domains" "rc=0 net=100 dns=10.0.2.3 lan=0 domains=" "$(nd)"
+rm -f "$STUB_STATE/transport" "$STUB_STATE/ssid"
+
+# net_key: a fingerprint of the phone's addresses, from shell builtins only.
+# shellcheck disable=SC2154  # _nk is set by net_key (localnames.sh)
+nk() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/localnames.sh"; net_key; echo "$_nk" ); }
+k1="$(nk)"; m="$(wc -l < "$STUB_STATE/calls.log")"
+assert_eq "net_key: same files, same key" "$k1" "$(nk)"
+assert_eq "net_key: no dumpsys call" "" "$(tail -n "+$((m + 1))" "$STUB_STATE/calls.log")"
+[ -n "$k1" ] && pass || fail "net_key: not empty"
+cp "$TMP/fib_trie" "$TMP/fib_trie.keep"
+sed 's/192.168.1.23/192.168.1.24/' "$TMP/fib_trie.keep" > "$TMP/fib_trie"
+[ "$(nk)" != "$k1" ] && pass || fail "net_key: a LOCAL address changed"
+# Only host LOCAL addresses count, not broadcast or network ones.
+sed 's/192.168.1.255/192.168.1.254/' "$TMP/fib_trie.keep" > "$TMP/fib_trie"
+assert_eq "net_key: a broadcast line changed: same key" "$k1" "$(nk)"
+cp "$TMP/fib_trie.keep" "$TMP/fib_trie"
+cp "$TMP/if_inet6" "$TMP/if_inet6.keep"
+printf '20010db8000000000000000000000001 02 40 00 80   wlan0\n' >> "$TMP/if_inet6"
+[ "$(nk)" != "$k1" ] && pass || fail "net_key: an IPv6 address changed"
+cp "$TMP/if_inet6.keep" "$TMP/if_inet6"
+assert_eq "net_key: back to the same key" "$k1" "$(nk)"
+rm -f "$TMP/fib_trie.keep" "$TMP/if_inet6.keep"
+
 rm -f "$STUB_STATE/dns-servers"
-assert_eq "network DNS: no DnsAddresses: none" "rc=1 net=100 dns=" "$(nd)"
+assert_eq "network DNS: no DnsAddresses: none" "rc=1 net=100 dns= lan=1 domains=" "$(nd)"
 echo none > "$STUB_STATE/default-network"
-assert_eq "network DNS: no default network" "rc=1 net= dns=" "$(nd)"
+assert_eq "network DNS: no default network" "rc=1 net= dns= lan=0 domains=" "$(nd)"
 rm -f "$STUB_STATE/default-network"
 
 # --- switching Unbound's upstream while it runs --------------------------------------

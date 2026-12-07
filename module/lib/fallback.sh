@@ -7,7 +7,9 @@
 # Android says there is no default network) and _nd_dns (at most four,
 # space-separated, in Android's order). IPv6 servers only when Unbound may
 # use IPv6 (ipv6_upstream), never link-local ones. Returns 0 when there is
-# at least one.
+# at least one. Also sets _nd_lan (1 when its transports include WIFI or
+# ETHERNET and not VPN) and _nd_domains (the domains it announces, space-
+# separated; Android prints "null" for none).
 #
 # Android lists each network as one line, "NetworkAgentInfo{network{100} ...
 # ni{WIFI CONNECTED extra: "<Wi-Fi name>"} ... lp{{... DnsAddresses: [
@@ -17,9 +19,11 @@
 # with that text in it is not read as them. One that has " lp{" in it too
 # could set its own network's servers, which whoever runs that network sets
 # anyway; its 32 bytes are too few to also pass for another network's line
-# and name a server.
+# and name a server. The transports come from the same line's "nc{[ Transports:
+# ... ]", after the link, and the domains from "Domains:" inside the link
+# (before " nc{"), so nothing before " lp{" is read as either.
 netdns_read() {
-    _nd_net=""; _nd_none=0; _nd_dns=""; _nd_list=""; _nd_n=0; _nd_seen=0
+    _nd_net=""; _nd_none=0; _nd_dns=""; _nd_list=""; _nd_n=0; _nd_seen=0; _nd_lan=0; _nd_domains=""
     _nd_out="$(dumpsys connectivity 2>/dev/null | sed -n \
         -e 's/^[[:space:]]*Active default network:[[:space:]]*/adn /p' \
         -e '/ lp{/s/^/nai /p')"
@@ -43,6 +47,26 @@ EOT
         _nd_id="${_nd_l%%" lp{"*}"; _nd_id="${_nd_id#*"network{"}"; _nd_id="${_nd_id%%"}"*}"
         [ "$_nd_id" = "$_nd_net" ] || continue
         _nd_l="${_nd_l#*" lp{"}"
+        _nd_nc="${_nd_l#*" nc{"}"; [ "$_nd_nc" != "$_nd_l" ] || _nd_nc=""
+        _nd_lp="${_nd_l%%" nc{"*}"
+        case "$_nd_lp" in
+            *" Domains: "*)
+                _nd_dom="${_nd_lp#*" Domains: "}"
+                _nd_dom="${_nd_dom%%" MTU:"*}"; _nd_dom="${_nd_dom%%" Routes:"*}"
+                _nd_dom="${_nd_dom%%" TcpBufferSizes:"*}"; _nd_dom="${_nd_dom%%" Stacked:"*}"
+                _nd_dom="${_nd_dom%%"}"*}"
+                _nd_dom="$(echo "$_nd_dom" | tr ',' ' ')"
+                [ "$_nd_dom" = null ] || _nd_domains="$(echo $_nd_dom)" ;;
+        esac
+        case "$_nd_nc" in
+            "[ Transports: "*)
+                _nd_tr="${_nd_nc#"[ Transports: "}"; _nd_tr="${_nd_tr%%"]"*}"
+                _nd_vpn=0; _nd_wired=0
+                for _nd_t in $(echo "$_nd_tr" | tr '|' ' '); do
+                    case "$_nd_t" in *:) break ;; VPN) _nd_vpn=1 ;; WIFI|ETHERNET) _nd_wired=1 ;; esac
+                done
+                [ "$_nd_wired" = 1 ] && [ "$_nd_vpn" = 0 ] && _nd_lan=1 ;;
+        esac
         case "$_nd_l" in *" DnsAddresses: ["*) ;; *) break ;; esac
         _nd_l="${_nd_l#*" DnsAddresses: ["}"
         _nd_list="${_nd_l%%"]"*}"
