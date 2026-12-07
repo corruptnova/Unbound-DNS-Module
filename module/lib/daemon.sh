@@ -753,8 +753,14 @@ rotate_logs() {
         mv -f "$MODLOG" "$MODLOG.1"
     fi
     if [ -f "$UBLOG" ] && [ "$(wc -c < "$UBLOG")" -gt 524288 ]; then
-        blocked_fold
-        ublog_filter < "$UBLOG" > "$UBLOG.1.tmp" && mv -f "$UBLOG.1.tmp" "$UBLOG.1" && : > "$UBLOG"
+        # One lock from the count to the emptying: nothing written between
+        # them is lost. Without the lock (busy), the log waits for the next check.
+        lock_wait blocked 10 || return 0
+        _blocked_fold
+        if ublog_filter < "$UBLOG" > "$UBLOG.1.tmp" && mv -f "$UBLOG.1.tmp" "$UBLOG.1" && : > "$UBLOG"; then
+            _blocked_setpos 0
+        fi
+        unlock blocked
     fi
 }
 

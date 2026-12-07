@@ -1987,7 +1987,9 @@ since="$(printf '%s' "$bj" | sed 's/.*"since":\([0-9]*\).*/\1/')"
 blocked_line new.example new.example
 assert_not_contains "blocked: pre-clear line not counted" 'gone.example' "$(ctl blocked)"
 assert_contains "blocked: post-clear line counted" '"name":"new.example"' "$(ctl blocked)"
+blocked_line late.example late.example
 assert_ok "blocked: turn off" ctl settings-apply LOG_BLOCKED=0
+assert_contains "blocked: switching off keeps the latest lookups" '"name":"late.example"' "$(ctl blocked)"
 blocked_line after.example after.example
 bj="$(ctl blocked)"
 assert_contains "blocked: list kept when off" '"name":"new.example"' "$bj"
@@ -2015,11 +2017,22 @@ assert_not_contains "blocked: no reload (off)" 'reload' "$_c"
 assert_not_contains "blocked: no stop (off)" 'stop' "$_c"
 assert_eq "blocked: same Unbound (off)" "$_ub" "$(cat "$STUB_STATE/unbound.pid")"
 assert_not_contains "blocked: options.conf without it (running)" 'log-local-actions' "$(cat "$D/options.conf")"
+# Unbound still starting (alive, not answering yet): the switch waits for it, then reaches it.
+echo 3 > "$STUB_STATE/start-delay"; kill "$(cat "$STUB_STATE/unbound.pid")"; sleep 1
+_m="$(calls_mark)"
+assert_contains "blocked: on while Unbound starts: applied" '"applied":true' "$(ctl settings-apply LOG_BLOCKED=1)"
+_c="$(calls_after "$_m")"
+assert_eq "blocked: on while Unbound starts: set_option sent once" 1 "$(printf '%s\n' "$_c" | grep -c 'set_option log-local-actions: yes')"
+rm -f "$STUB_STATE/start-delay"
+wait_for 10 jump_present || fail "blocked: Unbound back after the starting test"
 _m="$(calls_mark)"
 assert_contains "blocked: with another setting, applied" '"applied":true' "$(ctl settings-apply LOG_BLOCKED=1 PREFETCH=0)"
 assert_contains "blocked: another setting reloads" 'reload' "$(calls_after "$_m")"
 assert_contains "blocked: options.conf has the line (with reload)" 'log-local-actions: yes' "$(cat "$D/options.conf")"
+ctl settings-apply LOG_BLOCKED=1 >/dev/null
+blocked_line reset.example reset.example
 ctl settings-reset >/dev/null
+assert_contains "blocked: reset keeps the latest lookups" '"name":"reset.example"' "$(ctl blocked)"
 assert_contains "blocked: reset turns it off" '"LOG_BLOCKED":"0"' "$(ctl settings)"
 assert_not_contains "blocked: reset, no line" 'log-local-actions' "$(cat "$D/options.conf")"
 daemon_gone() { ! [ -f "$D/run/daemon.pid" ]; }
@@ -2029,12 +2042,19 @@ for _lb in 1 0; do
     : > "$D/log/unbound.log"
     blocked_line v1.example v1.example; echo 'error: x' >> "$D/log/unbound.log"
     blocked_line v2.example v2.example always_null
+    blocked_line v3.example v3.example transparent
+    blocked_line localhost localhost static
+    blocked_line v4.example v4.example inform
     _o="$(ctl log unbound 200)"
     assert_contains "blocked: log view keeps errors (LOG_BLOCKED=$_lb)" 'error: x' "$_o"
     assert_not_contains "blocked: log view without blocked lines (LOG_BLOCKED=$_lb)" 'always_' "$_o"
+    assert_not_contains "blocked: log view without transparent lines (LOG_BLOCKED=$_lb)" ' transparent ' "$_o"
+    assert_not_contains "blocked: log view without static lines (LOG_BLOCKED=$_lb)" ' static ' "$_o"
+    assert_contains "blocked: log view keeps inform lines (LOG_BLOCKED=$_lb)" ' inform ' "$_o"
     _o="$(ctl diag)"
     assert_contains "blocked: diag keeps errors (LOG_BLOCKED=$_lb)" 'error: x' "$_o"
     assert_not_contains "blocked: diag without blocked lines (LOG_BLOCKED=$_lb)" 'always_' "$_o"
+    assert_not_contains "blocked: diag without transparent lines (LOG_BLOCKED=$_lb)" ' transparent ' "$_o"
 done
 ctl settings-reset >/dev/null 2>&1
 # A refused setting shows Unbound's error, not the blocked line logged after it
@@ -2062,8 +2082,9 @@ rm -f "$D/log/unbound.log" "$D/log/unbound.log.1" "$D/log/blocked" "$D/run/block
 : > "$D/log/unbound.log"
 UNBOUND_POLL=1 UNBOUND_MAINT=2 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present
-_n=0; while [ "$_n" -lt 9000 ]; do echo "Dec 07 12:00:00 unbound[4242:0] info: ordinary filler line number $_n padding padding"; _n=$((_n + 1)); done >> "$D/log/unbound.log"
+# The marker lines first: a rotation can then never come between them and the filler.
 blocked_line big.example big.example; echo 'error: keep me' >> "$D/log/unbound.log"
+_n=0; while [ "$_n" -lt 9000 ]; do echo "Dec 07 12:00:00 unbound[4242:0] info: ordinary filler line number $_n padding padding"; _n=$((_n + 1)); done >> "$D/log/unbound.log"
 wait_for 10 test -f "$D/log/unbound.log.1" && pass || fail "blocked: log rotated"
 assert_contains "blocked: rotated copy keeps other lines" 'keep me' "$(cat "$D/log/unbound.log.1")"
 assert_not_contains "blocked: rotated copy without blocked lines" 'always_nxdomain' "$(cat "$D/log/unbound.log.1")"

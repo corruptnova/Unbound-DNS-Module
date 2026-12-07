@@ -199,16 +199,24 @@ ctl block-remove example.org >/dev/null
 wait_until 20 "removing it unblocks" resolves example.org
 
 say "blocked lookups"
-out="$(ctl settings-apply LOG_BLOCKED=1)"
-case "$out" in *'"applied":true'*) ok "recording turned on" ;; *) bad "LOG_BLOCKED=1: $out" ;; esac
+# Fresh names throughout: Android caches answers, and a name it has seen never
+# reaches Unbound. The block comes first, so that recording is switched on
+# while Unbound runs: that proves set_option works on this Unbound (a reload
+# would read the new options.conf and prove nothing).
 ctl block-add example.org >/dev/null
-wait_until 15 "blocked again (example.org)" unresolvable example.org
-wait_until 40 "blocked lookup recorded" blocked_has example.org
+n1="r$RANDOM$RANDOM.example.org"
+wait_until 15 "blocked (example.org, $n1)" unresolvable "$n1"
+out="$(ctl settings-apply LOG_BLOCKED=1)"
+case "$out" in *'"applied":true'*) ok "recording turned on, no reload" ;; *) bad "LOG_BLOCKED=1: $out" ;; esac
+n2="r$RANDOM$RANDOM.example.org"
+unresolvable "$n2" || true   # the lookup is what counts
+wait_until 40 "blocked lookup recorded ($n2)" blocked_has "$n2"
 ctl block-remove example.org >/dev/null
 ctl blocked-clear >/dev/null
 out="$(ctl settings-apply LOG_BLOCKED=0)"
 case "$out" in *'"applied":true'*) ok "recording turned off" ;; *) bad "LOG_BLOCKED=0: $out" ;; esac
-wait_until 20 "unblocked again (example.org)" resolves example.org
+# www.example.org was not looked up while blocked, so nothing caches it as missing.
+wait_until 20 "unblocked again (www.example.org)" resolves www.example.org
 
 say "encrypted forwarding (Quad9, DNS-over-TLS) and back"
 qa="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"

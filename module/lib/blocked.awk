@@ -2,7 +2,8 @@
 # -v tally=OLD_TALLY_FILE (missing or empty: a new one) -v now=EPOCH.
 # Prints the new tally. The first line is "#<TAB>SINCE<TAB>TOTAL<TAB>SEQ", then
 # one line per name, the least recently blocked first:
-# "SEQ<TAB>COUNT<TAB>TIME<TAB>NAME<TAB>ZONE" (SEQ: the fold that last saw it).
+# "SEQ<TAB>COUNT<TAB>TIME<TAB>NAME<TAB>ZONE" (SEQ: the fold that last saw it;
+# informational only: the order of the lines in the file is the recency order).
 # A blocked lookup is "... info: ZONE always_nxdomain|always_null IP@PORT NAME
 # QTYPE QCLASS" (log-local-actions); any other line is skipped. At most 500
 # names are kept, the ones blocked last. Plain POSIX awk (BusyBox).

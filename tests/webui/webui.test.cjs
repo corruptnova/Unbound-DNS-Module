@@ -412,8 +412,14 @@ function check(name, ok, detail = '') {
       check(`blocked: switch off at first (${scheme})`, !(await page.isChecked('#blocked-switch')));
       check(`blocked: off message (${scheme})`, (await page.textContent('#blocked-empty')).trim() === 'Recording is off.', await page.textContent('#blocked-empty'));
       await shot(page, `blocked-off-${scheme}`);
+      await clearToast();
+      fs.writeFileSync(path.join(STATE, 'set-option-fails'), '');
       await page.click('label.toggle:has(#blocked-switch)');
       await page.waitForFunction(() => document.getElementById('blocked-empty').textContent.trim() === 'Nothing blocked yet.', null, { timeout: 15000 }).catch(() => {});
+      // Unbound refuses the change: the switch is saved but not applied.
+      await page.waitForFunction(() => document.getElementById('toast').textContent === 'Saved; used when Unbound starts', null, { timeout: 5000 }).catch(() => {});
+      fs.rmSync(path.join(STATE, 'set-option-fails'), { force: true });
+      check(`blocked: saved-only toast (${scheme})`, (await page.textContent('#toast')) === 'Saved; used when Unbound starts', await page.textContent('#toast'));
       check(`blocked: recording on (${scheme})`, settingsFile().includes('LOG_BLOCKED=1'), settingsFile());
       check(`blocked: nothing yet (${scheme})`, (await page.textContent('#blocked-empty')).trim() === 'Nothing blocked yet.', await page.textContent('#blocked-empty'));
       const blk = (t, zone, name) => `Dec 07 ${t} unbound[4242:0] info: ${zone}. always_nxdomain 127.0.0.1@41234 ${name}. A IN\n`;

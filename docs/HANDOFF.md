@@ -17,8 +17,10 @@ works; this file is about where things stand.
   fix, the README trimmed for users, and two rounds of review fixes
   (below).
 - **Branch `claude/unbound-dns-kernelsu-module-0d5kfl`** is the working
-  branch; it equals main. `claude/affectionate-mccarthy-vhps8n` was used
-  up to PR #6 and is merged.
+  branch. It has the blocked lookups feature (spec in
+  `docs/superpowers/specs/2026-12-07-blocked-lookups-design.md`) on top of
+  main; that is not merged and not released.
+  `claude/affectionate-mccarthy-vhps8n` was used up to PR #6 and is merged.
 - No open pull requests. No scheduled tasks or PR subscriptions are left
   running.
 
@@ -207,6 +209,12 @@ as new:
 - A Wi-Fi name containing ` lp{` could set its own network's servers (no
   gain for an attacker: whoever runs the network already picks them).
 - `dumpsys` runs every 30 s while Unbound cannot resolve.
+- Blocked names stay in the live `unbound.log` until it is rotated, also
+  after Clear or after switching the recording off (rotation counts and
+  filters them out of the copy, `unbound.log.1`).
+- Rotation folds, copies and empties `unbound.log` under one lock, so
+  nothing written meanwhile is lost; if the lock stays busy for 10 s, the
+  rotation waits for the next check.
 
 ### Ideas suggested earlier, not started
 

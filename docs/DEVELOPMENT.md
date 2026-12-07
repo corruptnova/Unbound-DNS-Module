@@ -126,8 +126,11 @@ lines of `log/unbound.log` into the tally `log/blocked` through
 `lib/blocked.sh` and `lib/blocked.awk`, remembering its place in
 `run/blocked.pos`; only `always_nxdomain` and `always_null` zones count, and
 the tally keeps the 500 most recently blocked names. A filter keeps these
-lines out of every view of Unbound's log. `ctl.sh blocked` prints the tally
-as JSON and `blocked-clear` empties it.
+lines, and the other local-zone answers `log-local-actions` writes (not the
+`inform` types), out of every view of Unbound's log (the Log card, `diag`,
+the error text of a failed reload, `unbound.log.1`). Rotation folds the log
+into the tally first, under the same lock. `ctl.sh blocked` prints the
+tally as JSON and `blocked-clear` empties it.
 
 **Files** (all under `/data/adb/unbound`):
 - `settings.conf`, `custom.conf`, `forwarders.list` and `lists/`: what the
@@ -137,6 +140,7 @@ as JSON and `blocked-clear` empties it.
 - `var/root.key`: the trust anchor, the only file the Unbound user writes;
 - `run/`: root-only state (pids, locks, flags, the control socket, the
   saved cache);
-- `log/`: the module's and Unbound's logs.
+- `log/`: the module's and Unbound's logs, and `blocked`, the record of
+  looked-up blocked names.
 
 Removing the module deletes the folder and restores Private DNS.

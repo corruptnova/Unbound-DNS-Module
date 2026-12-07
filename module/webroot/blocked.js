@@ -58,6 +58,7 @@ async function setRecording(on) {
   try {
     const r = await ctlResult('settings-apply', `LOG_BLOCKED=${on ? 1 : 0}`);
     if (!r.ok) throw new Error(r.error || 'Could not change the setting');
+    if (!r.applied) toast('Saved; used when Unbound starts');
   } catch (e) {
     toast(e.message, true);
   } finally {
@@ -77,6 +78,6 @@ async function clearList() {
 
 $('blocked-clear-slot').append(confirmButton('Clear', clearList, { class: 'btn', text: 'Clear', armedText: 'Tap again to clear' }));
 $('blocked-switch').addEventListener('change', (ev) => setRecording(ev.target.checked));
-setInterval(() => { if (!document.hidden && !setting) refresh(); }, 5000);
+setInterval(() => { if (!document.hidden && !setting && !blockedRead) refresh(); }, 5000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 refresh();

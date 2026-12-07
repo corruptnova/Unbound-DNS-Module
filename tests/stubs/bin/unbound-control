@@ -10,7 +10,7 @@
 # configuration; one it cannot load (see the fake unbound) then ends it, as
 # does any reload while $STUB_STATE/reload-dies exists (once). A config it
 # refuses (BROKEN in custom.conf, $STUB_STATE/fail-if) is logged like the
-# fake unbound's start does.
+# fake unbound's start does. $STUB_STATE/set-option-fails: set_option fails.
 shift 2   # -c CONF
 # "stats" is logged once it has zeroed the counters, so a test that waits
 # for that line can set new ones without them being zeroed after.
@@ -97,7 +97,8 @@ case "$1" in
     # what forward_add was given; none means the configured one.
     forward_add) up && { shift; echo "$*" > "$STUB_STATE/ub.forward"; } && echo ok ;;
     forward_remove) up && [ ! -f "$STUB_STATE/forward-remove-fails" ] && rm -f "$STUB_STATE/ub.forward" && echo ok ;;
-    insecure_remove|flush_zone|flush_negative|set_option) up && echo ok ;;
+    set_option) up && [ ! -f "$STUB_STATE/set-option-fails" ] && echo ok ;;
+    insecure_remove|flush_zone|flush_negative) up && echo ok ;;
     # The cache as text: answer I has 300 x I seconds left. With
     # $STUB_STATE/dump-cut, Unbound goes before the dump's EOF line.
     dump_cache)

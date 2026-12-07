@@ -13,41 +13,75 @@ blocked_mark_end() {
     unlock blocked
 }
 
+# _blocked_setpos N: the read position, replaced in one step (a power cut
+# leaves the old one or the new one, never an empty file).
+_blocked_setpos() {
+    printf '%s\n' "$1" > "$BLOCKED_POS.tmp" && mv -f "$BLOCKED_POS.tmp" "$BLOCKED_POS"
+}
+
 # _blocked_mark: the same, for a caller that holds the blocked lock.
 _blocked_mark() {
-    _bme="$(wc -c < "$UBLOG" 2>/dev/null)"
-    printf '%s\n' "$((${_bme:-0} + 0))" > "$BLOCKED_POS"
+    _bme="$(wc -c 2>/dev/null < "$UBLOG")"
+    _blocked_setpos "$((${_bme:-0} + 0))"
+}
+
+# _blocked_state: the log's size in $_bfs and how far it has been read in
+# $_bfp ($_bfr: as stored). A log smaller than the position is a new one (it
+# was rotated), read from its start.
+_blocked_state() {
+    _bfs="$(wc -c < "$UBLOG" 2>/dev/null)"; _bfs="$((${_bfs:-0} + 0))"
+    _bfp=""
+    [ -f "$BLOCKED_POS" ] && read -r _bfp < "$BLOCKED_POS"
+    case "$_bfp" in ""|*[!0-9]*) _bfp=0 ;; esac
+    _bfr="$_bfp"
+    [ "$_bfs" -ge "$_bfp" ] || _bfp=0
 }
 
 # blocked_fold: the new complete lines of unbound.log into the tally. Does
-# nothing while LOG_BLOCKED is 0. A smaller log than before is a new one (it
-# was rotated). A last line still being written waits for the next fold.
-# Always returns 0.
+# nothing while LOG_BLOCKED is 0 (no process started then) or when the log
+# has not changed (no lock taken then). Always returns 0.
 blocked_fold() {
-    [ "$(opt LOG_BLOCKED)" = 1 ] && [ -f "$UBLOG" ] || return 0
+    setting_var LOG_BLOCKED 0
+    # shellcheck disable=SC2154  # _sv is set by setting_var (common.sh)
+    [ "$_sv" = 1 ] && [ -f "$UBLOG" ] || return 0
+    _blocked_state
+    [ "$_bfs" -ne "$_bfr" ] || return 0
     lock_wait blocked 10 || return 0
-    _bfs="$(wc -c < "$UBLOG" 2>/dev/null)"; _bfs="$((${_bfs:-0} + 0))"
-    _bfp="$(json_num "$(cat "$BLOCKED_POS" 2>/dev/null)")"
-    [ "$_bfs" -ge "$_bfp" ] || _bfp=0
-    _bft="$BLOCKED_FILE.tmp.$$"
-    if [ "$_bfs" -gt "$_bfp" ]; then
-        # Only the bytes seen above, up to the last newline.
-        tail -c +"$((_bfp + 1))" "$UBLOG" 2>/dev/null | head -c "$((_bfs - _bfp))" > "$_bft.in" 2>/dev/null
-        _bfc="$(wc -c < "$_bft.in")"
-        if [ -z "$(tail -c 1 "$_bft.in")" ]; then _bfk="$_bfc"
-        else _bfk="$((_bfc - $(tail -n 1 "$_bft.in" | wc -c)))"; fi
-        if [ "$_bfk" -gt 0 ]; then
-            : > "$_bft"; chmod 0600 "$_bft"
-            if head -c "$_bfk" "$_bft.in" | LC_ALL=C awk -v tally="$BLOCKED_FILE" -v now="$(now)" \
-                    -f "$LIB_DIR/blocked.awk" > "$_bft" 2>/dev/null; then
-                if cmp -s "$_bft" "$BLOCKED_FILE" 2>/dev/null; then rm -f "$_bft"
-                else mv -f "$_bft" "$BLOCKED_FILE"; fi
-                printf '%s\n' "$((_bfp + _bfk))" > "$BLOCKED_POS"
-            fi
-        fi
-        rm -f "$_bft" "$_bft.in"
-    fi
+    _blocked_fold
     unlock blocked
+    return 0
+}
+# _blocked_fold: the same for a caller that holds the blocked lock (taking
+# it twice would deadlock). The tally is replaced only by a whole new one,
+# then the position moves; the new bytes are copied first so that what is
+# counted is exactly what the position covers. A last line still being
+# written waits for the next fold.
+_blocked_fold() {
+    setting_var LOG_BLOCKED 0
+    # shellcheck disable=SC2154  # _sv is set by setting_var (common.sh)
+    [ "$_sv" = 1 ] && [ -f "$UBLOG" ] || return 0
+    _blocked_state
+    [ "$_bfs" -ge "$_bfr" ] || _blocked_setpos 0
+    [ "$_bfs" -gt "$_bfp" ] || return 0
+    _bft="$BLOCKED_FILE.tmp.$$"
+    # Only the bytes seen above, up to the last newline.
+    tail -c +"$((_bfp + 1))" "$UBLOG" 2>/dev/null | head -c "$((_bfs - _bfp))" > "$_bft.in" 2>/dev/null
+    _bfc="$(wc -c < "$_bft.in")"
+    if [ -z "$(tail -c 1 "$_bft.in")" ]; then _bfk="$_bfc"
+    else _bfk="$((_bfc - $(tail -n 1 "$_bft.in" | wc -c)))"; fi
+    if [ "$_bfk" -gt 0 ]; then
+        : > "$_bft"; chmod 0600 "$_bft"
+        # BusyBox awk exits 0 when its writes fail (a full disk): the new
+        # tally must be there and start with its header line.
+        if head -c "$_bfk" "$_bft.in" | LC_ALL=C awk -v tally="$BLOCKED_FILE" -v now="$(now)" \
+                -f "$LIB_DIR/blocked.awk" > "$_bft" 2>/dev/null \
+                && [ -s "$_bft" ] && IFS= read -r _bfh < "$_bft" && case "$_bfh" in "#$TAB"*) true ;; *) false ;; esac; then
+            if cmp -s "$_bft" "$BLOCKED_FILE" 2>/dev/null; then rm -f "$_bft"
+            else mv -f "$_bft" "$BLOCKED_FILE"; fi
+            _blocked_setpos "$((_bfp + _bfk))"
+        fi
+    fi
+    rm -f "$_bft" "$_bft.in"
     return 0
 }
 
@@ -91,6 +125,10 @@ blocked_json() {
         || printf '"since":0,"total":0,"names":[]}\n'
 }
 
-# ublog_filter: stdin to stdout without the blocked-lookup lines, so they
-# stay out of unbound.log (they live in the tally). Always succeeds.
-ublog_filter() { grep -v -E ' info: [^ ]+ always_(nxdomain|null) ' || :; }
+# ublog_filter: stdin to stdout without the local-action lines that
+# log-local-actions writes (the blocked lookups live in the tally; the other
+# answers for local zones are not Unbound's own messages either). The inform
+# types stay: a user adds those to custom.conf on purpose. Always succeeds.
+ublog_filter() {
+    grep -v -E ' info: [^ ]+ (always_[a-z]+|static|transparent|typetransparent|redirect|refuse|deny|nodata|noview|block_a|block_aaaa) [^ ]+@[0-9]+ ' || :
+}
