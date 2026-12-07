@@ -21,8 +21,8 @@ tr="$(cat "$STUB_STATE/transport" 2>/dev/null || echo WIFI)"
 dom="$(cat "$STUB_STATE/domains" 2>/dev/null || echo null)"
 ssid=""; [ -f "$STUB_STATE/ssid" ] && ssid="\"$(cat "$STUB_STATE/ssid")\""
 if [ -f "$STUB_STATE/dns-servers" ]; then
-    echo "  NetworkAgentInfo{network{$net}  handle{2}  ni{WIFI CONNECTED extra: $ssid}  lp{$(lp wlan0 "$(cat "$STUB_STATE/dns-servers")" "$dom")}  nc{[ Transports: $tr ]}}"
+    echo "  NetworkAgentInfo{network{$net}  handle{2}  ni{WIFI CONNECTED extra: $ssid}  lp{$(lp wlan0 "$(cat "$STUB_STATE/dns-servers")" "$dom")}  nc{[ Transports: $tr Capabilities: NOT_METERED ]}}"
 else
-    echo "  NetworkAgentInfo{network{$net}  handle{2}  ni{WIFI CONNECTED extra: $ssid}  lp{{InterfaceName: wlan0 LinkAddresses: [ ] Domains: $dom}}  nc{[ Transports: $tr ]}}"
+    echo "  NetworkAgentInfo{network{$net}  handle{2}  ni{WIFI CONNECTED extra: $ssid}  lp{{InterfaceName: wlan0 LinkAddresses: [ ] Domains: $dom}}  nc{[ Transports: $tr Capabilities: NOT_METERED ]}}"
 fi
 echo "  NetworkAgentInfo{network{$((net + 1))}  handle{3}  ni{MOBILE CONNECTED extra: }  lp{$(lp rmnet0 ' /192.0.2.99 ')}  nc{[ Transports: CELLULAR ]}}"

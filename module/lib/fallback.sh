@@ -49,24 +49,35 @@ EOT
         _nd_l="${_nd_l#*" lp{"}"
         _nd_nc="${_nd_l#*" nc{"}"; [ "$_nd_nc" != "$_nd_l" ] || _nd_nc=""
         _nd_lp="${_nd_l%%" nc{"*}"
+        # Split without expanding: a domain of "*" is text, not file names.
+        case "$-" in *f*) _nd_nog=1 ;; *) _nd_nog=0; set -f ;; esac
         case "$_nd_lp" in
             *" Domains: "*)
                 _nd_dom="${_nd_lp#*" Domains: "}"
                 _nd_dom="${_nd_dom%%" MTU:"*}"; _nd_dom="${_nd_dom%%" Routes:"*}"
                 _nd_dom="${_nd_dom%%" TcpBufferSizes:"*}"; _nd_dom="${_nd_dom%%" Stacked:"*}"
                 _nd_dom="${_nd_dom%%"}"*}"
-                _nd_dom="$(echo "$_nd_dom" | tr ',' ' ')"
-                [ "$_nd_dom" = null ] || _nd_domains="$(echo $_nd_dom)" ;;
+                while :; do case "$_nd_dom" in *,*) _nd_dom="${_nd_dom%%,*} ${_nd_dom#*,}" ;; *) break ;; esac; done
+                for _nd_t in $_nd_dom; do
+                    [ "$_nd_t" = null ] || _nd_domains="$_nd_domains $_nd_t"
+                done
+                _nd_domains="${_nd_domains# }" ;;
         esac
         case "$_nd_nc" in
             "[ Transports: "*)
                 _nd_tr="${_nd_nc#"[ Transports: "}"; _nd_tr="${_nd_tr%%"]"*}"
                 _nd_vpn=0; _nd_wired=0
-                for _nd_t in $(echo "$_nd_tr" | tr '|' ' '); do
-                    case "$_nd_t" in *:) break ;; VPN) _nd_vpn=1 ;; WIFI|ETHERNET) _nd_wired=1 ;; esac
+                _nd_tr="$_nd_tr|"
+                while [ -n "$_nd_tr" ]; do
+                    _nd_t="${_nd_tr%%|*}"; _nd_tr="${_nd_tr#*|}"
+                    # "WIFI|VPN Capabilities: ..." or "WIFI VPN": words up to the capabilities.
+                    for _nd_w in $_nd_t; do
+                        case "$_nd_w" in *:) break 2 ;; VPN) _nd_vpn=1 ;; WIFI|ETHERNET) _nd_wired=1 ;; esac
+                    done
                 done
                 [ "$_nd_wired" = 1 ] && [ "$_nd_vpn" = 0 ] && _nd_lan=1 ;;
         esac
+        [ "$_nd_nog" = 1 ] || set +f
         case "$_nd_l" in *" DnsAddresses: ["*) ;; *) break ;; esac
         _nd_l="${_nd_l#*" DnsAddresses: ["}"
         _nd_list="${_nd_l%%"]"*}"
