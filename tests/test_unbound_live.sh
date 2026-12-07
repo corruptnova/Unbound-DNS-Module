@@ -177,6 +177,8 @@ server:
     local-zone: "." static
     local-data: "net.example.com. A 192.0.2.7"
     local-data: "short.example.com. 100 IN A 192.0.2.8"
+    local-data: "printer.lan. A 192.168.1.50"
+    local-data: "50.1.168.192.in-addr.arpa. PTR printer.lan."
 EOF
 "$UNBOUND" -d -c "$TMP/net.conf" > "$TMP/net.out" 2>&1 &
 NET=$!
@@ -240,6 +242,47 @@ upstream_network "127.0.0.1@$((PORT + 1))"  # the reloads dropped the switch the
 upstream_restore && pass || fail "live: switched back"
 [ -z "$(ubctl list_forwards)" ] && pass || fail "live: recursive again"
 assert_eq "live: DNSSEC enforced again" no "$(ubctl get_option val-permissive-mode)"
+# Local network names: the module forwards lan. and the private reverse zones
+# to the network's DNS server at run time with these exact calls.
+# Before: Unbound's built-in zone answers a private reverse lookup itself.
+assert_eq "live: private reverse answered by Unbound itself" "" "$(q +short -x 192.168.1.50)"
+ubctl local_zone_remove 168.192.in-addr.arpa. >/dev/null
+ubctl forward_add +i 168.192.in-addr.arpa. "127.0.0.1@$((PORT + 1))" >/dev/null
+ubctl forward_add +i lan. "127.0.0.1@$((PORT + 1))" >/dev/null
+assert_eq "live: local name through the router" 192.168.1.50 "$(q +short printer.lan A)"
+assert_eq "live: private reverse through the router" printer.lan. "$(q +short -x 192.168.1.50)"
+# Back: the same calls the module makes when it stops forwarding.
+ubctl forward_remove +i lan. >/dev/null
+ubctl forward_remove +i 168.192.in-addr.arpa. >/dev/null
+ubctl local_zone 168.192.in-addr.arpa. static >/dev/null
+ubctl flush_zone lan. >/dev/null
+ubctl flush_zone 168.192.in-addr.arpa. >/dev/null
+assert_eq "live: private reverse answered by Unbound again" "" "$(q +short -x 192.168.1.50)"
+# Rebind protection strips a private address from an answer, unless the zone
+# is a private-domain. Unbound 1.19.2: "set_option private-domain: lan" says
+# ok but changes nothing at run time (the answer stays stripped), so the
+# module must put private-domain in options.conf. Printed below, not asserted
+# (other versions may differ).
+ub_lan() {
+    ubctl forward_add +i lan. "127.0.0.1@$((PORT + 1))" >/dev/null
+    ubctl flush_zone lan. >/dev/null
+    q +short printer.lan A
+}
+render_live REBIND_PROTECT=1; reload_unbound
+assert_eq "live: rebind protection strips a private answer" "" "$(ub_lan)"
+ubctl forward_remove +i lan. >/dev/null
+cp "$T/custom.conf" "$TMP/custom.keep"
+printf 'server:\n    private-domain: "lan"\n' >> "$T/custom.conf"
+reload_unbound
+assert_eq "live: private-domain in the config lets it through" 192.168.1.50 "$(ub_lan)"
+ubctl forward_remove +i lan. >/dev/null
+cp "$TMP/custom.keep" "$T/custom.conf"; reload_unbound
+_so="$(ubctl set_option private-domain: lan 2>&1)"
+echo "note: set_option private-domain: lan said '$_so'; the answer is then '$(ub_lan)' (empty: no effect)"
+ubctl forward_remove +i lan. >/dev/null
+ubctl flush_zone lan. >/dev/null
+render_live; reload_unbound
+[ -z "$(ubctl list_forwards)" ] && pass || fail "live: no forwards left after the local-names checks"
 kill "$NET"; wait "$NET" 2>/dev/null
 
 # The supervisor's health probe (dropexec probe) against a real Unbound.
