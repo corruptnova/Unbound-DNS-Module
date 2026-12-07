@@ -290,8 +290,17 @@ CC="${CC:-$(command -v cc || command -v gcc || command -v clang)}"
 if [ -n "$CC" ] && "$CC" -O2 -o "$TMP/dropexec" "$REPO_DIR/src/dropexec.c" 2>/dev/null; then
     assert_eq "probe: a blocked name is NXDOMAIN (3)" 3 "$("$TMP/dropexec" probe 9999 9999 3003 "$PORT" x.ads.example.com 5)"
     assert_eq "probe: a name with an answer is NOERROR (0)" 0 "$("$TMP/dropexec" probe 9999 9999 3003 "$PORT" ok.ads.example.com 5)"
+    # prove: whether the resolver proves a name does not exist, with DNSSEC.
+    # Needs the real internet's DNS (the root, "lan" and example.com signed
+    # data); skipped with a note where that is filtered.
+    if [ "$("$TMP/dropexec" probe 9999 9999 3003 "$PORT" example.com 10 2>/dev/null)" = 0 ]; then
+        assert_eq "prove: lan does not exist, proven (NXDOMAIN, AD)" "3 1" "$("$TMP/dropexec" prove 9999 9999 3003 "$PORT" lan 10)"
+        assert_eq "prove: example.com exists, validated (NOERROR, AD)" "0 1" "$("$TMP/dropexec" prove 9999 9999 3003 "$PORT" example.com 10)"
+    else
+        echo "note: no DNS to the internet from here; dropexec prove not checked against Unbound"
+    fi
 else
-    echo "note: no C compiler; dropexec probe not checked against Unbound"
+    echo "note: no C compiler; dropexec probe and prove not checked against Unbound"
 fi
 
 # "Blocked names answer 0.0.0.0" setting.
