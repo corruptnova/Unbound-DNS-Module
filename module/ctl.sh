@@ -20,6 +20,7 @@ UNBOUND_MODDIR="${UNBOUND_MODDIR:-$(cd "${0%/*}" && pwd)}"
 . "$LIB_DIR/daemon.sh"
 . "$LIB_DIR/fallback.sh"
 . "$LIB_DIR/cachesave.sh"
+. "$LIB_DIR/blocked.sh"
 umask 022
 
 usage() {
@@ -56,6 +57,8 @@ usage: ctl.sh <command> [args]
   diag                       troubleshooting report (paste it into a bug report)
   stats-reset                start the query statistics from zero
   cache-clear                empty Unbound's DNS cache
+  blocked                    blocked lookups recorded (JSON)
+  blocked-clear              empty that list
 
   setup | daemon | uninstall-cleanup   used by the module itself
 EOF
@@ -335,6 +338,11 @@ _setting_save() {
 }
 
 _do_settings_apply() {
+    # Turning the recording on starts from the log's end: what was logged
+    # while it was off is not counted.
+    case " $* " in *" LOG_BLOCKED=1 "*)
+        [ "$(opt LOG_BLOCKED)" = 1 ] || blocked_mark_end ;;
+    esac
     # Only read by the supervisor and this script: saved without touching
     # Unbound.
     _sup_only=1
@@ -694,6 +702,8 @@ case "$cmd" in
     diag) cmd_diag ;;
     stats-reset) stats_reset && printf '{"ok":true}\n' ;;
     cache-clear) run_locked apply 60 _do_cache_clear ;;
+    blocked) blocked_fold; blocked_json ;;
+    blocked-clear) blocked_clear && printf '{"ok":true}\n' ;;
     settings) settings_json ;;
     settings-apply) cmd_settings_apply "$@" ;;
     settings-reset) run_locked apply 120 _do_settings_reset ;;

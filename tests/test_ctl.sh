@@ -1925,6 +1925,76 @@ assert_contains "diag: a saved cache of unknown age" "bytes, age unknown" "$_dg"
 assert_contains "diag: to its end" "== unbound log" "$_dg"
 rm -f "$D/run/cache.dump"; echo 0 > "$STUB_STATE/ub.cached"
 
+# --- blocked lookups ------------------------------------------------------------------
+ctl stop >/dev/null 2>&1
+rm -f "$D/log/unbound.log" "$D/log/blocked" "$D/run/blocked.pos"; mkdir -p "$D/log"
+# blocked_line NAME ZONE [TYPE] [TIME]: a line as Unbound's log-local-actions writes it.
+blocked_line() { printf '%s unbound[4242:0] info: %s. %s 127.0.0.1@41234 %s. A IN\n' \
+    "${4:-Dec 07 12:04:31}" "$2" "${3:-always_nxdomain}" "$1" >> "$D/log/unbound.log"; }
+assert_contains "blocked: off by default" '"LOG_BLOCKED":"0"' "$(ctl settings)"
+assert_fails "blocked: LOG_BLOCKED=2 rejected" ctl settings-apply LOG_BLOCKED=2
+blocked_line a.example a.example; blocked_line b.example b.example
+bj="$(ctl blocked)"
+assert_json "blocked json (off)" "$bj"
+assert_contains "blocked: off" '"on":false' "$bj"
+assert_contains "blocked: nothing while off" '"names":[]' "$bj"
+assert_ok "blocked: turn on" ctl settings-apply LOG_BLOCKED=1
+bj="$(ctl blocked)"
+assert_contains "blocked: on" '"on":true' "$bj"
+assert_contains "blocked: earlier lines not counted" '"total":0' "$bj"
+blocked_line ads.example.com ads.example.com; blocked_line ads.example.com ads.example.com
+blocked_line ads.example.com ads.example.com
+blocked_line x.tracker.net tracker.net always_null "Dec 07 12:05:00"
+bj="$(ctl blocked)"
+assert_json "blocked json" "$bj"
+assert_contains "blocked: newest first" '"names":[{"name":"x.tracker.net","zone":"tracker.net","count":1,"last":"Dec 07 12:05:00"}' "$bj"
+assert_contains "blocked: counted" '"name":"ads.example.com","zone":"ads.example.com","count":3' "$bj"
+assert_contains "blocked: total" '"total":4' "$bj"
+blocked_line ok.ads.example.com ok.ads.example.com transparent
+blocked_line localhost localhost static
+bj="$(ctl blocked)"
+assert_not_contains "blocked: transparent not a block" 'ok.ads.example.com' "$bj"
+assert_not_contains "blocked: static not a block" '"localhost"' "$bj"
+assert_contains "blocked: total unchanged" '"total":4' "$bj"
+printf 'Dec 07 12:06:00 unbound[4242:0] info: half.example. always_nxdomain 127.0.0.1@1 half.ex' >> "$D/log/unbound.log"
+assert_not_contains "blocked: cut line waits" 'half.' "$(ctl blocked)"
+printf 'ample. A IN\n' >> "$D/log/unbound.log"
+bj="$(ctl blocked)"
+assert_contains "blocked: finished line counted once" '"name":"half.example","zone":"half.example","count":1' "$bj"
+blocked_line 'we\\"ird\\032.example' weird.example
+assert_json "blocked json with escapes" "$(ctl blocked)"
+printf '[1796600000] unbound[4242:0] info: epoch.example. always_nxdomain 127.0.0.1@1 epoch.example. A IN\n' >> "$D/log/unbound.log"
+assert_contains "blocked: epoch log time" '"name":"epoch.example"' "$(ctl blocked)"
+cp "$D/log/unbound.log" "$D/log/unbound.log.1"; : > "$D/log/unbound.log"
+blocked_line rot.example rot.example; blocked_line rot.example rot.example
+assert_contains "blocked: after rotation" '"name":"rot.example","zone":"rot.example","count":2' "$(ctl blocked)"
+n=1; while [ "$n" -le 510 ]; do blocked_line "cap$n.example" cap.example; n=$((n + 1)); done
+bj="$(ctl blocked)"
+assert_json "blocked json at the cap" "$bj"
+assert_eq "blocked: at most 500 names" 500 "$(printf '%s' "$bj" | grep -o '"name"' | wc -l | tr -d ' ')"
+assert_not_contains "blocked: oldest dropped" '"cap10.example"' "$bj"
+assert_contains "blocked: first kept" '"cap11.example"' "$bj"
+assert_contains "blocked: last kept" '"cap510.example"' "$bj"
+bt="$(ls -ln "$D/log/blocked")"
+case "$bt" in -rw-------\ *\ 0\ *) pass ;; *) fail "blocked: tally is root's, mode 600 ($bt)" ;; esac
+blocked_line gone.example gone.example
+assert_ok "blocked: clear" ctl blocked-clear
+bj="$(ctl blocked)"
+assert_contains "blocked: cleared total" '"total":0' "$bj"
+assert_contains "blocked: cleared names" '"names":[]' "$bj"
+since="$(printf '%s' "$bj" | sed 's/.*"since":\([0-9]*\).*/\1/')"
+[ $(( $(date +%s) - since )) -le 5 ] && pass || fail "blocked: since is now ($since)"
+blocked_line new.example new.example
+assert_not_contains "blocked: pre-clear line not counted" 'gone.example' "$(ctl blocked)"
+assert_contains "blocked: post-clear line counted" '"name":"new.example"' "$(ctl blocked)"
+assert_ok "blocked: turn off" ctl settings-apply LOG_BLOCKED=0
+blocked_line after.example after.example
+bj="$(ctl blocked)"
+assert_contains "blocked: list kept when off" '"name":"new.example"' "$bj"
+assert_not_contains "blocked: nothing counted when off" 'after.example' "$bj"
+assert_contains "blocked: reported off" '"on":false' "$bj"
+ctl settings-reset >/dev/null 2>&1; rm -f "$D/log/unbound.log" "$D/log/unbound.log.1"
+
 # --- module disabled in the manager -> daemon stops and restores ------------------
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present
