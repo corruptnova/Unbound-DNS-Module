@@ -196,8 +196,9 @@ private_dns_restore() {
 # ublog_mark: where Unbound's log ends now, for ublog_since.
 ublog_mark() { : >> "$UBLOG"; echo $(( $(wc -c < "$UBLOG") + 1 )); }
 
-# ublog_since MARK: the lines Unbound has logged since ublog_mark gave MARK.
-ublog_since() { tail -c +"$1" "$UBLOG" 2>/dev/null | grep -v '^[[:space:]]*$'; }
+# ublog_since MARK: the lines Unbound has logged since ublog_mark gave MARK,
+# without the blocked lookups (blocked.sh keeps those).
+ublog_since() { tail -c +"$1" "$UBLOG" 2>/dev/null | ublog_filter | grep -v '^[[:space:]]*$'; }
 
 # listen_lines: what in runtime.conf only a start takes: where Unbound
 # listens (its addresses, and do-ip6: with "no", not on ::1 either), and
@@ -745,13 +746,15 @@ refresh_due() {
 }
 
 # rotate_logs: both live in the root-only log/ folder. Unbound keeps
-# unbound.log open as its stderr, so that one is copied and emptied.
+# unbound.log open as its stderr, so that one is copied and emptied. The
+# blocked lookups are counted first and left out of the copy.
 rotate_logs() {
     if [ -f "$MODLOG" ] && [ "$(wc -c < "$MODLOG")" -gt 524288 ]; then
         mv -f "$MODLOG" "$MODLOG.1"
     fi
     if [ -f "$UBLOG" ] && [ "$(wc -c < "$UBLOG")" -gt 524288 ]; then
-        cp -f "$UBLOG" "$UBLOG.1" && : > "$UBLOG"
+        blocked_fold
+        ublog_filter < "$UBLOG" > "$UBLOG.1.tmp" && mv -f "$UBLOG.1.tmp" "$UBLOG.1" && : > "$UBLOG"
     fi
 }
 
@@ -1110,6 +1113,7 @@ daemon_main() {
             rm -f "$RUN/settings.reloaded"
             _ms_res="$(resolver_label "$(opt RESOLVER)")"
         fi
+        blocked_fold
         module_status_line
         if [ "$_ms" != "$_ms_shown" ]; then
             module_status "$_ms"

@@ -30,13 +30,21 @@ unloadable() {
         sh "$UNBOUND_MODDIR/ctl.sh" restart >/dev/null 2>&1
     fi
     _ul="$UNBOUND_DATA/log/unbound.log"
+    # $STUB_STATE/log-after-error: a blocked-lookup line follows the error line (once).
+    _after() {
+        [ -f "$STUB_STATE/log-after-error" ] || return 0
+        rm -f "$STUB_STATE/log-after-error"
+        echo "Dec 07 12:04:31 unbound[4242:0] info: late.example. always_nxdomain 127.0.0.1@41234 late.example. A IN" >> "$_ul"
+    }
     if grep -q BROKEN "$UNBOUND_DATA/custom.conf" 2>/dev/null; then
         echo "/data/adb/unbound/custom.conf:1: error: syntax error" >> "$_ul"
+        _after
         kill -9 "$pid"; rm -f "$STUB_STATE/unbound.pid"
         return 0
     fi
     if [ -s "$STUB_STATE/fail-if" ] && grep -q "$(cat "$STUB_STATE/fail-if")" "$UNBOUND_DATA/options.conf" 2>/dev/null; then
         echo "/data/adb/unbound/options.conf: error: value out of range" >> "$_ul"
+        _after
         kill -9 "$pid"; rm -f "$STUB_STATE/unbound.pid"
         return 0
     fi

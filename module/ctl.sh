@@ -542,7 +542,7 @@ cmd_diag() {
     _sec "saved cache"
     cache_saved_info
     _sec "unbound log (last 40)"
-    tail -n 40 "$UBLOG" 2>/dev/null
+    cat "$UBLOG" 2>/dev/null | ublog_filter | tail -n 40
     if [ -f "$RUN/test-unbound.log" ]; then
         _sec "test Unbound log (the network DNS fallback's last check)"
         tail -n 20 "$RUN/test-unbound.log" 2>/dev/null
@@ -703,7 +703,7 @@ case "$cmd" in
             esac
         done
         if [ "$_which" = unbound ]; then
-            cat "$UBLOG.1" "$UBLOG" 2>/dev/null | tail -n "$_n"
+            cat "$UBLOG.1" "$UBLOG" 2>/dev/null | ublog_filter | tail -n "$_n"
         else
             cat "$MODLOG.1" "$MODLOG" 2>/dev/null | tail -n "$_n"
         fi ;;

@@ -92,5 +92,5 @@ blocked_json() {
 }
 
 # ublog_filter: stdin to stdout without the blocked-lookup lines, so they
-# stay out of unbound.log (they live in the tally).
-ublog_filter() { grep -v -E ' info: [^ ]+ always_(nxdomain|null) '; }
+# stay out of unbound.log (they live in the tally). Always succeeds.
+ublog_filter() { grep -v -E ' info: [^ ]+ always_(nxdomain|null) ' || :; }

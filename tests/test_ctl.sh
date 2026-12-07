@@ -2022,7 +2022,54 @@ assert_contains "blocked: options.conf has the line (with reload)" 'log-local-ac
 ctl settings-reset >/dev/null
 assert_contains "blocked: reset turns it off" '"LOG_BLOCKED":"0"' "$(ctl settings)"
 assert_not_contains "blocked: reset, no line" 'log-local-actions' "$(cat "$D/options.conf")"
+daemon_gone() { ! [ -f "$D/run/daemon.pid" ]; }
+# Blocked lines stay out of every view of Unbound's log.
+for _lb in 1 0; do
+    ctl settings-apply LOG_BLOCKED=$_lb >/dev/null
+    : > "$D/log/unbound.log"
+    blocked_line v1.example v1.example; echo 'error: x' >> "$D/log/unbound.log"
+    blocked_line v2.example v2.example always_null
+    _o="$(ctl log unbound 200)"
+    assert_contains "blocked: log view keeps errors (LOG_BLOCKED=$_lb)" 'error: x' "$_o"
+    assert_not_contains "blocked: log view without blocked lines (LOG_BLOCKED=$_lb)" 'always_' "$_o"
+    _o="$(ctl diag)"
+    assert_contains "blocked: diag keeps errors (LOG_BLOCKED=$_lb)" 'error: x' "$_o"
+    assert_not_contains "blocked: diag without blocked lines (LOG_BLOCKED=$_lb)" 'always_' "$_o"
+done
+ctl settings-reset >/dev/null 2>&1
+# A refused setting shows Unbound's error, not the blocked line logged after it
+# (the supervisor of the tests above is still running).
+ctl settings-apply LOG_BLOCKED=1 >/dev/null
+echo 'cache-max-ttl: 999' > "$STUB_STATE/fail-if"; touch "$STUB_STATE/log-after-error"
+_o="$(ctl settings-apply CACHE_MAX_TTL=999 2>&1)"
+assert_contains "blocked: refused setting shows the error" 'value out of range' "$_o"
+assert_not_contains "blocked: refused setting without blocked line" 'always_nxdomain' "$_o"
+rm -f "$STUB_STATE/fail-if" "$STUB_STATE/log-after-error"
 ctl stop >/dev/null 2>&1
+ctl settings-reset >/dev/null 2>&1; rm -f "$D/log/unbound.log" "$D/log/blocked" "$D/run/blocked.pos"
+# The supervisor folds by itself.
+ctl settings-apply LOG_BLOCKED=1 >/dev/null
+: > "$D/log/unbound.log"
+blocked_has() { grep -q "$1" "$D/log/blocked" 2>/dev/null; }
+UNBOUND_POLL=1 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present
+blocked_line pass.example pass.example
+wait_for 5 blocked_has pass.example && pass || fail "blocked: supervisor folds each pass"
+ctl stop >/dev/null 2>&1
+wait_for 10 daemon_gone
+# Rotation keeps everything but the blocked lines, and counts them first.
+rm -f "$D/log/unbound.log" "$D/log/unbound.log.1" "$D/log/blocked" "$D/run/blocked.pos"
+: > "$D/log/unbound.log"
+UNBOUND_POLL=1 UNBOUND_MAINT=2 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present
+_n=0; while [ "$_n" -lt 9000 ]; do echo "Dec 07 12:00:00 unbound[4242:0] info: ordinary filler line number $_n padding padding"; _n=$((_n + 1)); done >> "$D/log/unbound.log"
+blocked_line big.example big.example; echo 'error: keep me' >> "$D/log/unbound.log"
+wait_for 10 test -f "$D/log/unbound.log.1" && pass || fail "blocked: log rotated"
+assert_contains "blocked: rotated copy keeps other lines" 'keep me' "$(cat "$D/log/unbound.log.1")"
+assert_not_contains "blocked: rotated copy without blocked lines" 'always_nxdomain' "$(cat "$D/log/unbound.log.1")"
+assert_contains "blocked: counted before rotating" 'big.example' "$(ctl blocked)"
+ctl stop >/dev/null 2>&1
+wait_for 10 daemon_gone
 ctl settings-reset >/dev/null 2>&1; rm -f "$D/log/unbound.log" "$D/log/unbound.log.1"
 
 # --- module disabled in the manager -> daemon stops and restores ------------------
