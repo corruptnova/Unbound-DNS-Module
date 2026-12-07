@@ -212,9 +212,11 @@ as new:
 - Blocked names stay in the live `unbound.log` until it is rotated, also
   after Clear or after switching the recording off (rotation counts and
   filters them out of the copy, `unbound.log.1`).
-- Rotation folds, copies and empties `unbound.log` under one lock, so
-  nothing written meanwhile is lost; if the lock stays busy for 10 s, the
-  rotation waits for the next check.
+- Rotation folds, copies and empties `unbound.log` under the `blocked`
+  lock, so no other fold or position change comes in between; Unbound
+  itself does not take that lock, so lines it writes between the copy and
+  the emptying are lost, as before this feature. If the lock stays busy
+  for 10 s, the rotation waits for the next check.
 
 ### Ideas suggested earlier, not started
 
