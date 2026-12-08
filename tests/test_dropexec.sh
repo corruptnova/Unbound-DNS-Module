@@ -181,10 +181,13 @@ EOF
         _r=$!; _i=0
         while [ ! -f "$TMP/ready" ] && [ $_i -lt 50 ]; do sleep 0.1; _i=$((_i + 1)); done
     }
-    responder answer
+    rm -f "$TMP/seen"
+    responder answer 3 0 "$TMP/seen"
     assert_eq "probe: the answer's code, as the user, ignoring replies that do not match" \
         3 "$("$DX" probe 9999 9999 3003 "$PORT" Www.Example.com 5 2>&1)"
     wait "$_r"
+    # probe and prove share the code that asks: probe's question stays as it was.
+    assert_eq "probe: asks type A (1) with AD clear and RD set" "1 0 1" "$(cat "$TMP/seen")"
     responder repeat
     _t0="$(date +%s)"
     assert_eq "probe: asks again until answered (Unbound drops a slow lookup's reply)" \

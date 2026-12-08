@@ -50,8 +50,8 @@
  *       matching and exit status as probe.
  *
  * Exit status: 0 done, 125 file refused (read), not everything removed
- * (clear) or no answer (probe, prove), 126 bad use or setup error, 127 PROG could
- * not be run.
+ * (clear) or no answer (probe, prove), 126 bad use or setup error, 127 PROG
+ * could not be run.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -453,9 +453,10 @@ static long long now_ms(void)
 
 #define PROBE_RESEND_MS 1000
 
-/* Ask for QTYPE records of a[4], with the AD bit in the query if ad, and
- * print the answer's response code (and its AD bit if ad). */
-static int ask(char **a, unsigned short qtype, int ad)  /* UID GID GROUPS PORT NAME SECONDS */
+/* For probe and prove, a holding UID GID GROUPS PORT NAME SECONDS: ask for
+ * qtype records of NAME, with the AD bit in the query if ad, and print the
+ * answer's response code (and its AD bit if ad). */
+static int ask(char **a, unsigned short qtype, int ad)
 {
     unsigned long port = number(a[3], 65535), secs = number(a[5], 60);
     unsigned char q[12 + 255 + 4], r[4096];

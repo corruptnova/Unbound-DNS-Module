@@ -49,7 +49,7 @@ printf 'B ads.example.com\nA ok.ads.example.com\nB other.test\n' | lists_merge "
 export UNBOUND_DATA="$T" UNBOUND_MODDIR="$REPO_DIR/module"
 . "$LIB_DIR/common.sh"
 . "$LIB_DIR/settings.sh"
-. "$LIB_DIR/localnames.sh"                  # options.conf names the local zones
+. "$LIB_DIR/localnames.sh"                  # options.conf names the announced domains forwarded
 for b in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt; do
     [ -s "$b" ] && cp "$b" "$T/ca.pem" && break
 done
@@ -249,6 +249,9 @@ assert_eq "live: DNSSEC enforced again" no "$(ubctl get_option val-permissive-mo
 # Before: Unbound's built-in zone answers a private reverse lookup itself.
 assert_eq "live: private reverse answered by Unbound itself" "" "$(q +short -x 192.168.1.50)"
 ubctl local_zone_remove 168.192.in-addr.arpa. >/dev/null
+# Without internet an answer that leaked would be empty too: the zone list
+# shows the built-in zone gone, and back below.
+ubctl list_local_zones | grep -qFx '168.192.in-addr.arpa. static' && fail "live: the built-in private reverse zone lifted" || pass
 ubctl forward_add +i 168.192.in-addr.arpa. "127.0.0.1@$((PORT + 1))" >/dev/null
 ubctl forward_add +i lan. "127.0.0.1@$((PORT + 1))" >/dev/null
 assert_eq "live: local name through the router" 192.168.1.50 "$(q +short printer.lan A)"
@@ -260,6 +263,7 @@ ubctl local_zone 168.192.in-addr.arpa. static >/dev/null
 ubctl flush_zone lan. >/dev/null
 ubctl flush_zone 168.192.in-addr.arpa. >/dev/null
 assert_eq "live: private reverse answered by Unbound again" "" "$(q +short -x 192.168.1.50)"
+ubctl list_local_zones | grep -qFx '168.192.in-addr.arpa. static' && pass || fail "live: the built-in private reverse zone back"
 # Rebind protection strips a private address from an answer, unless the zone
 # is a private-domain. Unbound 1.19.2: "set_option private-domain: corp" says
 # ok but changes nothing at run time (the answer stays stripped), so the
@@ -296,12 +300,15 @@ if [ -n "$CC" ] && "$CC" -O2 -o "$TMP/dropexec" "$REPO_DIR/src/dropexec.c" 2>/de
     assert_eq "probe: a name with an answer is NOERROR (0)" 0 "$("$TMP/dropexec" probe 9999 9999 3003 "$PORT" ok.ads.example.com 5)"
     # prove: whether the resolver proves a name does not exist, with DNSSEC.
     # Needs the real internet's DNS (the root, "lan" and example.com signed
-    # data); skipped with a note where that is filtered.
+    # data); skipped with a note where that is filtered, but not on CI
+    # (GitHub Actions sets CI=true), the one place this is checked.
     if [ "$("$TMP/dropexec" probe 9999 9999 3003 "$PORT" example.com 10 2>/dev/null)" = 0 ]; then
         assert_eq "prove: lan does not exist, proven (NXDOMAIN, AD)" "3 1" "$("$TMP/dropexec" prove 9999 9999 3003 "$PORT" lan 10)"
         assert_eq "prove: example.com exists, validated (NOERROR, AD)" "0 1" "$("$TMP/dropexec" prove 9999 9999 3003 "$PORT" example.com 10)"
+    elif [ "${CI:-}" = true ]; then
+        fail "prove: Unbound cannot resolve example.com on CI, so dropexec prove was not checked against it"
     else
-        echo "note: no DNS to the internet from here; dropexec prove not checked against Unbound"
+        echo "note: no DNS to the internet from here; dropexec prove not checked against Unbound (on CI, a failure)"
     fi
 else
     echo "note: no C compiler; dropexec probe and prove not checked against Unbound"
