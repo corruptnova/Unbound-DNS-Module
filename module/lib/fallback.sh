@@ -156,6 +156,46 @@ custom_sets_root() {
         END { exit !found }' "$DATA/custom.conf"
 }
 
+# custom_zones: the zones the custom.conf in use sets up itself, lowercase
+# with a final dot, space-separated, each with a space before it: the name
+# of a forward or stub zone, a local-zone and a domain-insecure. Read as
+# custom_sets_root does: comments and quoted text do not count, and a
+# refused custom.conf is not in use.
+custom_zones() {
+    [ -f "$DATA/custom.conf" ] && [ -z "$(custom_locked "$DATA/custom.conf")" ] || return 0
+    LC_ALL=C awk '
+        function word(w, quoted) {
+            if (!quoted && w ~ /:$/) {
+                k = tolower(w); nv = 0
+                if (k == "forward-zone:" || k == "stub-zone:") zone = 1
+                else if (k ~ /^(server|remote-control|auth-zone|view|rpz|python|dynlib|cachedb|dnstap|dnscrypt|ipset):$/) zone = 0
+                return
+            }
+            nv++
+            if ((k == "name:" && zone) || k == "domain-insecure:" || (k == "local-zone:" && nv == 1)) {
+                w = tolower(w); sub(/\.$/, "", w)
+                if (w != "") out = out " " w "."
+            }
+        }
+        {
+            t = ""; q = ""
+            for (i = 1; i <= length($0); i++) {
+                c = substr($0, i, 1)
+                if (q != "") {
+                    if (c == q) { word(t, 1); t = ""; q = "" } else t = t c
+                    continue
+                }
+                if (c == "#") break
+                if (c == "\"" || c == "\047") { if (t != "") word(t, 0); t = ""; q = c; continue }
+                if (c == " " || c == "\t" || c == "\r") { if (t != "") word(t, 0); t = ""; continue }
+                t = t c
+                if (c == ":" && t ~ /^[A-Za-z][A-Za-z0-9-]*:$/) { word(t, 0); t = "" }
+            }
+            if (t != "") word(t, 0)
+        }
+        END { print out }' "$DATA/custom.conf"
+}
+
 # upstream_restore: back to the upstream the settings name: recursive, or
 # DNS-over-TLS to the configured servers, and DNSSEC as set. Then the
 # answers from the network's servers are dropped from the cache, so none

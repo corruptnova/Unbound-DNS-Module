@@ -1242,9 +1242,10 @@ ln_daemon
 wait_for 10 zones_are 192.168.1.1 && pass \
     || fail "local names: on Wi-Fi, every local zone goes to its DNS server (ub.zones: $(zones_now | tr '\n' '|'))"
 lifted_all && pass || fail "local names: Unbound's own home.arpa and private reverse zones lifted ($(lifted_now))"
+# A static zone beats a forward, so the forward goes first and nothing leaks.
 for _z in 168.192.in-addr.arpa. home.arpa.; do
-    before "unbound-control local_zone_remove $_z" "unbound-control forward_add +i $_z 192.168.1.1" && pass \
-        || fail "local names: $_z lifted before it is forwarded"
+    before "unbound-control forward_add +i $_z 192.168.1.1" "unbound-control local_zone_remove $_z" && pass \
+        || fail "local names: $_z forwarded before it is lifted"
 done
 calls_after "$_m" | grep -q '^unbound-control local_zone_remove lan\.$' && fail "local names: lan. is not Unbound's own: nothing lifted" || pass
 wait_for 5 new_log_has 'local names: asking 192\.168\.1\.1 for lan\. ' && pass \
@@ -1257,14 +1258,16 @@ wait_for 10 new_log_has 'local names: off (mobile data)' && pass || fail "local 
 no_zones && lifted_none && pass || fail "local names: mobile data: nothing forwarded, Unbound's own zones back ($(lifted_now))"
 calls_after "$_m" | grep -qFx 'unbound-control local_zone 168.192.in-addr.arpa. static' && pass \
     || fail "local names: mobile data: 168.192.in-addr.arpa. answered by Unbound again"
-before 'unbound-control forward_remove +i 168.192.in-addr.arpa.' 'unbound-control local_zone 168.192.in-addr.arpa. static' \
-    && pass || fail "local names: mobile data: the forward goes before Unbound's own zone is back"
+before 'unbound-control local_zone 168.192.in-addr.arpa. static' 'unbound-control forward_remove +i 168.192.in-addr.arpa.' \
+    && pass || fail "local names: mobile data: Unbound's own zone is back before the forward goes"
 calls_after "$_m" | grep -qFx 'unbound-control flush_zone lan.' && pass || fail "local names: mobile data: answers from the Wi-Fi's server flushed"
 # A VPN as the default network, or no network: nothing forwarded either.
 echo 'WIFI|VPN' > "$STUB_STATE/transport"; fp_change
-wait_for 10 new_log_has 'local names: off (VPN)' && no_zones && pass || fail "local names: VPN: nothing forwarded"
+wait_for 10 new_log_has 'local names: off (VPN)' && no_zones && lifted_none && pass \
+    || fail "local names: VPN: nothing forwarded, Unbound's own zones back ($(lifted_now))"
 rm -f "$STUB_STATE/transport"; echo none > "$STUB_STATE/default-network"; fp_change
-wait_for 10 new_log_has 'local names: off (no network)' && no_zones && pass || fail "local names: no network: nothing forwarded"
+wait_for 10 new_log_has 'local names: off (no network)' && no_zones && lifted_none && pass \
+    || fail "local names: no network: nothing forwarded, Unbound's own zones back ($(lifted_now))"
 # Back on Wi-Fi.
 rm -f "$STUB_STATE/default-network"; fp_change
 wait_for 10 eval 'zones_are 192.168.1.1 && lifted_all' && pass || fail "local names: back on Wi-Fi: forwarded again"
@@ -1333,6 +1336,77 @@ _dg="$(ctl diag | grep '^local names:')"
 assert_contains "diag: local names, its servers and zones" \
     "local names: asking 192.168.2.1 for lan. home.arpa. internal. home. localdomain. 10.in-addr.arpa. 16.172.in-addr.arpa." "$_dg"
 assert_contains "diag: local names, to the last zone" "31.172.in-addr.arpa. 168.192.in-addr.arpa. d.f.ip6.arpa." "$_dg"
+
+# Another network with the same servers (two routers at 192.168.1.1): what
+# the last one answered is flushed all the same.
+_m="$(calls_mark)"
+echo 150 > "$STUB_STATE/default-network"; fp_change
+wait_for 10 eval 'calls_after "$_m" | grep -qFx "unbound-control flush_zone lan."' && pass \
+    || fail "local names: a new network with the same servers: flushed"
+calls_after "$_m" | grep -q '^unbound-control \(forward_add\|forward_remove\|local_zone\)' \
+    && fail "local names: a new network with the same servers: nothing else changed" || pass
+
+# A call that fails while Unbound stays up leaves the zone answered by Unbound
+# itself or by the network's servers, never open to the internet: the
+# forward goes before the lift, and the zone is back before the forward goes.
+ln_ctl() { ctl settings-apply LOCAL_NAMES="$1" >/dev/null; }
+ln_zone() { grep -q "^$1 " "$STUB_STATE/ub.zones" 2>/dev/null; }
+ln_lift() { grep -qFx "$1" "$STUB_STATE/ub.lifted" 2>/dev/null; }
+ln_heal() { rm -f "$STUB_STATE/fail-call"; ln_ctl 0; wait_for 10 eval 'no_zones && lifted_none'; ln_ctl 1; wait_for 10 eval 'zones_are 192.168.2.1 && lifted_all'; }
+ln_ctl 0; wait_for 10 eval 'no_zones && lifted_none' || fail "local names: failing calls: off first"
+echo '^forward_add \+i 168\.192\.in-addr\.arpa\. ' > "$STUB_STATE/fail-call"
+log_mark="$(wc -l < "$D/log/module.log")"; _m="$(calls_mark)"
+ln_ctl 1
+wait_for 10 new_log_has 'did not take every change' || fail "local names: failing forward_add: noticed"
+if ln_zone 168.192.in-addr.arpa. || ln_lift 168.192.in-addr.arpa.; then
+    fail "local names: forward_add fails: the zone is still Unbound's own, not lifted ($(lifted_now))"
+else pass; fi
+ln_zone home.arpa. && ln_lift home.arpa. && pass || fail "local names: forward_add fails: the other zones still forwarded"
+ln_heal
+echo '^forward_remove \+i 10\.in-addr\.arpa\.$' > "$STUB_STATE/fail-call"
+log_mark="$(wc -l < "$D/log/module.log")"; ln_ctl 0
+wait_for 10 new_log_has 'did not take every change' || fail "local names: failing forward_remove: noticed"
+assert_eq "local names: forward_remove fails: Unbound's own zones all back" "" "$(lifted_now)"
+assert_eq "local names: forward_remove fails: only that forward is left" "10.in-addr.arpa. +i 192.168.2.1" "$(zones_now)"
+rm -f "$STUB_STATE/fail-call"; ln_ctl 1
+wait_for 10 eval 'zones_are 192.168.2.1 && lifted_all' && pass || fail "local names: after a failed forward_remove: forwarded again, lifted again"
+echo '^local_zone 10\.in-addr\.arpa\. static$' > "$STUB_STATE/fail-call"
+log_mark="$(wc -l < "$D/log/module.log")"; _m="$(calls_mark)"; ln_ctl 0
+wait_for 10 new_log_has 'did not take every change' || fail "local names: failing local_zone: noticed"
+calls_after "$_m" | grep -qFx 'unbound-control forward_remove +i 10.in-addr.arpa.' \
+    && fail "local names: local_zone fails: the forward stays while the zone is not back" || pass
+assert_eq "local names: local_zone fails: only that zone still lifted and forwarded" \
+    "10.in-addr.arpa. 10.in-addr.arpa. +i 192.168.2.1" "$(lifted_now | sed 's/ $//') $(zones_now)"
+ln_heal
+
+# Zones custom.conf sets itself (a forward-zone, stub-zone, local-zone or
+# domain-insecure for it) are left alone: not lifted, forwarded, removed or
+# put back. This is the example in the shipped custom.conf.
+cat > "$D/custom.conf" <<'EOF'
+server:
+    domain-insecure: "lan"
+forward-zone:
+    name: "lan"
+    forward-addr: 192.168.1.1
+EOF
+ln_all="$ln_fixed"; ln_fixed="home.arpa. internal. home. localdomain."
+lan_calls() { calls_after "$_m" | grep -E '^unbound-control (forward_add|forward_remove|local_zone_remove|local_zone) (\+i )?lan\.( |$)'; }
+_m="$(calls_mark)"; ctl restart >/dev/null
+wait_for 15 eval 'new_ub && zones_are 192.168.2.1 && lifted_all' && pass || fail "local names: custom.conf's lan: the other zones forwarded ($(zones_now | head -n 3 | tr '\n' '|'))"
+assert_eq "local names: custom.conf's lan: not touched when forwarding" "" "$(lan_calls)"
+_m="$(calls_mark)"; log_mark="$(wc -l < "$D/log/module.log")"
+echo CELLULAR > "$STUB_STATE/transport"; fp_change
+wait_for 10 new_log_has 'local names: off (mobile data)' && no_zones && lifted_none && pass || fail "local names: custom.conf's lan: mobile data: the others undone"
+assert_eq "local names: custom.conf's lan: not touched on mobile data" "" "$(lan_calls)"
+_m="$(calls_mark)"; rm -f "$STUB_STATE/transport"; fp_change
+wait_for 10 eval 'zones_are 192.168.2.1 && lifted_all' && pass || fail "local names: custom.conf's lan: back on Wi-Fi: the others forwarded"
+assert_eq "local names: custom.conf's lan: not touched coming back" "" "$(lan_calls)"
+_m="$(calls_mark)"; ln_ctl 0
+wait_for 10 eval 'no_zones && lifted_none' && pass || fail "local names: custom.conf's lan: switch off: the others undone"
+assert_eq "local names: custom.conf's lan: not touched with the switch off" "" "$(lan_calls)"
+ln_ctl 1; wait_for 10 eval 'zones_are 192.168.2.1 && lifted_all' || fail "local names: custom.conf's lan: switch on again"
+ln_fixed="$ln_all"; rm -f "$D/custom.conf"; ctl restart >/dev/null
+wait_for 15 eval 'new_ub && zones_are 192.168.2.1 && lifted_all' && pass || fail "local names: without custom.conf, lan. forwarded again"
 
 # Announced domains: only plain names of up to four labels, never arpa,
 # and only once Unbound proves with DNSSEC that they do not exist on the

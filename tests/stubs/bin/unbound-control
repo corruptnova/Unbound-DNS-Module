@@ -16,12 +16,15 @@
 # lifted with local_zone_remove in $STUB_STATE/ub.lifted (local_zone ZONE
 # static puts one back); like the real one, a reload (or a new Unbound, see
 # the fake unbound) drops both. $STUB_STATE/dies-at ZONE: Unbound exits when
-# asked to forward ZONE (once).
+# asked to forward ZONE (once). $STUB_STATE/fail-call holds an extended regex:
+# a command whose words ("forward_add +i lan. 192.168.1.1") match it fails
+# (Unbound stays up, nothing changes), until the file is removed.
 shift 2   # -c CONF
 # "stats" is logged once it has zeroed the counters, so a test that waits
 # for that line can set new ones without them being zeroed after.
 [ "$1" = stats ] || echo "unbound-control $*" >> "$STUB_STATE/calls.log"
 pid="$(cat "$STUB_STATE/unbound.pid" 2>/dev/null)"
+[ -s "$STUB_STATE/fail-call" ] && printf '%s\n' "$*" | grep -Eq "$(cat "$STUB_STATE/fail-call")" && exit 1
 up() { [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && ! grep -q '^State:[[:space:]]*Z' "/proc/$pid/status" 2>/dev/null; }
 # line_drop FILE ZONE: FILE in $STUB_STATE without ZONE's line.
 line_drop() {

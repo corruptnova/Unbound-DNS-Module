@@ -120,8 +120,10 @@ localnames_apply() {
         return 0
     fi
     # What is known of a network holds for that network only.
+    # Its servers may have the same addresses as the last network's (two
+    # routers at 192.168.1.1), so its names are flushed either way.
     if [ "$_nd_net" != "$_la_net" ]; then
-        _la_net="$_nd_net"; _la_checked=""
+        _la_net="$_nd_net"; _la_checked=""; _la_flush=force
     fi
     _la_ann=""
     [ -z "$_nd_domains" ] || _la_ann="$(printf '%s' "$_nd_domains" | tr 'A-Z' 'a-z')"
@@ -256,6 +258,17 @@ _ln_builtin() { case " $LOCAL_BUILTIN " in *" $1 "*) return 0 ;; esac; return 1;
 # _ln_back ZONE: Unbound answers ZONE itself again, if it is one of its own.
 _ln_back() { ! _ln_builtin "$1" || [ "$(ubctl local_zone "$1" static 2>/dev/null)" = ok ]; }
 
+# _ln_user: $_la_zones and $_la_have without the zones custom.conf sets up
+# itself, and those in $_lm_user.
+_ln_user() {
+    _lm_user="$(custom_zones)"
+    [ -n "$_lm_user" ] || return 0
+    _lu_z=""; _lu_h=""
+    for _lu_w in $_la_zones; do case "$_lm_user " in *" $_lu_w "*) ;; *) _lu_z="${_lu_z:+$_lu_z }$_lu_w" ;; esac; done
+    for _lu_w in $_la_have; do case "$_lm_user " in *" $_lu_w "*) ;; *) _lu_h="${_lu_h:+$_lu_h }$_lu_w" ;; esac; done
+    _la_zones="$_lu_z"; _la_have="$_lu_h"
+}
+
 # _ln_plain NAME: NAME (lowercase) is a plain name, one to four labels of
 # letters, digits and "-" (not first or last in a label), not under arpa.
 # In $_lp without a final dot.
@@ -378,11 +391,13 @@ _ln_rebind() {
 }
 
 # _ln_make: Unbound to forward $_la_zones to $_la_srv (none: nothing), from
-# $_la_have to $_la_hsrv. Unbound's own zones are lifted before they are
-# forwarded and the forward goes before they are put back; after any change
-# every local zone is flushed, so no answer from another network's servers
-# (or, from the internet, while not forwarded) is served. Each change is
-# logged once, and kept in run/localnames.
+# $_la_have to $_la_hsrv. A static zone beats a forward, so a call that
+# fails never leaves a zone open to the internet: the forward is made before
+# Unbound's own zone is lifted, and the zone is put back before the forward
+# goes. A zone custom.conf sets up itself is left alone. After any change
+# (and on a new network) every local zone is flushed, so no answer from
+# another network's servers (or, from the internet, while not forwarded) is
+# served. Each change is logged once, and kept in run/localnames.
 _ln_make() {
     _la_ctx=0
     if ! _ln_rebind; then
@@ -390,33 +405,42 @@ _ln_make() {
         return 0
     fi
     _la_now=""; _la_err=0; _la_chg=0
+    _ln_user
     for _lm_z in $_la_zones; do
+        _lm_lift=0
         case " $_la_have " in
             *" $_lm_z "*)
                 if [ "$_la_srv" = "$_la_hsrv" ]; then
                     _la_now="${_la_now:+$_la_now }$_lm_z"
                     continue
                 fi
+                # After a failed change, the lift is made again.
+                [ "$_la_hsrv" = "?" ] && _lm_lift=1
                 _lm_new=0 ;;
-            *)
-                _lm_new=1
-                if _ln_builtin "$_lm_z"; then ubctl local_zone_remove "$_lm_z" >/dev/null 2>&1; fi ;;
+            *) _lm_new=1; _lm_lift=1 ;;
         esac
         _la_chg=1
         # shellcheck disable=SC2086  # one server per word
         if [ "$(ubctl forward_add +i "$_lm_z" $_la_srv 2>/dev/null)" = ok ]; then
             _la_now="${_la_now:+$_la_now }$_lm_z"
+            # Forwarded first: Unbound's own zone shadows it until it is lifted.
+            if [ "$_lm_lift" = 1 ] && _ln_builtin "$_lm_z" \
+                    && [ "$(ubctl local_zone_remove "$_lm_z" 2>/dev/null)" != ok ]; then
+                _ln_gone && return 0
+                _la_err=1
+            fi
         else
             _ln_gone && return 0
             _la_err=1
-            # As it was (tried again), unless Unbound answers it itself again.
-            [ "$_lm_new" = 1 ] && _ln_back "$_lm_z" || _la_now="${_la_now:+$_la_now }$_lm_z"
+            # As it was (tried again); a new one stays Unbound's own.
+            [ "$_lm_new" = 1 ] || _la_now="${_la_now:+$_la_now }$_lm_z"
         fi
     done
     for _lm_z in $_la_have; do
         case " $_la_zones " in *" $_lm_z "*) continue ;; esac
         _la_chg=1
-        if [ "$(ubctl forward_remove +i "$_lm_z" 2>/dev/null)" != ok ] || ! _ln_back "$_lm_z"; then
+        # Unbound's own zone first: it shadows the forward, which goes next.
+        if ! _ln_back "$_lm_z" || [ "$(ubctl forward_remove +i "$_lm_z" 2>/dev/null)" != ok ]; then
             _ln_gone && return 0
             _la_err=1; _la_now="${_la_now:+$_la_now }$_lm_z"
         fi
@@ -433,7 +457,9 @@ _ln_make() {
     if [ -n "$_la_zones" ]; then
         if [ "$_la_srv $_la_zones" != "$_ls_servers $_ls_zones" ]; then
             _lm_s=""
-            for _lm_z in $LOCAL_FIXED $_la_dom; do _lm_s="$_lm_s ${_lm_z%.}."; done
+            for _lm_z in $LOCAL_FIXED $_la_dom; do
+                case "$_lm_user " in *" ${_lm_z%.}. "*) ;; *) _lm_s="$_lm_s ${_lm_z%.}." ;; esac
+            done
             log "local names: asking $_la_srv for$_lm_s and the private reverse zones"
         fi
     elif [ -n "$_ls_zones" ] || [ "$_la_why" != "$_ls_reason" ]; then

@@ -133,15 +133,20 @@ Settings switch to turn it off (the owner's choice).
 
 ### Applying
 
-- Wi-Fi or Ethernet with servers: for `home.arpa` and each private
-  reverse zone, `local_zone_remove` (lift the built-in answer); then
-  `forward_add +i` for every local zone and the accepted announced domain,
-  to those servers (at most four, IPv6 only when `ipv6_upstream`, as
-  `netdns_read` already filters).
-- Anything else: `forward_remove +i` for each zone added before, and
-  `local_zone ZONE static` to restore each built-in zone lifted before.
-- On every change: `flush_zone` for each local zone, so answers from the
-  previous network's router are not served on the next.
+- Wi-Fi or Ethernet with servers: `forward_add +i` for every local zone and
+  the accepted announced domain, to those servers (at most four, IPv6 only
+  when `ipv6_upstream`, as `netdns_read` already filters); then, for
+  `home.arpa` and each private reverse zone, `local_zone_remove` (lift the
+  built-in answer). A static zone beats a forward, so this order leaves no
+  moment, and no failed call, in which a zone is open to the internet.
+- Anything else: `local_zone ZONE static` to restore each built-in zone
+  lifted before; then `forward_remove +i` for each zone added before.
+- A zone the custom.conf in use sets up itself (a `forward-zone` or
+  `stub-zone` named for it, a `local-zone` or a `domain-insecure` for it)
+  is left alone: not forwarded, lifted, removed or restored.
+- On every change, and when the default network's id changes: `flush_zone`
+  for each local zone, so answers from the previous network's router are
+  not served on the next, even if its servers have the same addresses.
 - Only when something changed (servers, transport, accepted domain);
   after an Unbound reload (the same signal `netdns_reloaded` sets); and
   never in a way that touches `.`.
