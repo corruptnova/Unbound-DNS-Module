@@ -2092,9 +2092,18 @@ plant
 assert_contains "anchor reset with a planted link" '"ok":true' "$(ctl anchor-reset)"
 victim_intact && pass || fail "anchor reset did not follow the link"
 plain_root_key && pass || fail "anchor reset replaced the link"
+# anchor-update needs a running Unbound (planted after its start, which
+# would replace them); with a newer anchor to install, both its read of the
+# old anchor and its write of the new one meet the links.
+ctl start >/dev/null; wait_for 10 jump_present || fail "anchor update with a planted link: Unbound running"
 plant
-ctl anchor-update >/dev/null
+touch "$STUB_STATE/anchor.update"
+assert_contains "anchor update with a planted link" '"applied":true' "$(ctl anchor-update)"
+rm -f "$STUB_STATE/anchor.update"
 victim_intact && pass || fail "anchor update did not read or write through the link"
+assert_eq "anchor update: unbound-anchor given the built-in anchor, not the link's target" \
+    "$(cat "$MOD/conf/root.key")" "$(cat "$STUB_STATE/anchor.given")"
+ctl stop >/dev/null
 plant
 ctl settings-apply CACHE_SIZE=small >/dev/null
 victim_intact && pass || fail "settings apply (backup) did not follow the link"
