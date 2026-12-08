@@ -453,10 +453,14 @@ status_has '"health_error":""' && status_has '"network_dns":""' \
 wait_until 30 "resolves through Unbound again (just after a restart)" resolves www.kernel.org
 
 say "redirect toggle (Action button)"
-sh_dev "ASH_STANDALONE=1 /data/adb/ksu/bin/busybox sh $MOD/action.sh" | grep -q "redirect: off" && ok "action turns redirect off" || bad "action off"
+# What the Action button printed goes in the failure, so a CI log shows it.
+action() { sh_dev "ASH_STANDALONE=1 /data/adb/ksu/bin/busybox sh $MOD/action.sh 2>&1; echo \"exit \$?\""; }
+out="$(action)"
+case "$out" in *"redirect: off"*) ok "action turns redirect off" ;; *) bad "action off: $out" ;; esac
 redirect_inactive && ok "rules removed" || bad "rules still there"
 wait_until 10 "module list says the redirect is off" desc_has "[Redirect off · "
-sh_dev "ASH_STANDALONE=1 /data/adb/ksu/bin/busybox sh $MOD/action.sh" | grep -q "redirect: on" && ok "action turns redirect on" || bad "action on"
+out="$(action)"
+case "$out" in *"redirect: on"*) ok "action turns redirect on" ;; *) bad "action on: $out" ;; esac
 wait_until 10 "module list says running again" desc_has "[Running · "
 
 say "notification (cmd notification post, as the shell user)"
