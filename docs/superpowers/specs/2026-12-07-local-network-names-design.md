@@ -110,10 +110,12 @@ Settings switch to turn it off (the owner's choice).
   local names", blurb: "Names like printer.lan or nas.home.arpa go to your
   Wi-Fi's own DNS server, as they would without this module. Only names
   that can't exist on the internet."
-- `options.conf`, with rebind protection on: a `private-domain:` line per
-  fixed name, whatever this setting says. It only lets local addresses
-  through for names that, when not forwarded, never get an answer anyway,
-  so the switch never needs a reload.
+- `options.conf`: a `private-domain:` line per fixed name, whatever this
+  setting says, and whether rebind protection is on in Settings or not (it
+  may be set in `custom.conf` instead; without `private-address` lines the
+  line does nothing). It only lets local addresses through for names that,
+  when not forwarded, never get an answer anyway, so the switch never
+  needs a reload.
 - Like `NOTIFY`, `CACHE_KEEP` and `LOG_BLOCKED`, changing it does not
   reload Unbound: it is saved and the supervisor is woken to apply or
   remove the forwards at once.
@@ -227,6 +229,8 @@ new state file and setting in `docs/HANDOFF.md`.
 - Reverse zones: RFC 1918 and fd00::/8 only (not 100.64.0.0/10, which is
   the carrier's, nor link-local).
 - Wi-Fi and Ethernet only; a VPN as the default network is left alone.
-- The switch applies without a reload; with rebind protection on, the
-  fixed names' `private-domain` lines are always in `options.conf`.
+- The switch applies without a reload; the fixed names' `private-domain`
+  lines are always in `options.conf` (changed after the final review: also
+  with rebind protection off in Settings, for rebind protection set in
+  `custom.conf`).
 - The blocklist still applies to local names.
