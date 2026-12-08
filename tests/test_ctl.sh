@@ -1241,7 +1241,7 @@ _m0="$(calls_mark)"; _m="$_m0"; log_mark="$(wc -l < "$D/log/module.log")"
 ln_daemon
 wait_for 10 zones_are 192.168.1.1 && pass \
     || fail "local names: on Wi-Fi, every local zone goes to its DNS server (ub.zones: $(zones_now | tr '\n' '|'))"
-lifted_all && pass || fail "local names: Unbound's own home.arpa and private reverse zones lifted ($(lifted_now))"
+wait_for 10 lifted_all && pass || fail "local names: Unbound's own home.arpa and private reverse zones lifted ($(lifted_now))"
 # A static zone beats a forward, so the forward goes first and nothing leaks.
 for _z in 168.192.in-addr.arpa. home.arpa.; do
     before "unbound-control forward_add +i $_z 192.168.1.1" "unbound-control local_zone_remove $_z" && pass \
