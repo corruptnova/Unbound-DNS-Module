@@ -8,8 +8,8 @@
 # space-separated, in Android's order). IPv6 servers only when Unbound may
 # use IPv6 (ipv6_upstream), never link-local ones. Returns 0 when there is
 # at least one. Also sets _nd_lan (1 when its transports include WIFI or
-# ETHERNET and not VPN) and _nd_domains (the domains it announces, space-
-# separated; Android prints "null" for none).
+# ETHERNET and not VPN), _nd_vpn (1 when they include VPN) and _nd_domains
+# (the domains it announces, space-separated; Android prints "null" for none).
 #
 # Android lists each network as one line, "NetworkAgentInfo{network{100} ...
 # ni{WIFI CONNECTED extra: "<Wi-Fi name>"} ... lp{{... DnsAddresses: [
@@ -23,7 +23,7 @@
 # ... ]", after the link, and the domains from "Domains:" inside the link
 # (before " nc{"), so nothing before " lp{" is read as either.
 netdns_read() {
-    _nd_net=""; _nd_none=0; _nd_dns=""; _nd_list=""; _nd_n=0; _nd_seen=0; _nd_lan=0; _nd_domains=""
+    _nd_net=""; _nd_none=0; _nd_dns=""; _nd_list=""; _nd_n=0; _nd_seen=0; _nd_lan=0; _nd_vpn=0; _nd_domains=""
     _nd_out="$(dumpsys connectivity 2>/dev/null | sed -n \
         -e 's/^[[:space:]]*Active default network:[[:space:]]*/adn /p' \
         -e '/ lp{/s/^/nai /p')"
@@ -162,7 +162,9 @@ custom_sets_root() {
 # outlive the fallback. Returns 0 only if Unbound took the switch back.
 # Where custom.conf sets these for the root itself, Unbound reads its files
 # again instead, which puts back exactly what they say and empties the
-# cache too; it also reads the blocklist again, so only then.
+# cache too; it also reads the blocklist again, so only then. The local
+# zones' forwards (localnames.sh) are left alone; a reload drops them, and
+# the supervisor makes them again (localnames_reloaded).
 upstream_restore() {
     if custom_sets_root; then
         write_main_conf

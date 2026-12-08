@@ -52,7 +52,8 @@ if [ "$test" = 1 ]; then
     trap 'rm -f "$STUB_STATE/unbound-test.pid"; sed -i "/ 0100007F:14D8 /d" "$STUB_STATE/proc_net_udp"; exit 0' TERM INT
     while :; do sleep 1; done
 fi
-rm -f "$STUB_STATE/ub.forward"   # a new Unbound has the configured upstream
+# A new Unbound has the configured upstream, no local zone forwarded or lifted.
+rm -f "$STUB_STATE/ub.forward" "$STUB_STATE/ub.zones" "$STUB_STATE/ub.lifted"
 echo $$ > "$STUB_STATE/unbound.pid"
 for k in queries hits miss servfail cached; do echo 0 > "$STUB_STATE/ub.$k"; done   # a fresh start: counters and cache empty
 if [ -f "$STUB_STATE/ub.health" ]; then

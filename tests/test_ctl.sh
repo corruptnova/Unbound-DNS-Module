@@ -1039,7 +1039,7 @@ assert_contains "fallback: a resolver changed meanwhile is restored" \
     "unbound-control forward_add +t . 9.9.9.9@853#dns.quad9.net 149.112.112.112@853#dns.quad9.net 2620:fe::fe@853#dns.quad9.net 2620:fe::9@853#dns.quad9.net" \
     "$(calls_after "$_m")"
 assert_eq "fallback: DNSSEC on again for DNS-over-TLS" "unbound-control insecure_remove ." \
-    "$(calls_after "$_m" | grep -A1 '^unbound-control forward_add +t' | tail -n 1)"
+    "$(calls_after "$_m" | grep '^unbound-control \(forward_add\|insecure_remove\) ' | grep -A1 '^unbound-control forward_add +t' | tail -n 1)"
 ctl settings-apply RESOLVER=recursive PREFETCH=1 >/dev/null
 
 # Turning the redirect off, or falling back off, ends it.
@@ -1195,6 +1195,275 @@ echo 1 > "$D/run/bypass"
 settled && fail "a hold for an earlier Unbound counts as settled" || pass
 kill "$fake_ub"; wait "$fake_ub" 2>/dev/null
 rm -f "$D/run/unbound.pid" "$D/run/bypass"
+
+# --- local network names ---------------------------------------------------------------
+# On Wi-Fi or Ethernet, Unbound forwards the local zones to the network's own
+# DNS servers, DNSSEC off for them ("+i"), and stops answering home.arpa and
+# the private reverse zones itself while it does: all with unbound-control,
+# never a reload or restart for a network change. The fake unbound-control
+# keeps the forwards in ub.zones ("ZONE +i ADDR...") and the zones lifted in
+# ub.lifted; a reload or a new Unbound empties both, as with the real one.
+ln_fixed="lan. home.arpa. internal. home. localdomain."
+ln_reverse="10.in-addr.arpa."
+_i=16; while [ "$_i" -le 31 ]; do ln_reverse="$ln_reverse $_i.172.in-addr.arpa."; _i=$((_i + 1)); done
+ln_reverse="$ln_reverse 168.192.in-addr.arpa. d.f.ip6.arpa."
+ln_extra=""         # an announced domain forwarded too, when there is one
+# zones_are ADDR...: every local zone (and $ln_extra) goes to ADDR..., no other.
+zones_to() { for _z in $ln_fixed $ln_reverse $ln_extra; do echo "$_z +i $*"; done | sort; }
+zones_now() { sort "$STUB_STATE/ub.zones" 2>/dev/null; }
+zones_are() { [ "$(zones_now)" = "$(zones_to "$@")" ]; }
+no_zones() { [ ! -s "$STUB_STATE/ub.zones" ]; }
+lifted_now() { sort "$STUB_STATE/ub.lifted" 2>/dev/null | tr '\n' ' '; }
+lifted_all() { [ "$(lifted_now)" = "$(for _z in home.arpa. $ln_reverse; do echo "$_z"; done | sort | tr '\n' ' ')" ]; }
+lifted_none() { [ ! -s "$STUB_STATE/ub.lifted" ]; }
+# before A B: both calls made since $_m, A first.
+line_no() { calls_after "$_m" | grep -nFx -- "$1" | head -n 1 | cut -d: -f1; }
+before() { _b1="$(line_no "$1")"; _b2="$(line_no "$2")"; [ -n "$_b1" ] && [ -n "$_b2" ] && [ "$_b1" -lt "$_b2" ]; }
+proves() { grep -c "^dropexec prove 9999 9999 3003 5335 $1 10\$" "$STUB_STATE/calls.log"; }
+proved_since() { calls_after "$_m" | sed -n 's/^dropexec prove 9999 9999 3003 5335 \([^ ]*\) 10$/\1/p' | sort | tr '\n' ' ' | sed 's/ $//'; }
+reloads_since() { calls_after "$1" | grep -c '^unbound-control \(reload\|reload_keep_cache\|stop\)$'; }
+# fp_change: the phone's addresses change, as on another network (net_key).
+cp "$TMP/fib_trie" "$TMP/fib_trie.ln"; fp_n=23
+fp_change() {
+    fp_n=$((fp_n + 1))
+    sed "s/192\.168\.1\.23\$/192.168.1.$fp_n/" "$TMP/fib_trie.ln" > "$TMP/fib_trie.new" && mv -f "$TMP/fib_trie.new" "$TMP/fib_trie"
+}
+ln_daemon() {   # a new supervisor, with Unbound answering and the redirect on
+    ctl stop >/dev/null 2>&1
+    sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+    wait_for 10 jump_present || fail "local names: supervisor up"
+}
+ctl stop >/dev/null 2>&1
+rm -f "$STUB_STATE/transport" "$STUB_STATE/domains" "$STUB_STATE/default-network" "$STUB_STATE/ub.health"
+echo 3 > "$STUB_STATE/probe"
+printf ' /192.168.1.1 ' > "$STUB_STATE/dns-servers"
+_m0="$(calls_mark)"; _m="$_m0"; log_mark="$(wc -l < "$D/log/module.log")"
+ln_daemon
+wait_for 10 zones_are 192.168.1.1 && pass \
+    || fail "local names: on Wi-Fi, every local zone goes to its DNS server (ub.zones: $(zones_now | tr '\n' '|'))"
+lifted_all && pass || fail "local names: Unbound's own home.arpa and private reverse zones lifted ($(lifted_now))"
+for _z in 168.192.in-addr.arpa. home.arpa.; do
+    before "unbound-control local_zone_remove $_z" "unbound-control forward_add +i $_z 192.168.1.1" && pass \
+        || fail "local names: $_z lifted before it is forwarded"
+done
+calls_after "$_m" | grep -q '^unbound-control local_zone_remove lan\.$' && fail "local names: lan. is not Unbound's own: nothing lifted" || pass
+wait_for 5 new_log_has 'local names: asking 192\.168\.1\.1 for lan\. ' && pass \
+    || fail "local names: logged ($(tail -n 2 "$D/log/module.log"))"
+
+# Mobile data: the forwards go, and Unbound answers its own zones again.
+_m="$(calls_mark)"; log_mark="$(wc -l < "$D/log/module.log")"
+echo CELLULAR > "$STUB_STATE/transport"; fp_change
+wait_for 10 new_log_has 'local names: off (mobile data)' && pass || fail "local names: mobile data: logged"
+no_zones && lifted_none && pass || fail "local names: mobile data: nothing forwarded, Unbound's own zones back ($(lifted_now))"
+calls_after "$_m" | grep -qFx 'unbound-control local_zone 168.192.in-addr.arpa. static' && pass \
+    || fail "local names: mobile data: 168.192.in-addr.arpa. answered by Unbound again"
+before 'unbound-control forward_remove +i 168.192.in-addr.arpa.' 'unbound-control local_zone 168.192.in-addr.arpa. static' \
+    && pass || fail "local names: mobile data: the forward goes before Unbound's own zone is back"
+calls_after "$_m" | grep -qFx 'unbound-control flush_zone lan.' && pass || fail "local names: mobile data: answers from the Wi-Fi's server flushed"
+# A VPN as the default network, or no network: nothing forwarded either.
+echo 'WIFI|VPN' > "$STUB_STATE/transport"; fp_change
+wait_for 10 new_log_has 'local names: off (VPN)' && no_zones && pass || fail "local names: VPN: nothing forwarded"
+rm -f "$STUB_STATE/transport"; echo none > "$STUB_STATE/default-network"; fp_change
+wait_for 10 new_log_has 'local names: off (no network)' && no_zones && pass || fail "local names: no network: nothing forwarded"
+# Back on Wi-Fi.
+rm -f "$STUB_STATE/default-network"; fp_change
+wait_for 10 eval 'zones_are 192.168.1.1 && lifted_all' && pass || fail "local names: back on Wi-Fi: forwarded again"
+# Other servers on the next network: forwarded to them, and what the last
+# ones answered is flushed.
+_m="$(calls_mark)"; log_mark="$(wc -l < "$D/log/module.log")"
+printf ' /192.168.2.1 ' > "$STUB_STATE/dns-servers"; fp_change
+wait_for 10 new_log_has 'local names: asking 192\.168\.2\.1 for lan\. ' && zones_are 192.168.2.1 && pass \
+    || fail "local names: new servers: forwarded to them"
+calls_after "$_m" | grep -qFx 'unbound-control flush_zone lan.' && pass || fail "local names: new servers: the old ones' answers flushed"
+calls_after "$_m" | grep -q '^unbound-control local_zone' && fail "local names: new servers: what is lifted stays lifted" || pass
+lifted_all && pass || fail "local names: new servers: Unbound's own zones still lifted"
+assert_eq "local names: no reload or restart for any network change" 0 "$(reloads_since "$_m0")"
+# The same network: not read again (no process on a pass for it).
+sleep 3
+_m="$(calls_mark)"; sleep 3
+calls_after "$_m" | grep -q '^dumpsys' && fail "local names: the network not read again while the addresses stay" || pass
+# Unbound exits in the middle of a change: nothing more is asked of it, so
+# its restart is not held up, and the next one gets every zone.
+_m="$(calls_mark)"; _ub="$(cat "$STUB_STATE/unbound.pid")"
+echo 20.172.in-addr.arpa. > "$STUB_STATE/dies-at"
+printf ' /192.168.3.1 ' > "$STUB_STATE/dns-servers"; fp_change
+wait_for 15 eval 'new_ub && zones_are 192.168.3.1 && lifted_all' && pass \
+    || fail "local names: Unbound gone mid-change: the next one gets every zone"
+assert_eq "local names: Unbound gone mid-change: nothing more asked of it" "" \
+    "$(calls_after "$_m" | awk '/^unbound-control forward_add \+i 20\.172\.in-addr\.arpa\. / { on = 1; next }
+        on && /^dumpsys/ { exit } on' | grep '^unbound-control \(forward\|local_zone\|flush_zone\)')"
+printf ' /192.168.2.1 ' > "$STUB_STATE/dns-servers"; fp_change
+wait_for 10 zones_are 192.168.2.1 || fail "local names: back to the other servers"
+
+# A reload (settings, Clear DNS cache, a list update) or a restart drops
+# the forwards: made again without a network change.
+# again: the forwards made again since $_m, after that reload or restart.
+again() { calls_after "$_m" | grep -qFx 'unbound-control forward_add +i lan. 192.168.2.1' && zones_are 192.168.2.1 && lifted_all; }
+_ub="$(cat "$STUB_STATE/unbound.pid")"; _m="$(calls_mark)"
+assert_contains "local names: a settings reload" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
+wait_for 10 again && pass || fail "local names: forwarded again after a settings reload"
+assert_eq "local names: the same Unbound after a settings reload" "$_ub" "$(cat "$STUB_STATE/unbound.pid")"
+ctl settings-apply PREFETCH=1 >/dev/null; wait_for 10 zones_are 192.168.2.1
+_m="$(calls_mark)"
+assert_contains "local names: Clear DNS cache" '"ok":true' "$(ctl cache-clear)"
+wait_for 10 again && pass || fail "local names: forwarded again after Clear DNS cache"
+_m="$(calls_mark)"
+assert_ok "local names: a list update" ctl block-add ln-reload.example
+wait_for 10 again && pass || fail "local names: forwarded again after a list update"
+ctl block-remove ln-reload.example >/dev/null; wait_for 10 zones_are 192.168.2.1
+_m="$(calls_mark)"
+ctl restart >/dev/null
+wait_for 15 eval 'new_ub && again' && pass || fail "local names: forwarded again after a restart"
+
+# The switch: applied at once, without a reload or restart.
+_ub="$(cat "$STUB_STATE/unbound.pid")"; _m="$(calls_mark)"; log_mark="$(wc -l < "$D/log/module.log")"
+assert_contains "local names off: applied" '"applied":true' "$(ctl settings-apply LOCAL_NAMES=0)"
+wait_for 10 new_log_has 'local names: off (turned off in Settings)' && no_zones && lifted_none && pass \
+    || fail "local names off: nothing forwarded, Unbound's own zones back"
+assert_eq "local names off: no reload or restart" 0 "$(reloads_since "$_m")"
+assert_contains "local names off: kept" '"LOCAL_NAMES":"0"' "$(ctl settings | grep -o '"settings":{[^}]*}')"
+_m="$(calls_mark)"; log_mark="$(wc -l < "$D/log/module.log")"
+assert_contains "local names on: applied" '"applied":true' "$(ctl settings-apply LOCAL_NAMES=1)"
+wait_for 10 new_log_has 'local names: asking 192\.168\.2\.1 for lan\. ' && zones_are 192.168.2.1 && lifted_all && pass \
+    || fail "local names on: forwarded again"
+assert_eq "local names on: no reload or restart" 0 "$(reloads_since "$_m")"
+assert_eq "local names on: the same Unbound" "$_ub" "$(cat "$STUB_STATE/unbound.pid")"
+assert_eq "local names on: the default is not stored" "" "$(grep '^LOCAL_NAMES=' "$D/settings.conf")"
+_dg="$(ctl diag | grep '^local names:')"
+assert_contains "diag: local names, its servers and zones" \
+    "local names: asking 192.168.2.1 for lan. home.arpa. internal. home. localdomain. 10.in-addr.arpa. 16.172.in-addr.arpa." "$_dg"
+assert_contains "diag: local names, to the last zone" "31.172.in-addr.arpa. 168.192.in-addr.arpa. d.f.ip6.arpa." "$_dg"
+
+# Announced domains: only plain names of up to four labels, never arpa,
+# and only once Unbound proves with DNSSEC that they do not exist on the
+# internet (the fake dropexec answers prove.NAME, else "3 0": not proven).
+echo '0 1' > "$STUB_STATE/prove.com"; echo '0 1' > "$STUB_STATE/prove.google.com"
+for _n in arpa 'x;y' a.b.c.d.e; do echo '3 1' > "$STUB_STATE/prove.$_n"; done
+_m="$(calls_mark)"
+echo 101 > "$STUB_STATE/default-network"; echo 'com,google.com arpa x;y a.b.c.d.e Lan' > "$STUB_STATE/domains"; fp_change
+wait_for 10 eval '[ "$(calls_after "$_m" | grep -c "^dropexec prove ")" -ge 2 ]' || fail "announced: asked about"
+sleep 3
+zones_are 192.168.2.1 && pass || fail "announced com, google.com, arpa, x;y, a.b.c.d.e: none forwarded ($(zones_now | grep -v 'arpa' | tr '\n' '|'))"
+assert_eq "announced: only plain names, not arpa nor local already, asked about, once" "com google.com" "$(proved_since)"
+echo '3 1' > "$STUB_STATE/prove.fritz.box"
+_m="$(calls_mark)"; log_mark="$(wc -l < "$D/log/module.log")"; ln_extra=fritz.box.
+echo 102 > "$STUB_STATE/default-network"; echo fritz.box > "$STUB_STATE/domains"; fp_change
+wait_for 10 new_log_has 'local names: asking 192\.168\.2\.1 for .*fritz\.box\.' && zones_are 192.168.2.1 && pass \
+    || fail "announced fritz.box, proven not to exist: forwarded ($(zones_now | grep -v 'arpa' | tr '\n' '|'))"
+assert_eq "announced: asked through Unbound, as the download user" "fritz.box" "$(proved_since)"
+calls_after "$_m" | grep -qFx 'unbound-control flush_zone fritz.box.' && pass || fail "announced: its answers flushed"
+calls_after "$_m" | grep -q '^unbound-control local_zone_remove fritz' && fail "announced: nothing of Unbound's own lifted for it" || pass
+assert_contains "diag: the announced domain" "announced: fritz.box (forwarded)" "$(ctl diag | grep '^local names:')"
+echo '3 0' > "$STUB_STATE/prove.fritz.box"; _p="$(proves fritz.box)"; ln_extra=""
+echo 103 > "$STUB_STATE/default-network"; fp_change
+wait_for 10 eval '[ "$(proves fritz.box)" -gt "$_p" ] && zones_are 192.168.2.1' && pass \
+    || fail "announced fritz.box, not proven: not forwarded ($(zones_now | grep -v 'arpa' | tr '\n' '|'))"
+# The answer is kept for the network: new addresses on it do not ask again;
+# another network does.
+_p="$(proves fritz.box)"; echo '3 1' > "$STUB_STATE/prove.fritz.box"
+fp_change; sleep 3
+assert_eq "announced: the same network, new addresses: not asked again" "$_p" "$(proves fritz.box)"
+zones_are 192.168.2.1 && pass || fail "announced: the same network: still not forwarded"
+ln_extra=fritz.box.
+echo 104 > "$STUB_STATE/default-network"; fp_change
+wait_for 10 zones_are 192.168.2.1 && pass || fail "announced: another network: asked again, and forwarded"
+assert_eq "announced: asked once for it" "$((_p + 1))" "$(proves fritz.box)"
+# DNSSEC off: no announced domain, the fixed names still.
+_m="$(calls_mark)"; ln_extra=""
+assert_contains "announced, DNSSEC off: applied" '"applied":true' "$(ctl settings-apply DNSSEC=0)"
+wait_for 10 zones_are 192.168.2.1 && pass || fail "announced, DNSSEC off: not forwarded"
+echo 105 > "$STUB_STATE/default-network"; fp_change; sleep 3
+assert_eq "announced, DNSSEC off: nothing asked about" "" "$(proved_since)"
+zones_are 192.168.2.1 && pass || fail "announced, DNSSEC off: the fixed names still forwarded"
+ln_extra=fritz.box.; log_mark="$(wc -l < "$D/log/module.log")"
+ctl settings-apply DNSSEC=1 >/dev/null
+wait_for 10 new_log_has 'local names: asking 192\.168\.2\.1 for .*fritz\.box\.' && zones_are 192.168.2.1 && pass \
+    || fail "announced, DNSSEC on again: forwarded"
+
+# Rebind protection: the local names may answer with local addresses, the
+# fixed ones whatever the switch says, the announced one once forwarded.
+_m="$(calls_mark)"
+ctl settings-apply REBIND_PROTECT=1 >/dev/null
+_o="$(cat "$D/options.conf")"
+for _n in lan home.arpa internal home localdomain fritz.box; do
+    assert_contains "rebind: $_n may answer with local addresses" "private-domain: \"$_n\"" "$_o"
+done
+wait_for 10 zones_are 192.168.2.1 || fail "rebind: forwarded again after the reload"
+sleep 2
+assert_eq "rebind on: one reload, the setting's" 1 "$(reloads_since "$_m")"
+# A domain options.conf does not have yet: written, and Unbound reloaded
+# once for it.
+echo '3 1' > "$STUB_STATE/prove.speedport.ip"
+_m="$(calls_mark)"; ln_extra=speedport.ip.
+echo 106 > "$STUB_STATE/default-network"; echo speedport.ip > "$STUB_STATE/domains"; fp_change
+wait_for 10 eval 'grep -qF "private-domain: \"speedport.ip\"" "$D/options.conf" && zones_are 192.168.2.1 && lifted_all' && pass \
+    || fail "rebind: the network's domain may answer with local addresses, and is forwarded"
+sleep 3
+assert_eq "rebind: Unbound reloaded once for it, keeping its cache" "unbound-control reload_keep_cache" \
+    "$(calls_after "$_m" | grep '^unbound-control \(reload\|reload_keep_cache\|stop\)$')"
+assert_eq "rebind: asked about once" "speedport.ip" "$(proved_since)"
+ctl settings-apply LOCAL_NAMES=0 PREFETCH=0 >/dev/null      # options.conf written again
+_o="$(cat "$D/options.conf")"
+for _n in lan home.arpa internal home localdomain; do
+    assert_contains "rebind, local names off: $_n" "private-domain: \"$_n\"" "$_o"
+done
+ctl settings-apply LOCAL_NAMES=1 PREFETCH=1 REBIND_PROTECT=0 >/dev/null
+assert_not_contains "rebind off: no private-domain" "private-domain" "$(cat "$D/options.conf")"
+wait_for 10 zones_are 192.168.2.1 || fail "rebind off: forwarded"
+
+# Maintenance passes (every 2 s here) read the network again, without
+# asking about its domain again: a switch to mobile data that kept every
+# address is found then.
+export UNBOUND_MAINT=2
+ln_daemon
+wait_for 10 zones_are 192.168.2.1 || fail "maintenance: forwarded"
+_p="$(proves speedport.ip)"; _m="$(calls_mark)"; sleep 5
+assert_eq "maintenance: the network's domain not asked about again" "$_p" "$(proves speedport.ip)"
+[ "$(calls_after "$_m" | grep -c '^dumpsys')" -ge 2 ] && pass || fail "maintenance: the network read again"
+echo CELLULAR > "$STUB_STATE/transport"
+wait_for 6 no_zones && pass || fail "maintenance: a switch to mobile data without new addresses found"
+rm -f "$STUB_STATE/transport"
+wait_for 6 zones_are 192.168.2.1 || fail "maintenance: back on Wi-Fi"
+ctl settings-apply LOCAL_NAMES=0 >/dev/null
+wait_for 6 no_zones || fail "maintenance: off"
+sleep 1; _m="$(calls_mark)"; sleep 5
+calls_after "$_m" | grep -q '^dumpsys' && fail "maintenance: off, the network is not read" || pass
+ctl settings-apply LOCAL_NAMES=1 >/dev/null
+wait_for 6 zones_are 192.168.2.1 || fail "maintenance: on again"
+unset UNBOUND_MAINT
+
+# The network DNS fallback forwards everything to the same servers. The
+# local zones stay as they are, and switching back leaves them alone; an
+# announced domain is not forwarded while in it, nor asked about.
+export UNBOUND_HEALTH=1 UNBOUND_HEALTH_RETRY=1
+rm -f "$STUB_STATE/domains"; ln_extra=""
+into_fallback
+zones_are 10.0.2.3 10.0.2.4 && pass || fail "fallback: the local zones go to the network's servers ($(zones_now | head -n 2 | tr '\n' '|'))"
+in_net && pass || fail "fallback: the root forwarded as before"
+_z="$(zones_now)"; _m="$(calls_mark)"
+echo 3 > "$STUB_STATE/probe"; ctl redirect on >/dev/null
+wait_for 10 eval '[ -z "$(netdns)" ] && not_bypassed' || fail "fallback over (local names)"
+[ ! -e "$STUB_STATE/ub.forward" ] && pass || fail "fallback over: the root forward gone, as before"
+assert_eq "fallback over: the local zones as they were" "$_z" "$(zones_now)"
+calls_after "$_m" | grep -q '^unbound-control forward_remove +i [^.]' && fail "fallback over: no local zone touched" || pass
+echo fritz.box > "$STUB_STATE/domains"; echo 107 > "$STUB_STATE/default-network"
+into_fallback
+wait_for 10 zones_are 10.0.2.3 10.0.2.4 && pass || fail "fallback: the announced domain not forwarded in it"
+_m="$(calls_mark)"
+echo 108 > "$STUB_STATE/default-network"; fp_change; sleep 3
+in_fallback && pass || fail "fallback: still in it on the next network"
+assert_eq "fallback: nothing asked about in it" "" "$(proved_since)"
+echo 3 > "$STUB_STATE/probe"; ctl redirect on >/dev/null
+wait_for 10 eval '[ -z "$(netdns)" ] && not_bypassed' || fail "fallback over (announced)"
+ln_extra=fritz.box.
+wait_for 10 zones_are 10.0.2.3 10.0.2.4 && pass || fail "fallback over: the announced domain asked about, and forwarded"
+assert_eq "fallback over: asked about once" "fritz.box" "$(proved_since)"
+ctl stop >/dev/null
+unset UNBOUND_HEALTH UNBOUND_HEALTH_RETRY
+rm -f "$STUB_STATE/dns-servers" "$STUB_STATE/transport" "$STUB_STATE/domains" "$STUB_STATE/default-network" \
+    "$STUB_STATE"/prove.* "$STUB_STATE/ub.health"
+echo 3 > "$STUB_STATE/probe"; ln_extra=""
+cp "$TMP/fib_trie.ln" "$TMP/fib_trie"; rm -f "$TMP/fib_trie.ln"
 
 # --- daemon: status in the module list ----------------------------------------------
 # "Starting" until Unbound answers. What ctl.sh changes shows at once, not
@@ -1857,7 +2126,8 @@ grep -q '^msg ' "$TMP/cache.keep" && pass || fail "fallback: a saved cache to ke
 ctl stop >/dev/null
 cmp -s "$TMP/cache.keep" "$D/run/cache.dump" && pass || fail "fallback: nothing saved"
 unset UNBOUND_HEALTH UNBOUND_HEALTH_RETRY
-echo 3 > "$STUB_STATE/probe"; rm -f "$STUB_STATE/ub.health"
+# No network DNS servers listed from here on: nothing for the local names.
+echo 3 > "$STUB_STATE/probe"; rm -f "$STUB_STATE/ub.health" "$STUB_STATE/dns-servers"
 # A crash: the next start loads the last periodic save.
 log_mark="$(wc -l < "$D/log/module.log")"
 UNBOUND_MAINT=2 UNBOUND_CACHE_SAVE=1 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &

@@ -356,18 +356,21 @@ _do_settings_apply() {
         [ "$(opt LOG_BLOCKED)" = 1 ] && blocked_fold ;;
     esac
     # Only read by the supervisor and this script, or set on the running
-    # Unbound with unbound-control (LOG_BLOCKED): saved without a reload.
-    _sup_only=1; _lb=0
+    # Unbound with unbound-control (LOG_BLOCKED; LOCAL_NAMES, by the
+    # supervisor, woken for it): saved without a reload.
+    _sup_only=1; _lb=0; _ln=0
     for _kv in "$@"; do
         case "${_kv%%=*}" in
             NOTIFY|CACHE_KEEP) ;;
             LOG_BLOCKED) _lb=1 ;;
+            LOCAL_NAMES) _ln=1 ;;
             *) _sup_only=0 ;;
         esac
     done
     if [ "$_sup_only" = 1 ]; then
         for _kv in "$@"; do _setting_save "${_kv%%=*}" "${_kv#*=}"; done
         [ "$(opt CACHE_KEEP)" = 1 ] || cache_forget
+        [ "$_ln" = 1 ] && wake_daemon
         _lbok=true
         if [ "$_lb" = 1 ]; then
             write_options_conf
@@ -554,6 +557,7 @@ cmd_diag() {
     _sec "networks and their DNS servers"
     dumpsys connectivity 2>/dev/null | grep -oE 'ni\{[A-Z_]+[^}]*\}|InterfaceName: [^ ]+|DnsAddresses: \[[^]]*\]|PrivateDnsServerName: [^ ]+|UsePrivateDns: [a-z]+' | head -n 40
     echo "private_dns_mode: $(settings get global private_dns_mode 2>/dev/null)"
+    localnames_info
     _sec "NAT64 / 464XLAT (IPv6-only networks)"
     dumpsys connectivity 2>/dev/null | grep -oE 'Nat64Prefix: [^ ]+|v4-[a-z0-9_]+' | sort -u
     ip -4 addr 2>/dev/null | grep -E '^[0-9]+: v4-|inet 192\.0\.0\.' 
@@ -586,6 +590,7 @@ _do_cache_clear() {
     stats_bank
     ubctl reload >/dev/null 2>&1 || die "Unbound did not reload"
     netdns_reloaded
+    localnames_reloaded
     cache_forget                        # nor does the saved one come back
     rm -f "$RUN/cache.max"
     log "cache: cleared"

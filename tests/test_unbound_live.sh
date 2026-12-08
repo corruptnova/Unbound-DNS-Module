@@ -49,6 +49,7 @@ printf 'B ads.example.com\nA ok.ads.example.com\nB other.test\n' | lists_merge "
 export UNBOUND_DATA="$T" UNBOUND_MODDIR="$REPO_DIR/module"
 . "$LIB_DIR/common.sh"
 . "$LIB_DIR/settings.sh"
+. "$LIB_DIR/localnames.sh"                  # options.conf names the local zones
 for b in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt; do
     [ -s "$b" ] && cp "$b" "$T/ca.pem" && break
 done
@@ -178,6 +179,7 @@ server:
     local-data: "net.example.com. A 192.0.2.7"
     local-data: "short.example.com. 100 IN A 192.0.2.8"
     local-data: "printer.lan. A 192.168.1.50"
+    local-data: "printer.corp. A 192.168.1.51"
     local-data: "50.1.168.192.in-addr.arpa. PTR printer.lan."
 EOF
 "$UNBOUND" -d -c "$TMP/net.conf" > "$TMP/net.out" 2>&1 &
@@ -259,28 +261,30 @@ ubctl flush_zone lan. >/dev/null
 ubctl flush_zone 168.192.in-addr.arpa. >/dev/null
 assert_eq "live: private reverse answered by Unbound again" "" "$(q +short -x 192.168.1.50)"
 # Rebind protection strips a private address from an answer, unless the zone
-# is a private-domain. Unbound 1.19.2: "set_option private-domain: lan" says
+# is a private-domain. Unbound 1.19.2: "set_option private-domain: corp" says
 # ok but changes nothing at run time (the answer stays stripped), so the
 # module must put private-domain in options.conf. Printed below, not asserted
-# (other versions may differ).
-ub_lan() {
-    ubctl forward_add +i lan. "127.0.0.1@$((PORT + 1))" >/dev/null
-    ubctl flush_zone lan. >/dev/null
-    q +short printer.lan A
+# (other versions may differ). corp is a name the module does not name; it
+# names lan and the other fixed zones (localnames.sh) whenever rebind
+# protection is on.
+ub_ask() {      # ZONE: forwarded to the network's server, printer.ZONE asked
+    ubctl forward_add +i "$1." "127.0.0.1@$((PORT + 1))" >/dev/null
+    ubctl flush_zone "$1." >/dev/null
+    q +short "printer.$1" A
 }
 render_live REBIND_PROTECT=1; reload_unbound
-assert_eq "live: rebind protection strips a private answer" "" "$(ub_lan)"
-ubctl forward_remove +i lan. >/dev/null
+assert_eq "live: rebind protection strips a private answer" "" "$(ub_ask corp)"
+assert_eq "live: the module's options.conf lets the local names through" 192.168.1.50 "$(ub_ask lan)"
+ubctl forward_remove +i corp. >/dev/null
 cp "$T/custom.conf" "$TMP/custom.keep"
-printf 'server:\n    private-domain: "lan"\n' >> "$T/custom.conf"
+printf 'server:\n    private-domain: "corp"\n' >> "$T/custom.conf"
 reload_unbound
-assert_eq "live: private-domain in the config lets it through" 192.168.1.50 "$(ub_lan)"
-ubctl forward_remove +i lan. >/dev/null
+assert_eq "live: private-domain in the config lets it through" 192.168.1.51 "$(ub_ask corp)"
+ubctl forward_remove +i corp. >/dev/null
 cp "$TMP/custom.keep" "$T/custom.conf"; reload_unbound
-_so="$(ubctl set_option private-domain: lan 2>&1)"
-echo "note: set_option private-domain: lan said '$_so'; the answer is then '$(ub_lan)' (empty: no effect)"
-ubctl forward_remove +i lan. >/dev/null
-ubctl flush_zone lan. >/dev/null
+_so="$(ubctl set_option private-domain: corp 2>&1)"
+echo "note: set_option private-domain: corp said '$_so'; the answer is then '$(ub_ask corp)' (empty: no effect)"
+for z in corp. lan.; do ubctl forward_remove +i "$z" >/dev/null; ubctl flush_zone "$z" >/dev/null; done
 render_live; reload_unbound
 [ -z "$(ubctl list_forwards)" ] && pass || fail "live: no forwards left after the local-names checks"
 kill "$NET"; wait "$NET" 2>/dev/null
