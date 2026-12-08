@@ -20,6 +20,9 @@ release is published whenever Unbound or one of its libraries updates.
 - **Wi-Fi that blocks outside DNS** (some hotels, schools, offices): Unbound
   asks the network's own DNS servers instead and keeps blocking, without
   DNSSEC, until it can resolve on its own again.
+- **Names on your own network** (`printer.lan`, `nas.home.arpa`) go to the
+  Wi-Fi's own DNS server, only while on Wi-Fi or Ethernet and only for names
+  that can't exist on the internet.
 - **Cache kept across restarts and reboots.**
 - **Blocked lookups:** optionally see which names were blocked (off by default).
 - **Wi-Fi login pages and IPv6-only carriers** keep working.
@@ -55,7 +58,8 @@ need a WebUI host app such as KsuWebUI or MMRL.
     update or reset the trust anchor.
   - **Privacy and security:** query-name minimisation; DNS-rebinding
     protection (no private addresses in answers from the internet).
-  - **Network and blocking:** use IPv6 to reach DNS servers; fall back to
+  - **Network and blocking:** use IPv6 to reach DNS servers; ask the
+    network for local names; fall back to
     the network's DNS (off: DNS fails on such Wi-Fi until Unbound can
     resolve); notify about lasting problems; what blocked names answer ("no
     such domain" or 0.0.0.0); log level.

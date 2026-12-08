@@ -104,6 +104,25 @@ too, the redirect is held off, so apps use the network's DNS without
 blocking. With the fallback setting off, DNS fails on such a network until
 Unbound can resolve.
 
+**Local network names.** With `LOCAL_NAMES=1`, on Wi-Fi or Ethernet (not
+VPN), the supervisor sends the local zones (`lan.`, `home.arpa.`,
+`internal.`, `home.`, `localdomain.` and the private reverse zones) to the
+network's DNS servers (`lib/localnames.sh`, at most four of them). It
+does this at runtime with `unbound-control forward_add`, so changing the
+setting never reloads Unbound. Unbound's own `home.arpa.` and private
+reverse zones would answer first, so they are lifted (`local_zone_remove`, put back with `local_zone ... static`)
+while the forward is there. The order is fail-closed: forward first, then
+lift; put the zones back before the forward goes. What is applied is kept
+in `run/localnames`, and the supervisor redoes it after a reload, which
+drops it. A domain the network announces (DHCP domain) is forwarded too,
+only if `dropexec prove` asks the running Unbound and gets NXDOMAIN with
+the AD bit: DNSSEC then proves the name does not exist publicly. Each
+change flushes the local zones from the cache. A zone of your own in
+`custom.conf` for one of these names is left alone. With rebind protection
+on, `options.conf` lists each zone as `private-domain` so the answers are
+let through; they are lines in `options.conf` because `unbound-control
+set_option private-domain` has no effect while Unbound runs.
+
 **Blocklists.** Lists are downloaded, parsed (`lib/blocklist.awk`) and
 merged (`lib/merge.awk`) into `blocklist.conf`, which Unbound reloads,
 keeping its cache. The last blocklist Unbound loaded is kept; a new one it

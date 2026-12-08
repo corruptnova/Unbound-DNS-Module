@@ -120,6 +120,11 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     recording" otherwise; both open the Blocked lookups page.
 23. **Release r17** (`7ee6350`): the version bump came in PR #11; the
     `release` workflow was started on main once the owner merged it.
+24. **Local network names** (design and plan `2026-12-07-local-network-names*`):
+    setting `LOCAL_NAMES`; `module/lib/localnames.sh` forwards the local
+    zones to the network's DNS on Wi-Fi/Ethernet at runtime; state in
+    `run/localnames`; `ctl.sh diag` prints a `local names:` line; WebUI
+    switch; an emulator stage turns Wi-Fi off and on. Not yet released.
 
 ## What is left
 
@@ -224,9 +229,7 @@ as new:
 ### Next up (the owner's choice, 2026-12-07)
 
 In this order; each goes through a design the owner reviews first.
-1. **Local network names** (`*.lan`, `home.arpa`, the network's own domain,
-   private reverse zones) sent to the router; can reuse `netdns_read`.
-2. **Hardening:** `unwanted-reply-threshold` in `module/conf/unbound.conf`;
+1. **Hardening:** `unwanted-reply-threshold` in `module/conf/unbound.conf`;
    honour CAs disabled in Android settings (`/data/misc/user/0/cacerts-removed`)
    in `ca_bundle`; resource limits for curl and `unbound-anchor` in
    `src/dropexec.c`; build provenance attestations for releases.
@@ -337,7 +340,9 @@ has `::1`, as on CI), and the WebUI test passes.
   `cache.dump` (first line `# unbound VERSION saved EPOCH`) and
   `cache.loaded` (the pid whose start loaded it; only that one saves);
   `blocked.pos` (how far the supervisor has read `log/unbound.log` for the
-  blocked-lookups tally, which is `log/blocked`).
+  blocked-lookups tally, which is `log/blocked`); `localnames` (what is
+  forwarded to the network's DNS: servers, zones, announced domains and the
+  reason when off) and `localnames.reload`.
 - Switching upstream at runtime: `upstream_network` =
   `forward_add +i . ADDRS` + `set_option val-permissive-mode: yes`;
   `upstream_restore` = `forward_remove +i .` (recursive) or
@@ -349,6 +354,10 @@ has `::1`, as on CI), and the WebUI test passes.
   `CACHE_KEEP` (default 1) are read only by the supervisor and `ctl.sh`,
   so changing them does not touch Unbound. `LOG_BLOCKED` (default 0) is
   applied with `unbound-control set_option log-local-actions`, no reload.
+  `LOCAL_NAMES` (default 1) is applied at runtime by
+  `module/lib/localnames.sh` (`forward_add` for the local zones, Unbound's
+  own `home.arpa.` and private reverse zones lifted meanwhile), also
+  without a reload; see "Local network names" in `docs/DEVELOPMENT.md`.
 - Blocklists: `module/lib/blocklist.awk` parses any list format to
   `B`/`A` lines; `lists_merge` (`module/lib/lists.sh`) and
   `module/lib/merge.awk` dedupe across lists, drop subdomains of blocked
