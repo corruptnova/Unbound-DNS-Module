@@ -7,7 +7,9 @@
 # Android says there is no default network) and _nd_dns (at most four,
 # space-separated, in Android's order). IPv6 servers only when Unbound may
 # use IPv6 (ipv6_upstream), never link-local ones. Returns 0 when there is
-# at least one.
+# at least one. Also sets _nd_lan (1 when its transports include WIFI or
+# ETHERNET and not VPN), _nd_vpn (1 when they include VPN) and _nd_domains
+# (the domains it announces, space-separated; Android prints "null" for none).
 #
 # Android lists each network as one line, "NetworkAgentInfo{network{100} ...
 # ni{WIFI CONNECTED extra: "<Wi-Fi name>"} ... lp{{... DnsAddresses: [
@@ -17,9 +19,13 @@
 # with that text in it is not read as them. One that has " lp{" in it too
 # could set its own network's servers, which whoever runs that network sets
 # anyway; its 32 bytes are too few to also pass for another network's line
-# and name a server.
+# and name a server. The transports come from the same line's last
+# " nc{[ Transports: ... ]" and the domains from "Domains:" inside the link,
+# before the last " nc{": nothing before " lp{" is read as either, and the
+# domains (a VPN app sets its own) are not read as the transports. Text
+# Android prints inside nc{} after the transports could still pass for them.
 netdns_read() {
-    _nd_net=""; _nd_none=0; _nd_dns=""; _nd_list=""; _nd_n=0; _nd_seen=0
+    _nd_net=""; _nd_none=0; _nd_dns=""; _nd_list=""; _nd_n=0; _nd_seen=0; _nd_lan=0; _nd_vpn=0; _nd_domains=""
     _nd_out="$(dumpsys connectivity 2>/dev/null | sed -n \
         -e 's/^[[:space:]]*Active default network:[[:space:]]*/adn /p' \
         -e '/ lp{/s/^/nai /p')"
@@ -43,6 +49,36 @@ EOT
         _nd_id="${_nd_l%%" lp{"*}"; _nd_id="${_nd_id#*"network{"}"; _nd_id="${_nd_id%%"}"*}"
         [ "$_nd_id" = "$_nd_net" ] || continue
         _nd_l="${_nd_l#*" lp{"}"
+        _nd_lp="${_nd_l%" nc{"*}"
+        # Split without expanding: a domain of "*" is text, not file names.
+        case "$-" in *f*) _nd_nog=1 ;; *) _nd_nog=0; set -f ;; esac
+        case "$_nd_lp" in
+            *" Domains: "*)
+                _nd_dom="${_nd_lp#*" Domains: "}"
+                _nd_dom="${_nd_dom%%" MTU:"*}"; _nd_dom="${_nd_dom%%" Routes:"*}"
+                _nd_dom="${_nd_dom%%" TcpBufferSizes:"*}"; _nd_dom="${_nd_dom%%" Stacked:"*}"
+                _nd_dom="${_nd_dom%%"}"*}"
+                while :; do case "$_nd_dom" in *,*) _nd_dom="${_nd_dom%%,*} ${_nd_dom#*,}" ;; *) break ;; esac; done
+                for _nd_t in $_nd_dom; do
+                    [ "$_nd_t" = null ] || _nd_domains="$_nd_domains $_nd_t"
+                done
+                _nd_domains="${_nd_domains# }" ;;
+        esac
+        case "$_nd_l" in
+            *" nc{[ Transports: "*)
+                _nd_tr="${_nd_l##*" nc{[ Transports: "}"; _nd_tr="${_nd_tr%%"]"*}"
+                _nd_vpn=0; _nd_wired=0
+                _nd_tr="$_nd_tr|"
+                while [ -n "$_nd_tr" ]; do
+                    _nd_t="${_nd_tr%%|*}"; _nd_tr="${_nd_tr#*|}"
+                    # "WIFI|VPN Capabilities: ..." or "WIFI VPN": words up to the capabilities.
+                    for _nd_w in $_nd_t; do
+                        case "$_nd_w" in *:) break 2 ;; VPN) _nd_vpn=1 ;; WIFI|ETHERNET) _nd_wired=1 ;; esac
+                    done
+                done
+                [ "$_nd_wired" = 1 ] && [ "$_nd_vpn" = 0 ] && _nd_lan=1 ;;
+        esac
+        [ "$_nd_nog" = 1 ] || set +f
         case "$_nd_l" in *" DnsAddresses: ["*) ;; *) break ;; esac
         _nd_l="${_nd_l#*" DnsAddresses: ["}"
         _nd_list="${_nd_l%%"]"*}"
@@ -121,13 +157,55 @@ custom_sets_root() {
         END { exit !found }' "$DATA/custom.conf"
 }
 
+# custom_zones: the zones the custom.conf in use sets up itself, lowercase
+# with a final dot, space-separated, each with a space before it: the name
+# of a forward or stub zone, a local-zone and a domain-insecure. Read as
+# custom_sets_root does: comments and quoted text do not count, and a
+# refused custom.conf is not in use.
+custom_zones() {
+    [ -f "$DATA/custom.conf" ] && [ -z "$(custom_locked "$DATA/custom.conf")" ] || return 0
+    LC_ALL=C awk '
+        function word(w, quoted) {
+            if (!quoted && w ~ /:$/) {
+                k = tolower(w); nv = 0
+                if (k == "forward-zone:" || k == "stub-zone:") zone = 1
+                else if (k ~ /^(server|remote-control|auth-zone|view|rpz|python|dynlib|cachedb|dnstap|dnscrypt|ipset):$/) zone = 0
+                return
+            }
+            nv++
+            if ((k == "name:" && zone) || k == "domain-insecure:" || (k == "local-zone:" && nv == 1)) {
+                w = tolower(w); sub(/\.$/, "", w)
+                if (w != "") out = out " " w "."
+            }
+        }
+        {
+            t = ""; q = ""
+            for (i = 1; i <= length($0); i++) {
+                c = substr($0, i, 1)
+                if (q != "") {
+                    if (c == q) { word(t, 1); t = ""; q = "" } else t = t c
+                    continue
+                }
+                if (c == "#") break
+                if (c == "\"" || c == "\047") { if (t != "") word(t, 0); t = ""; q = c; continue }
+                if (c == " " || c == "\t" || c == "\r") { if (t != "") word(t, 0); t = ""; continue }
+                t = t c
+                if (c == ":" && t ~ /^[A-Za-z][A-Za-z0-9-]*:$/) { word(t, 0); t = "" }
+            }
+            if (t != "") word(t, 0)
+        }
+        END { print out }' "$DATA/custom.conf"
+}
+
 # upstream_restore: back to the upstream the settings name: recursive, or
 # DNS-over-TLS to the configured servers, and DNSSEC as set. Then the
 # answers from the network's servers are dropped from the cache, so none
 # outlive the fallback. Returns 0 only if Unbound took the switch back.
 # Where custom.conf sets these for the root itself, Unbound reads its files
 # again instead, which puts back exactly what they say and empties the
-# cache too; it also reads the blocklist again, so only then.
+# cache too; it also reads the blocklist again, so only then. The local
+# zones' forwards (localnames.sh) are left alone; a reload drops them, and
+# the supervisor makes them again (localnames_reloaded).
 upstream_restore() {
     if custom_sets_root; then
         write_main_conf

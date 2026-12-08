@@ -41,9 +41,17 @@
  *       that carries the query's id and question counts. The module asks
  *       the local Unbound this way to find out whether it can resolve.
  *
+ *   dropexec prove UID GID GROUPS PORT NAME SECONDS
+ *       Like probe, but ask for the SOA record of NAME with the AD bit set
+ *       in the query (RFC 6840: a client sets it to ask for it in the reply)
+ *       and print "RCODE AD": the response code and 1 if the answer carries
+ *       the AD bit (the resolver validated it with DNSSEC), else 0. "3 1"
+ *       means the resolver proved that NAME does not exist. Same waiting,
+ *       matching and exit status as probe.
+ *
  * Exit status: 0 done, 125 file refused (read), not everything removed
- * (clear) or no answer (probe), 126 bad use or setup error, 127 PROG could
- * not be run.
+ * (clear) or no answer (probe, prove), 126 bad use or setup error, 127 PROG
+ * could not be run.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -445,7 +453,10 @@ static long long now_ms(void)
 
 #define PROBE_RESEND_MS 1000
 
-static int do_probe(char **a)  /* UID GID GROUPS PORT NAME SECONDS */
+/* For probe and prove, a holding UID GID GROUPS PORT NAME SECONDS: ask for
+ * qtype records of NAME, with the AD bit in the query if ad, and print the
+ * answer's response code (and its AD bit if ad). */
+static int ask(char **a, unsigned short qtype, int ad)
 {
     unsigned long port = number(a[3], 65535), secs = number(a[5], 60);
     unsigned char q[12 + 255 + 4], r[4096];
@@ -468,8 +479,11 @@ static int do_probe(char **a)  /* UID GID GROUPS PORT NAME SECONDS */
     q[0] = (unsigned char)(qid >> 8);
     q[1] = (unsigned char)qid;
     q[2] = 0x01;                        /* RD: recursion desired */
+    if (ad)
+        q[3] = 0x20;                    /* AD: wants the answer's AD bit */
     q[5] = 1;                           /* one question */
-    q[qlen++] = 0; q[qlen++] = 1;       /* type A */
+    q[qlen++] = (unsigned char)(qtype >> 8);
+    q[qlen++] = (unsigned char)qtype;
     q[qlen++] = 0; q[qlen++] = 1;       /* class IN */
 
     drop(a[0], a[1], a[2]);
@@ -526,9 +540,22 @@ static int do_probe(char **a)  /* UID GID GROUPS PORT NAME SECONDS */
         }
         if (i < qlen)
             continue;
-        printf("%d\n", r[3] & 0x0f);
+        if (ad)
+            printf("%d %d\n", r[3] & 0x0f, (r[3] >> 5) & 1);
+        else
+            printf("%d\n", r[3] & 0x0f);
         return 0;
     }
+}
+
+static int do_probe(char **a)  /* UID GID GROUPS PORT NAME SECONDS */
+{
+    return ask(a, 1, 0);                /* type A */
+}
+
+static int do_prove(char **a)  /* UID GID GROUPS PORT NAME SECONDS */
+{
+    return ask(a, 6, 1);                /* type SOA */
 }
 
 int main(int argc, char **argv)
@@ -541,10 +568,13 @@ int main(int argc, char **argv)
         return do_clear(argv + 2);
     if (argc == 8 && strcmp(argv[1], "probe") == 0)
         return do_probe(argv + 2);
+    if (argc == 8 && strcmp(argv[1], "prove") == 0)
+        return do_prove(argv + 2);
     fprintf(stderr,
             "usage: dropexec run UID GID GROUPS PROG [ARG...]\n"
             "       dropexec read UID GID DIR NAME MAX\n"
             "       dropexec clear UID GID DIR\n"
-            "       dropexec probe UID GID GROUPS PORT NAME SECONDS\n");
+            "       dropexec probe UID GID GROUPS PORT NAME SECONDS\n"
+            "       dropexec prove UID GID GROUPS PORT NAME SECONDS\n");
     return 126;
 }

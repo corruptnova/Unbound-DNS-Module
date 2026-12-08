@@ -6,7 +6,10 @@
 # port 5336 (the test Unbound) only while the fake test Unbound runs; on
 # 5335 while it forwards to the network's servers (ub.forward "+i ..."), with
 # the code in $STUB_STATE/probe-network (default 3). $STUB_STATE/probe-delay:
-# seconds each probe takes.
+# seconds each probe takes. "prove" prints $STUB_STATE/prove.NAME (NAME, the
+# 5th word after "prove") if that file exists, else "3 0"; with
+# $STUB_STATE/prove-dies, Unbound exits meanwhile and there is no answer
+# (once).
 echo "dropexec $*" >> "$STUB_STATE/calls.log"
 mode="$1"; shift
 case "$mode" in
@@ -34,5 +37,13 @@ case "$mode" in
         fi
         [ "$r" = none ] && { echo "dropexec: no answer" >&2; exit 125; }
         echo "$r" ;;
+    prove)
+        if [ -f "$STUB_STATE/prove-dies" ]; then
+            rm -f "$STUB_STATE/prove-dies"
+            kill "$(cat "$STUB_STATE/unbound.pid" 2>/dev/null)" 2>/dev/null
+            i=0; while [ -f "$STUB_STATE/unbound.pid" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+            echo "dropexec: no answer" >&2; exit 125
+        fi
+        cat "$STUB_STATE/prove.$5" 2>/dev/null || echo "3 0" ;;
     *) exit 126 ;;
 esac

@@ -120,7 +120,17 @@ for n in '' 'bad name' 'a..com' '.com' "$(printf '%064d' 0).com" 'a.com/x' 'a.co
     "$DX" probe 9999 9999 - 53 "$n" 1 >/dev/null 2>&1
     assert_eq "probe refuses the name '$n'" 126 "$?"
 done
+assert_fails "prove refuses uid 0" "$DX" prove 0 9999 - 53 example.com 1
+assert_fails "prove refuses port 0" "$DX" prove 9999 9999 - 0 example.com 1
+assert_fails "prove refuses 0 seconds" "$DX" prove 9999 9999 - 53 example.com 0
+assert_fails "prove refuses 61 seconds" "$DX" prove 9999 9999 - 53 example.com 61
+for n in '' 'bad name' 'a..com' '.com' "$(printf '%064d' 0).com" 'a.com/x' 'a.com..'; do
+    "$DX" prove 9999 9999 - 53 "$n" 1 >/dev/null 2>&1
+    assert_eq "prove refuses the name '$n'" 126 "$?"
+done
 PORT=53971
+"$DX" prove 9999 9999 3003 "$PORT" example.com 5 >/dev/null 2>&1
+assert_eq "prove: nothing listening is no answer" 125 "$?"
 "$DX" probe 9999 9999 3003 "$PORT" example.com 5 >/dev/null 2>&1
 assert_eq "probe: nothing listening is no answer" 125 "$?"
 if command -v python3 >/dev/null 2>&1; then
@@ -133,6 +143,11 @@ if command -v python3 >/dev/null 2>&1; then
     cat > "$TMP/responder.py" <<'EOF'
 import socket, sys
 port, mode, ready = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+# The answer's code and AD bit (default NXDOMAIN, no AD); where to write the
+# question's type, AD and RD bits as it arrived (default nowhere).
+rc = int(sys.argv[4]) if len(sys.argv) > 4 else 3
+ad = int(sys.argv[5]) if len(sys.argv) > 5 else 0
+seen = sys.argv[6] if len(sys.argv) > 6 else ''
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 s.bind(('127.0.0.1', port))
 open(ready, 'w').close()
@@ -151,23 +166,28 @@ for line in open('/proc/net/udp').read().splitlines()[1:]:
     if int(f[1].split(':')[1], 16) == peer[1]:
         uid = int(f[7])
 question = q[12:]
+if seen:
+    open(seen, 'w').write('%d %d %d\n' % (int.from_bytes(q[-4:-2], 'big'), (q[3] >> 5) & 1, q[2] & 1))
 def reply(qid, rcode, question):
-    return qid + bytes([0x81, 0x80 | rcode]) + b'\0\1\0\0\0\0\0\0' + question
+    return qid + bytes([0x81, 0x80 | (0x20 if ad else 0) | rcode]) + b'\0\1\0\0\0\0\0\0' + question
 s.sendto(reply(bytes([q[0] ^ 0xff, q[1]]), 0, question), peer)
 s.sendto(reply(q[:2], 0, question.replace(b'example', b'exbmple')), peer)
 s.sendto(q, peer)
-s.sendto(reply(q[:2], 3 if uid == 9999 else 2, question.upper()), peer)
+s.sendto(reply(q[:2], rc if uid == 9999 else 2, question.upper()), peer)
 EOF
     responder() {
         rm -f "$TMP/ready"
-        python3 "$TMP/responder.py" "$PORT" "$1" "$TMP/ready" &
+        python3 "$TMP/responder.py" "$PORT" "$1" "$TMP/ready" "${2:-3}" "${3:-0}" "${4:-}" &
         _r=$!; _i=0
         while [ ! -f "$TMP/ready" ] && [ $_i -lt 50 ]; do sleep 0.1; _i=$((_i + 1)); done
     }
-    responder answer
+    rm -f "$TMP/seen"
+    responder answer 3 0 "$TMP/seen"
     assert_eq "probe: the answer's code, as the user, ignoring replies that do not match" \
         3 "$("$DX" probe 9999 9999 3003 "$PORT" Www.Example.com 5 2>&1)"
     wait "$_r"
+    # probe and prove share the code that asks: probe's question stays as it was.
+    assert_eq "probe: asks type A (1) with AD clear and RD set" "1 0 1" "$(cat "$TMP/seen")"
     responder repeat
     _t0="$(date +%s)"
     assert_eq "probe: asks again until answered (Unbound drops a slow lookup's reply)" \
@@ -179,6 +199,26 @@ EOF
     "$DX" probe 9999 9999 3003 "$PORT" www.example.com 2 >/dev/null 2>&1
     assert_eq "probe: no answer within the time" 125 "$?"
     [ $(( $(date +%s) - _t0 )) -le 4 ] && pass || fail "probe waited longer than asked"
+    kill "$_r" 2>/dev/null; wait "$_r" 2>/dev/null
+    # prove: SOA with the AD bit set; prints "RCODE AD".
+    rm -f "$TMP/seen"
+    responder answer 3 1 "$TMP/seen"
+    assert_eq "prove: NXDOMAIN with AD is '3 1', as the user, ignoring replies that do not match" \
+        "3 1" "$("$DX" prove 9999 9999 3003 "$PORT" Www.Example.com 5 2>&1)"
+    wait "$_r"
+    assert_eq "prove: asks type SOA (6) with AD set and RD set" "6 1 1" "$(cat "$TMP/seen")"
+    responder answer 3 0
+    assert_eq "prove: NXDOMAIN without AD is '3 0'" "3 0" "$("$DX" prove 9999 9999 3003 "$PORT" www.example.com 5 2>&1)"
+    wait "$_r"
+    responder answer 0 1
+    assert_eq "prove: NOERROR with AD is '0 1'" "0 1" "$("$DX" prove 9999 9999 3003 "$PORT" www.example.com 5 2>&1)"
+    wait "$_r"
+    responder repeat 3 1
+    assert_eq "prove: asks again until answered" "3 1" "$("$DX" prove 9999 9999 3003 "$PORT" www.example.com 5 2>&1)"
+    kill "$_r" 2>/dev/null; wait "$_r" 2>/dev/null
+    responder silent
+    "$DX" prove 9999 9999 3003 "$PORT" www.example.com 2 >/dev/null 2>&1
+    assert_eq "prove: no answer within the time" 125 "$?"
     kill "$_r" 2>/dev/null; wait "$_r" 2>/dev/null
 else
     echo "note: no python3; probe answers are checked against Unbound in test_unbound_live.sh"

@@ -5,8 +5,11 @@
 FORWARDERS="$DATA/forwarders.list"     # custom DoT servers, "addr[@port]#tls-name"
 OPTIONS_CONF="$DATA/options.conf"
 CA_IN_CHROOT="$DATA/ca.pem"
+# Names that cannot exist on the internet: options.conf lets them answer
+# with local addresses, and the local names (localnames.sh) forward them.
+LOCAL_FIXED="lan. home.arpa. internal. home. localdomain."
 
-SETTING_KEYS="RESOLVER CACHE_SIZE CACHE_MIN_TTL CACHE_MAX_TTL PREFETCH SERVE_EXPIRED CACHE_KEEP THREADS DNSSEC DNSSEC_PERMISSIVE QNAME_MIN REBIND_PROTECT UPSTREAM_IPV6 BLOCK_ANSWER LOG_LEVEL NETWORK_FALLBACK NOTIFY LOG_BLOCKED"
+SETTING_KEYS="RESOLVER CACHE_SIZE CACHE_MIN_TTL CACHE_MAX_TTL PREFETCH SERVE_EXPIRED CACHE_KEEP THREADS DNSSEC DNSSEC_PERMISSIVE QNAME_MIN REBIND_PROTECT UPSTREAM_IPV6 BLOCK_ANSWER LOG_LEVEL NETWORK_FALLBACK NOTIFY LOG_BLOCKED LOCAL_NAMES"
 
 setting_default() {
     case "$1" in
@@ -14,7 +17,7 @@ setting_default() {
         CACHE_SIZE) echo medium ;;
         CACHE_MIN_TTL) echo 0 ;;
         CACHE_MAX_TTL) echo 86400 ;;
-        PREFETCH|SERVE_EXPIRED|CACHE_KEEP|DNSSEC|QNAME_MIN|UPSTREAM_IPV6|NETWORK_FALLBACK|NOTIFY) echo 1 ;;
+        PREFETCH|SERVE_EXPIRED|CACHE_KEEP|DNSSEC|QNAME_MIN|UPSTREAM_IPV6|NETWORK_FALLBACK|NOTIFY|LOCAL_NAMES) echo 1 ;;
         DNSSEC_PERMISSIVE|REBIND_PROTECT|LOG_BLOCKED) echo 0 ;;
         THREADS) echo 1 ;;
         BLOCK_ANSWER) echo nxdomain ;;
@@ -38,7 +41,7 @@ setting_valid() {
         CACHE_SIZE) case "$2" in small|medium|large) return 0 ;; esac ;;
         CACHE_MIN_TTL) num_in "$2" 0 3600 && return 0 ;;
         CACHE_MAX_TTL) num_in "$2" 60 604800 && return 0 ;;
-        PREFETCH|SERVE_EXPIRED|CACHE_KEEP|DNSSEC|DNSSEC_PERMISSIVE|QNAME_MIN|REBIND_PROTECT|UPSTREAM_IPV6|NETWORK_FALLBACK|NOTIFY|LOG_BLOCKED)
+        PREFETCH|SERVE_EXPIRED|CACHE_KEEP|DNSSEC|DNSSEC_PERMISSIVE|QNAME_MIN|REBIND_PROTECT|UPSTREAM_IPV6|NETWORK_FALLBACK|NOTIFY|LOG_BLOCKED|LOCAL_NAMES)
             case "$2" in 0|1) return 0 ;; esac ;;
         THREADS) num_in "$2" 1 4 && return 0 ;;
         BLOCK_ANSWER) case "$2" in nxdomain|null) return 0 ;; esac ;;
@@ -144,11 +147,20 @@ write_options_conf() {
             echo '    module-config: "iterator"'
         fi
         if [ "$(opt REBIND_PROTECT)" = 1 ]; then
-            for _n in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 \
+            for _wo_pa in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 \
                     fd00::/8 fe80::/10 ::ffff:0:0/96; do
-                echo "    private-address: $_n"
+                echo "    private-address: $_wo_pa"
+            done
+            # A domain the network announces may answer with local addresses
+            # once the local names (localnames.sh) forward it.
+            for _wo_pd in $(localnames_domains); do
+                echo "    private-domain: \"${_wo_pd%.}\""
             done
         fi
+        # The fixed names always may, so the switch needs no reload (not
+        # forwarded, they get no answer anyway), also when custom.conf sets
+        # private-address itself (without any, these lines do nothing).
+        for _wo_pd in $LOCAL_FIXED; do echo "    private-domain: \"${_wo_pd%.}\""; done
         if [ -s "$CA_IN_CHROOT" ]; then
             echo "    tls-cert-bundle: \"$CA_IN_CHROOT\""
         fi

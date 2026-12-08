@@ -120,6 +120,11 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     recording" otherwise; both open the Blocked lookups page.
 23. **Release r17** (`7ee6350`): the version bump came in PR #11; the
     `release` workflow was started on main once the owner merged it.
+24. **Local network names** (design and plan `2026-12-07-local-network-names*`):
+    setting `LOCAL_NAMES`; `module/lib/localnames.sh` forwards the local
+    zones to the network's DNS on Wi-Fi/Ethernet at runtime; state in
+    `run/localnames`; `ctl.sh diag` prints a `local names:` line; WebUI
+    switch; an emulator stage turns Wi-Fi off and on. Not yet released.
 
 ## What is left
 
@@ -211,7 +216,22 @@ as new:
   30 s.
 - A Wi-Fi name containing ` lp{` could set its own network's servers (no
   gain for an attacker: whoever runs the network already picks them).
-- `dumpsys` runs every 30 s while Unbound cannot resolve.
+- `dumpsys` runs every 30 s while Unbound cannot resolve, and, with local
+  names on (the default), at every maintenance pass (5 min) and twice
+  after each change of the phone's addresses.
+- Local names leave a VPN alone only when Android lists `VPN` among the
+  default network's transports. They are read from the last
+  ` nc{[ Transports: ` on its `dumpsys` line, so the search domains a VPN
+  app sets cannot pass for them; text Android prints after them inside
+  `nc{}` still could. A real internet name still needs the DNSSEC proof.
+- Local names do not notice `unblock-lan-zones` in `custom.conf`, a
+  forward of a parent zone (such as `in-addr.arpa.`), or an `auth-zone`
+  for a local zone: only what `custom_zones` finds (a forward or stub
+  zone, `local-zone` or `domain-insecure` named for the zone itself) is
+  left alone. On Wi-Fi the module's forwards win for those zones; off it,
+  zones unblocked in `custom.conf` answer "does not exist" until the next
+  reload (fails closed). How an `auth-zone` and the runtime forward
+  interact was not checked.
 - Blocked names stay in the live `unbound.log` until it is rotated, also
   after Clear or after switching the recording off (rotation counts and
   filters them out of the copy, `unbound.log.1`).
@@ -221,26 +241,28 @@ as new:
   the emptying are lost, as before this feature. If the lock stays busy
   for 10 s, the rotation waits for the next check.
 
+### Next up (the owner's choice, 2026-12-07)
+
+In this order; each goes through a design the owner reviews first.
+1. **Hardening:** `unwanted-reply-threshold` in `module/conf/unbound.conf`;
+   honour CAs disabled in Android settings (`/data/misc/user/0/cacerts-removed`)
+   in `ca_bundle`; resource limits for curl and `unbound-anchor` in
+   `src/dropexec.c`; build provenance attestations for releases.
+
 ### Ideas suggested earlier, not started
 
 From the session's suggestion lists; none is in the code yet:
-- "Show what's blocked" for a few minutes (`log-local-actions`, WebUI list
-  with an Allow button).
-- Local network names (`*.lan`, `home.arpa`, the network's own domain,
-  private reverse zones) sent to the router; can reuse `netdns_read`.
 - Rebinding protection: `settings.sh` (`REBIND_PROTECT`) lacks
   `127.0.0.0/8`, `0.0.0.0/8`, `::1/128`, `::/128`; plus a
   `private-domain` exceptions field.
 - Opt-in fail-closed mode for DoT users while Unbound is down.
-- Hardening: `unwanted-reply-threshold` in `module/conf/unbound.conf`;
-  honour CAs disabled in Android settings (`/data/misc/user/0/cacerts-removed`)
-  in `ca_bundle`; resource limits for curl and `unbound-anchor` in
-  `src/dropexec.c`; build provenance attestations for releases.
 - Later: app picker for redirect exemptions, settings/list export and
   import, one-tap suggested lists.
 - Blocklist merging already removes duplicates across lists and
   subdomains covered by a blocked parent. Per-list "adds N unique domains"
   was offered and declined.
+- "Show what's blocked" is built as the Blocked lookups page (r17). Its
+  Allow button was left out at the owner's word.
 
 ## How to work here
 
@@ -333,7 +355,9 @@ has `::1`, as on CI), and the WebUI test passes.
   `cache.dump` (first line `# unbound VERSION saved EPOCH`) and
   `cache.loaded` (the pid whose start loaded it; only that one saves);
   `blocked.pos` (how far the supervisor has read `log/unbound.log` for the
-  blocked-lookups tally, which is `log/blocked`).
+  blocked-lookups tally, which is `log/blocked`); `localnames` (what is
+  forwarded to the network's DNS: servers, zones, announced domains and the
+  reason when off) and `localnames.reload`.
 - Switching upstream at runtime: `upstream_network` =
   `forward_add +i . ADDRS` + `set_option val-permissive-mode: yes`;
   `upstream_restore` = `forward_remove +i .` (recursive) or
@@ -345,6 +369,10 @@ has `::1`, as on CI), and the WebUI test passes.
   `CACHE_KEEP` (default 1) are read only by the supervisor and `ctl.sh`,
   so changing them does not touch Unbound. `LOG_BLOCKED` (default 0) is
   applied with `unbound-control set_option log-local-actions`, no reload.
+  `LOCAL_NAMES` (default 1) is applied at runtime by
+  `module/lib/localnames.sh` (`forward_add` for the local zones, Unbound's
+  own `home.arpa.` and private reverse zones lifted meanwhile), also
+  without a reload; see "Local network names" in `docs/DEVELOPMENT.md`.
 - Blocklists: `module/lib/blocklist.awk` parses any list format to
   `B`/`A` lines; `lists_merge` (`module/lib/lists.sh`) and
   `module/lib/merge.awk` dedupe across lists, drop subdomains of blocked

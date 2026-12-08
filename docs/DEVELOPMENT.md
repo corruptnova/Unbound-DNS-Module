@@ -104,6 +104,34 @@ too, the redirect is held off, so apps use the network's DNS without
 blocking. With the fallback setting off, DNS fails on such a network until
 Unbound can resolve.
 
+**Local network names.** With `LOCAL_NAMES=1`, on Wi-Fi or Ethernet (not
+VPN), the supervisor sends the local zones (`lan.`, `home.arpa.`,
+`internal.`, `home.`, `localdomain.` and the private reverse zones) to the
+network's DNS servers (`lib/localnames.sh`, at most four of them). It
+does this at runtime with `unbound-control forward_add`, so changing the
+setting never reloads Unbound. Unbound's own `home.arpa.` and private
+reverse zones would answer first, so they are lifted (`local_zone_remove`,
+put back with `local_zone ... static`) while the forward is there. The
+order is fail-closed: forward first, then lift; put the zones back before
+the forward goes. What is applied is kept in `run/localnames`, and the
+supervisor redoes it after a reload, which drops it. Each reload also
+marks `run/localnames.reload` before it starts, and nothing is lifted
+while that is there. A domain the network announces (DHCP domain) is
+forwarded too, only if `dropexec prove` asks the running Unbound and gets
+NXDOMAIN with the AD bit: DNSSEC then proves the name does not exist
+publicly. Each change flushes the local zones from the cache. A zone that
+`custom.conf` sets up itself (a `forward-zone` or `stub-zone` of that
+name, a `local-zone` or `domain-insecure` for it: `custom_zones` in
+`lib/fallback.sh`) is left alone: never forwarded, lifted or put back, so
+it goes where `custom.conf` says on every network. `options.conf` always
+lists the fixed zones as `private-domain`, so their local addresses get
+through rebind protection, whether it is on in Settings or set with
+`private-address` lines in `custom.conf` (without those, the lines do
+nothing); with it on in Settings, also each announced domain that is
+forwarded. Reverse answers need no such line. They are lines in
+`options.conf` because `unbound-control set_option private-domain` has no
+effect while Unbound runs.
+
 **Blocklists.** Lists are downloaded, parsed (`lib/blocklist.awk`) and
 merged (`lib/merge.awk`) into `blocklist.conf`, which Unbound reloads,
 keeping its cache. The last blocklist Unbound loaded is kept; a new one it

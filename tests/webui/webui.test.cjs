@@ -66,8 +66,11 @@ const env = {
 const executed = [];
 // Status reads running at once, now and at the most.
 const statusRuns = { now: 0, max: 0 };
-function run(cmd) {
+// While set, reading custom.conf takes 2 s, as on a slow phone or CI machine.
+let slowCustomGet = false;
+async function run(cmd) {
   executed.push(cmd);
+  if (slowCustomGet && cmd.includes('custom-get')) await new Promise((r) => setTimeout(r, 2000));
   const isStatus = /ctl\.sh '?status'?$/.test(cmd);
   if (isStatus) { statusRuns.now++; statusRuns.max = Math.max(statusRuns.max, statusRuns.now); }
   const real = cmd.split('/data/adb/modules/unbound-dns').join(MOD);
@@ -337,6 +340,26 @@ function check(name, ok, detail = '') {
         await page.waitForFunction(() => document.getElementById('toast').textContent === 'Applied', null, { timeout: 30000 });
         check('keep the cache back on', !settingsFile().includes('CACHE_KEEP='));
 
+        // Local names: read by the supervisor, so it too is saved without
+        // touching Unbound.
+        check('local names switch is on by default', await page.isChecked('input[name=LOCAL_NAMES]'));
+        check('local names switch labelled', (await page.textContent('label.toggle:has(input[name=LOCAL_NAMES])')).includes('Ask the network for local names'));
+        check('local names blurb', (await page.textContent('label.toggle:has(input[name=LOCAL_NAMES])')).includes("Names like printer.lan or nas.home.arpa go to your Wi-Fi's own DNS server, as they would without this module. Only names that can't exist on the internet."));
+        pidBefore = ubPid();
+        await page.evaluate(() => { window.busyTexts = []; });
+        await page.uncheck('input[name=LOCAL_NAMES]');
+        await clearToast();
+        await page.click('#apply-btn');
+        await page.waitForFunction(() => document.getElementById('toast').textContent === 'Applied', null, { timeout: 30000 });
+        check('local names turned off', settingsFile().includes('LOCAL_NAMES=0'));
+        check('says saving for local names', (await page.evaluate(() => window.busyTexts)).includes('Saving…'));
+        check('Unbound untouched for local names', ubPid() === pidBefore);
+        await page.check('input[name=LOCAL_NAMES]');
+        await clearToast();
+        await page.click('#apply-btn');
+        await page.waitForFunction(() => document.getElementById('toast').textContent === 'Applied', null, { timeout: 30000 });
+        check('local names back on', !settingsFile().includes('LOCAL_NAMES='));
+
         await page.check('input[name=RESOLVER][value=custom]');
         check('custom server box shown', await page.isVisible('#forwarders'));
         await page.fill('#forwarders', '1.2.3.4');
@@ -361,6 +384,7 @@ function check(name, ok, detail = '') {
         await page.click('#advanced summary');
         await page.waitForFunction(() => document.getElementById('custom-conf').value.includes('Your own Unbound settings'), null, { timeout: 10000 });
         const customBefore = fs.readFileSync(path.join(data, 'custom.conf'), 'utf8');
+        slowCustomGet = true;
         await page.fill('#custom-conf', 'server:\n    BROKEN: yes\n');
         await page.click('#custom-save');
         await page.waitForSelector('#apply-error:not([hidden])', { timeout: 40000 });
@@ -370,13 +394,20 @@ function check(name, ok, detail = '') {
         // A desktop guide's settings that undo the sandbox: refused, file
         // untouched, and the draft stays in the editor to be corrected.
         const draft = 'server:\n    username: ""\n    chroot: ""\n';
+        // The restored file is already in the editor when the overlay goes
+        // away: a draft typed right after is not overwritten by a late re-read.
+        await page.waitForSelector('#busy', { state: 'hidden' });
+        check('rolled-back custom.conf shown in the editor', (await page.inputValue('#custom-conf')).trim() === customBefore.trim());
         await page.fill('#custom-conf', draft);
+        await page.waitForTimeout(3000);
+        check('draft typed after a rollback survives', (await page.inputValue('#custom-conf')) === draft);
         await page.click('#custom-save');
         await page.waitForFunction(() => document.getElementById('apply-error').textContent.includes('may not set'), null, { timeout: 20000 });
         check('sandbox options refused', (await page.textContent('#apply-error')).includes('username, chroot'));
         check('refused custom.conf not written', fs.readFileSync(path.join(data, 'custom.conf'), 'utf8') === customBefore);
         check('refused draft kept in the editor', (await page.inputValue('#custom-conf')) === draft);
         await shot(page, `custom-refused-${scheme}`, page.locator('#apply-error'));
+        slowCustomGet = false;
 
         await clearToast();
         await page.click('#anchor-update');

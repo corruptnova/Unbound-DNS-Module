@@ -4,6 +4,10 @@ Notes for module revisions. Releases list the bundled versions on top of
 these notes. Keep each entry to a line or two about what changed for the
 user; the how and why belong in the commit message.
 
+## Unreleased
+
+- Names on your own network (printer.lan, nas.home.arpa) work again on Wi-Fi; on by default, in Settings.
+
 ## v1.26.2-r17
 
 - A Blocked lookups page (from the main screen) can record which names are

@@ -442,6 +442,9 @@ reload_unbound() {
         sleep 1; _t=$((_t + 1))
     done
     _rlo=0
+    # Also marked before it: the reload drops the local zones' forwards, so
+    # the supervisor lifts none of Unbound's own zones meanwhile (_ln_make).
+    : > "$RUN/localnames.reload"
     if [ "${1:-}" = fresh ]; then
         ubctl reload >/dev/null 2>&1 || _rlo=1
     else
@@ -451,7 +454,7 @@ reload_unbound() {
         _t=0
         # Asked while it reloads, Unbound answers once the reload is done.
         while [ "$_t" -le "${UNBOUND_START_TIMEOUT:-90}" ] && alive "$_rl" unbound; do
-            ubctl status >/dev/null 2>&1 && alive "$_rl" unbound && { netdns_reloaded; return 0; }
+            ubctl status >/dev/null 2>&1 && alive "$_rl" unbound && { netdns_reloaded; localnames_reloaded; return 0; }
             sleep 1; _t=$((_t + 1))
         done
     fi
@@ -966,10 +969,12 @@ problem_tick() {
 #     builtins) and check that the redirect's jump is still in the small nat
 #     table (one iptables-save, which takes no lock). Legacy iptables
 #     announces no rule changes, so rules removed by something else can only
-#     be found by looking; only the missing parts are put back.
+#     be found by looking; only the missing parts are put back. The phone's
+#     addresses are read too (shell builtins): the network is read only when
+#     they change, for the local names (localnames.sh).
 #   - Every UNBOUND_MAINT seconds (300) we do the heavier checks: the IPv6
 #     and DoT-block rules (the filter table is large), list refresh due,
-#     statistics, logs.
+#     statistics, logs, the network for the local names.
 
 # uptime_now: whole seconds since boot in $_now, without starting a process.
 uptime_now() { read -r _upt _x < /proc/uptime; _now="${_upt%%.*}"; }
@@ -1073,6 +1078,9 @@ daemon_main() {
                     _ms_res="$(resolver_label "$(opt RESOLVER)")"
                     # A new Unbound (new settings, perhaps): ask it at once.
                     [ "$_h_down" = 1 ] && _h_next=0
+                    # It forwards no local zone yet: localnames_apply force,
+                    # later in this pass, once the redirect is back.
+                    : > "$RUN/localnames.reload"
                 else
                     uptime_now
                     _next_try=$((_now + _backoff))
@@ -1120,6 +1128,7 @@ daemon_main() {
             _ms_res="$(resolver_label "$(opt RESOLVER)")"
         fi
         blocked_fold
+        child_alive && localnames_tick
         module_status_line
         if [ "$_ms" != "$_ms_shown" ]; then
             module_status "$_ms"

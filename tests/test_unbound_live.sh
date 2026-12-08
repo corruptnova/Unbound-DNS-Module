@@ -49,6 +49,7 @@ printf 'B ads.example.com\nA ok.ads.example.com\nB other.test\n' | lists_merge "
 export UNBOUND_DATA="$T" UNBOUND_MODDIR="$REPO_DIR/module"
 . "$LIB_DIR/common.sh"
 . "$LIB_DIR/settings.sh"
+. "$LIB_DIR/localnames.sh"                  # options.conf names the announced domains forwarded
 for b in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt; do
     [ -s "$b" ] && cp "$b" "$T/ca.pem" && break
 done
@@ -177,6 +178,9 @@ server:
     local-zone: "." static
     local-data: "net.example.com. A 192.0.2.7"
     local-data: "short.example.com. 100 IN A 192.0.2.8"
+    local-data: "printer.lan. A 192.168.1.50"
+    local-data: "printer.corp. A 192.168.1.51"
+    local-data: "50.1.168.192.in-addr.arpa. PTR printer.lan."
 EOF
 "$UNBOUND" -d -c "$TMP/net.conf" > "$TMP/net.out" 2>&1 &
 NET=$!
@@ -240,6 +244,53 @@ upstream_network "127.0.0.1@$((PORT + 1))"  # the reloads dropped the switch the
 upstream_restore && pass || fail "live: switched back"
 [ -z "$(ubctl list_forwards)" ] && pass || fail "live: recursive again"
 assert_eq "live: DNSSEC enforced again" no "$(ubctl get_option val-permissive-mode)"
+# Local network names: the module forwards lan. and the private reverse zones
+# to the network's DNS server at run time with these exact calls.
+# Before: Unbound's built-in zone answers a private reverse lookup itself.
+assert_eq "live: private reverse answered by Unbound itself" "" "$(q +short -x 192.168.1.50)"
+ubctl local_zone_remove 168.192.in-addr.arpa. >/dev/null
+# Without internet an answer that leaked would be empty too: the zone list
+# shows the built-in zone gone, and back below.
+ubctl list_local_zones | grep -qFx '168.192.in-addr.arpa. static' && fail "live: the built-in private reverse zone lifted" || pass
+ubctl forward_add +i 168.192.in-addr.arpa. "127.0.0.1@$((PORT + 1))" >/dev/null
+ubctl forward_add +i lan. "127.0.0.1@$((PORT + 1))" >/dev/null
+assert_eq "live: local name through the router" 192.168.1.50 "$(q +short printer.lan A)"
+assert_eq "live: private reverse through the router" printer.lan. "$(q +short -x 192.168.1.50)"
+# Back: the same calls the module makes when it stops forwarding.
+ubctl forward_remove +i lan. >/dev/null
+ubctl forward_remove +i 168.192.in-addr.arpa. >/dev/null
+ubctl local_zone 168.192.in-addr.arpa. static >/dev/null
+ubctl flush_zone lan. >/dev/null
+ubctl flush_zone 168.192.in-addr.arpa. >/dev/null
+assert_eq "live: private reverse answered by Unbound again" "" "$(q +short -x 192.168.1.50)"
+ubctl list_local_zones | grep -qFx '168.192.in-addr.arpa. static' && pass || fail "live: the built-in private reverse zone back"
+# Rebind protection strips a private address from an answer, unless the zone
+# is a private-domain. Unbound 1.19.2: "set_option private-domain: corp" says
+# ok but changes nothing at run time (the answer stays stripped), so the
+# module must put private-domain in options.conf. Printed below, not asserted
+# (other versions may differ). corp is a name the module does not name; it
+# names lan and the other fixed zones (localnames.sh) whenever rebind
+# protection is on.
+ub_ask() {      # ZONE: forwarded to the network's server, printer.ZONE asked
+    ubctl forward_add +i "$1." "127.0.0.1@$((PORT + 1))" >/dev/null
+    ubctl flush_zone "$1." >/dev/null
+    q +short "printer.$1" A
+}
+render_live REBIND_PROTECT=1; reload_unbound
+assert_eq "live: rebind protection strips a private answer" "" "$(ub_ask corp)"
+assert_eq "live: the module's options.conf lets the local names through" 192.168.1.50 "$(ub_ask lan)"
+ubctl forward_remove +i corp. >/dev/null
+cp "$T/custom.conf" "$TMP/custom.keep"
+printf 'server:\n    private-domain: "corp"\n' >> "$T/custom.conf"
+reload_unbound
+assert_eq "live: private-domain in the config lets it through" 192.168.1.51 "$(ub_ask corp)"
+ubctl forward_remove +i corp. >/dev/null
+cp "$TMP/custom.keep" "$T/custom.conf"; reload_unbound
+_so="$(ubctl set_option private-domain: corp 2>&1)"
+echo "note: set_option private-domain: corp said '$_so'; the answer is then '$(ub_ask corp)' (empty: no effect)"
+for z in corp. lan.; do ubctl forward_remove +i "$z" >/dev/null; ubctl flush_zone "$z" >/dev/null; done
+render_live; reload_unbound
+[ -z "$(ubctl list_forwards)" ] && pass || fail "live: no forwards left after the local-names checks"
 kill "$NET"; wait "$NET" 2>/dev/null
 
 # The supervisor's health probe (dropexec probe) against a real Unbound.
@@ -247,8 +298,20 @@ CC="${CC:-$(command -v cc || command -v gcc || command -v clang)}"
 if [ -n "$CC" ] && "$CC" -O2 -o "$TMP/dropexec" "$REPO_DIR/src/dropexec.c" 2>/dev/null; then
     assert_eq "probe: a blocked name is NXDOMAIN (3)" 3 "$("$TMP/dropexec" probe 9999 9999 3003 "$PORT" x.ads.example.com 5)"
     assert_eq "probe: a name with an answer is NOERROR (0)" 0 "$("$TMP/dropexec" probe 9999 9999 3003 "$PORT" ok.ads.example.com 5)"
+    # prove: whether the resolver proves a name does not exist, with DNSSEC.
+    # Needs the real internet's DNS (the root, "lan" and example.com signed
+    # data); skipped with a note where that is filtered, but not on CI
+    # (GitHub Actions sets CI=true), the one place this is checked.
+    if [ "$("$TMP/dropexec" probe 9999 9999 3003 "$PORT" example.com 10 2>/dev/null)" = 0 ]; then
+        assert_eq "prove: lan does not exist, proven (NXDOMAIN, AD)" "3 1" "$("$TMP/dropexec" prove 9999 9999 3003 "$PORT" lan 10)"
+        assert_eq "prove: example.com exists, validated (NOERROR, AD)" "0 1" "$("$TMP/dropexec" prove 9999 9999 3003 "$PORT" example.com 10)"
+    elif [ "${CI:-}" = true ]; then
+        fail "prove: Unbound cannot resolve example.com on CI, so dropexec prove was not checked against it"
+    else
+        echo "note: no DNS to the internet from here; dropexec prove not checked against Unbound (on CI, a failure)"
+    fi
 else
-    echo "note: no C compiler; dropexec probe not checked against Unbound"
+    echo "note: no C compiler; dropexec probe and prove not checked against Unbound"
 fi
 
 # "Blocked names answer 0.0.0.0" setting.

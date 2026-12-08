@@ -11,12 +11,31 @@
 # does any reload while $STUB_STATE/reload-dies exists (once). A config it
 # refuses (BROKEN in custom.conf, $STUB_STATE/fail-if) is logged like the
 # fake unbound's start does. $STUB_STATE/set-option-fails: set_option fails.
+# Forwards for zones other than "." are kept in $STUB_STATE/ub.zones, one
+# "ZONE ARGS" line each ("lan. +i 192.168.1.1"), and the built-in zones
+# lifted with local_zone_remove in $STUB_STATE/ub.lifted (local_zone ZONE
+# static puts one back); like the real one, a reload (or a new Unbound, see
+# the fake unbound) drops both. $STUB_STATE/dies-at ZONE: Unbound exits when
+# asked to forward ZONE (once). $STUB_STATE/reload-at ZONE: once ZONE is
+# forwarded, and before that call answers, Unbound is reloaded from
+# elsewhere (Clear DNS cache), a reload that takes 2 s to answer (once).
+# $STUB_STATE/fail-call holds an extended regex: a command whose words
+# ("forward_add +i lan. 192.168.1.1") match it fails (Unbound stays up,
+# nothing changes), until the file is removed.
 shift 2   # -c CONF
 # "stats" is logged once it has zeroed the counters, so a test that waits
 # for that line can set new ones without them being zeroed after.
 [ "$1" = stats ] || echo "unbound-control $*" >> "$STUB_STATE/calls.log"
 pid="$(cat "$STUB_STATE/unbound.pid" 2>/dev/null)"
+[ -s "$STUB_STATE/fail-call" ] && printf '%s\n' "$*" | grep -Eq "$(cat "$STUB_STATE/fail-call")" && exit 1
 up() { [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && ! grep -q '^State:[[:space:]]*Z' "/proc/$pid/status" 2>/dev/null; }
+# line_drop FILE ZONE: FILE in $STUB_STATE without ZONE's line.
+line_drop() {
+    [ -f "$STUB_STATE/$1" ] || return 0
+    awk -v z="$2" '$1 != z' "$STUB_STATE/$1" > "$STUB_STATE/$1.new" && mv -f "$STUB_STATE/$1.new" "$STUB_STATE/$1"
+}
+# dropped: what a reload drops, switched while Unbound ran.
+dropped() { rm -f "$STUB_STATE/ub.forward" "$STUB_STATE/ub.zones" "$STUB_STATE/ub.lifted"; }
 unloadable() {
     # $STUB_STATE/reload-dies: the next reload ends Unbound (once).
     if [ -f "$STUB_STATE/reload-dies" ]; then
@@ -88,15 +107,43 @@ case "$1" in
             rm -f "$STUB_STATE/reload-saves"
             { echo "# unbound saved by the supervisor"; echo EOF; } > "$UNBOUND_DATA/run/cache.dump"
         fi
-        up && zero && echo 0 > "$STUB_STATE/ub.cached" && rm -f "$STUB_STATE/ub.forward" && echo ok && unloadable ;;
-    reload_keep_cache) up && zero && rm -f "$STUB_STATE/ub.forward" && echo ok && unloadable ;;
+        up && zero && echo 0 > "$STUB_STATE/ub.cached" && dropped && echo ok && unloadable; r=$?
+        # Asked for by reload-at: answers 2 s later.
+        if [ -f "$STUB_STATE/reload-slow" ]; then rm -f "$STUB_STATE/reload-slow"; sleep 2; fi
+        exit "$r" ;;
+    reload_keep_cache) up && zero && dropped && echo ok && unloadable ;;
     get_option)
         case "$2" in msg-cache-size) echo 8388608 ;; rrset-cache-size) echo 16777216 ;; *) exit 1 ;; esac ;;
     log_reopen) up && echo ok ;;
     # The upstream, switched while Unbound runs: $STUB_STATE/ub.forward holds
-    # what forward_add was given; none means the configured one.
-    forward_add) up && { shift; echo "$*" > "$STUB_STATE/ub.forward"; } && echo ok ;;
-    forward_remove) up && [ ! -f "$STUB_STATE/forward-remove-fails" ] && rm -f "$STUB_STATE/ub.forward" && echo ok ;;
+    # what forward_add was given; none means the configured one. Any other
+    # zone: ub.zones.
+    forward_add|forward_remove)
+        up || exit 1
+        cmd="$1"; shift
+        fl=""; case "$1" in +*) fl="$1 "; shift ;; esac
+        if [ "$1" = . ]; then
+            if [ "$cmd" = forward_add ]; then echo "$fl$*" > "$STUB_STATE/ub.forward"
+            else [ ! -f "$STUB_STATE/forward-remove-fails" ] && rm -f "$STUB_STATE/ub.forward" || exit 1; fi
+        else
+            z="$1"; shift
+            if [ "$cmd" = forward_add ] && [ "$(cat "$STUB_STATE/dies-at" 2>/dev/null)" = "$z" ]; then
+                rm -f "$STUB_STATE/dies-at"; kill "$pid"
+                i=0; while up && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+                exit 1
+            fi
+            line_drop ub.zones "$z"
+            [ "$cmd" = forward_remove ] || echo "$z $fl$*" >> "$STUB_STATE/ub.zones"
+            if [ "$cmd" = forward_add ] && [ "$(cat "$STUB_STATE/reload-at" 2>/dev/null)" = "$z" ]; then
+                rm -f "$STUB_STATE/reload-at"; : > "$STUB_STATE/reload-slow"
+                sh "$UNBOUND_MODDIR/ctl.sh" cache-clear >/dev/null 2>&1 &
+                # Until that reload has dropped the forwards.
+                i=0; while [ -f "$STUB_STATE/reload-slow" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+            fi
+        fi
+        echo ok ;;
+    local_zone_remove) up && line_drop ub.lifted "$2" && echo "$2" >> "$STUB_STATE/ub.lifted" && echo ok ;;
+    local_zone) up && line_drop ub.lifted "$2" && echo ok ;;
     set_option) up && [ ! -f "$STUB_STATE/set-option-fails" ] && echo ok ;;
     insecure_remove|flush_zone|flush_negative) up && echo ok ;;
     # The cache as text: answer I has 300 x I seconds left. With

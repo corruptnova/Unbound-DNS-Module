@@ -2,7 +2,7 @@
 
 const KEYS = ['RESOLVER', 'CACHE_SIZE', 'CACHE_MIN_TTL', 'CACHE_MAX_TTL', 'PREFETCH', 'SERVE_EXPIRED',
   'CACHE_KEEP', 'THREADS', 'DNSSEC', 'DNSSEC_PERMISSIVE', 'QNAME_MIN', 'REBIND_PROTECT', 'UPSTREAM_IPV6',
-  'BLOCK_ANSWER', 'LOG_LEVEL', 'NETWORK_FALLBACK', 'NOTIFY'];
+  'LOCAL_NAMES', 'BLOCK_ANSWER', 'LOG_LEVEL', 'NETWORK_FALLBACK', 'NOTIFY'];
 
 const form = $('settings-form');
 let loaded = null; // last state read from ctl.sh: {settings, forwarders, anchor, ...}
@@ -103,15 +103,20 @@ async function busy(text, fn) {
 // re-read the settings before the overlay goes away (so nothing the user
 // types afterwards gets overwritten), then report the result: true, false
 // (tried and failed, e.g. rolled back) or 'refused' (nothing was changed).
-async function act(text, args, okText) {
+// reread, if given, also runs before the overlay goes, unless refused.
+async function act(text, args, okText, reread) {
   $('apply-error').hidden = true;
   let r;
   try {
     r = await busy(text, async () => {
+      let refused = true;
       try {
-        return await ctlResult(...args);
+        const res = await ctlResult(...args);
+        refused = false;
+        return res;
       } finally {
         await load().catch(() => {});
+        if (reread && !refused) await reread();
       }
     });
   } catch (e) {
@@ -125,7 +130,7 @@ async function act(text, args, okText) {
 }
 
 // Settings only the supervisor reads apply without restarting Unbound.
-const NO_RESTART = ['NOTIFY', 'CACHE_KEEP'];
+const NO_RESTART = ['NOTIFY', 'CACHE_KEEP', 'LOCAL_NAMES'];
 
 async function apply() {
   const c = changes();
@@ -146,11 +151,11 @@ async function loadCustom() {
 async function saveCustom() {
   const text = $('custom-conf').value || '\n';
   const b64 = btoa(unescape(encodeURIComponent(text)));
-  const r = await act('Saving custom.conf…', ['custom-set', b64],
-    (r) => (r.applied ? 'custom.conf applied' : 'custom.conf saved'));
-  // After a rollback this shows the restored file; a refused draft stays
-  // in the editor, to be corrected.
-  if (r !== 'refused') await loadCustom();
+  await act('Saving custom.conf…', ['custom-set', b64],
+    (r) => (r.applied ? 'custom.conf applied' : 'custom.conf saved'),
+    // After a rollback this shows the restored file. A refused draft stays
+    // in the editor, to be corrected (act does not reread when it is refused).
+    loadCustom);
 }
 
 function init() {

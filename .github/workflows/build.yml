@@ -50,7 +50,9 @@ jobs:
             module/action.sh module/uninstall.sh module/customize.sh \
             tests/*.sh tests/stubs/getprop tests/stubs/getevent tests/stubs/inotifyd tests/stubs/iptables tests/stubs/iptables-save tests/stubs/settings tests/stubs/dumpsys tests/stubs/cmd tests/stubs/bin/*
       - name: Shell tests (busybox ash)
-        run: sudo sh tests/run.sh
+        # CI=true kept through sudo: the live test fails, not skips, its
+        # checks that need the internet's DNS.
+        run: sudo CI="$CI" sh tests/run.sh
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
         with:
           node-version: 22

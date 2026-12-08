@@ -182,6 +182,30 @@ fi
 say "diagnostics while running"
 ctl diag
 
+say "local names follow Wi-Fi (the supervisor applies it on its next pass)"
+# The emulator's default network is Wi-Fi (wlan0). Whatever happens here,
+# Wi-Fi is turned back on at the end: later stages need the network.
+ln_line() { ctl diag | grep '^local names:'; }
+ln_asking() { ln_line | grep -q '^local names: asking [^ ]'; }
+ln_off() { ln_line | grep -q '^local names: off ('; }
+if wait_until 60 "local names: asking the Wi-Fi's DNS server" ln_asking; then
+    ln_line
+    sh_dev "svc wifi disable"
+    wait_until 60 "local names: off once Wi-Fi is off" ln_off
+    ln_line
+    status_has '"running":true' && ok "Unbound still running with Wi-Fi off" || bad "Unbound not running with Wi-Fi off: $(ctl status)"
+    wait_until 30 "ordinary lookups still resolve with Wi-Fi off" resolves www.google.com
+    sh_dev "svc wifi enable"
+    wait_until 60 "local names: asking again once Wi-Fi is back" ln_asking
+    ln_line
+    wait_until 60 "ordinary lookups resolve with Wi-Fi back" resolves www.google.com
+else
+    echo "the emulator is not on Wi-Fi, or local names do not follow it:"
+    ln_line
+    net_diag
+fi
+sh_dev "svc wifi enable" || true
+
 say "blocklist download over TLS on the device"
 ctl list-add https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts "StevenBlack" >/dev/null
 ctl update-lists && ok "list downloaded and applied" || bad "update-lists failed"
@@ -429,10 +453,14 @@ status_has '"health_error":""' && status_has '"network_dns":""' \
 wait_until 30 "resolves through Unbound again (just after a restart)" resolves www.kernel.org
 
 say "redirect toggle (Action button)"
-sh_dev "ASH_STANDALONE=1 /data/adb/ksu/bin/busybox sh $MOD/action.sh" | grep -q "redirect: off" && ok "action turns redirect off" || bad "action off"
+# What the Action button printed goes in the failure, so a CI log shows it.
+action() { sh_dev "ASH_STANDALONE=1 /data/adb/ksu/bin/busybox sh $MOD/action.sh 2>&1; echo \"exit \$?\""; }
+out="$(action)"
+case "$out" in *"redirect: off"*) ok "action turns redirect off" ;; *) bad "action off: $out" ;; esac
 redirect_inactive && ok "rules removed" || bad "rules still there"
 wait_until 10 "module list says the redirect is off" desc_has "[Redirect off · "
-sh_dev "ASH_STANDALONE=1 /data/adb/ksu/bin/busybox sh $MOD/action.sh" | grep -q "redirect: on" && ok "action turns redirect on" || bad "action on"
+out="$(action)"
+case "$out" in *"redirect: on"*) ok "action turns redirect on" ;; *) bad "action on: $out" ;; esac
 wait_until 10 "module list says running again" desc_has "[Running · "
 
 say "notification (cmd notification post, as the shell user)"
