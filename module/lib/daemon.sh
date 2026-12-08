@@ -442,6 +442,9 @@ reload_unbound() {
         sleep 1; _t=$((_t + 1))
     done
     _rlo=0
+    # Also marked before it: the reload drops the local zones' forwards, so
+    # the supervisor lifts none of Unbound's own zones meanwhile (_ln_make).
+    : > "$RUN/localnames.reload"
     if [ "${1:-}" = fresh ]; then
         ubctl reload >/dev/null 2>&1 || _rlo=1
     else

@@ -588,6 +588,7 @@ _do_cache_clear() {
     cache_forget                        # the saved one goes, whatever happens next
     unbound_running || die "Unbound is not running"
     stats_bank
+    : > "$RUN/localnames.reload"        # before it too, as in reload_unbound
     ubctl reload >/dev/null 2>&1 || die "Unbound did not reload"
     netdns_reloaded
     localnames_reloaded

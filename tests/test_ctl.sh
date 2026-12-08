@@ -304,6 +304,12 @@ rm -f "$STUB_STATE/transport"
 echo CELLULAR > "$STUB_STATE/transport"; printf ' Transports: WIFI ] Domains: evil.example' > "$STUB_STATE/ssid"
 assert_eq "network: a Wi-Fi name is not read as transports or domains" "rc=0 net=100 dns=10.0.2.3 lan=0 domains=" "$(nd)"
 rm -f "$STUB_STATE/transport" "$STUB_STATE/ssid"
+# Nor are the domains a network announces (a VPN app sets its own), which
+# Android lists inside the link, before the real transports.
+echo VPN > "$STUB_STATE/transport"; echo 'corp.example nc{[ Transports: WIFI ]' > "$STUB_STATE/domains"
+assert_eq "network: a VPN's domains are not read as transports" \
+    "rc=0 net=100 dns=10.0.2.3 lan=0 domains=corp.example nc{[ Transports: WIFI ]" "$(nd)"
+rm -f "$STUB_STATE/transport" "$STUB_STATE/domains"
 
 # net_key: a fingerprint of the phone's addresses, from shell builtins only.
 # shellcheck disable=SC2154  # _nk is set by net_key (localnames.sh)
@@ -436,6 +442,50 @@ EOF
 )"
 rm -f "$D/custom.conf"
 assert_eq "custom root: no custom.conf" no "$(up_net custom_sets_root && echo yes || echo no)"
+# The zones custom.conf sets up itself, which the local names leave alone:
+# forward and stub zones by name, local-zone and domain-insecure; lowercase,
+# with one final dot. Comments, quoted text inside other values, other
+# clauses' names (auth-zone) and a refused custom.conf do not count.
+cz() { cat > "$D/custom.conf"; up_net custom_zones; }
+assert_eq "custom zones: each kind, any case, quoted or not" " lan. home.arpa. 10.in-addr.arpa. internal. corp.example." "$(cz <<'EOF'
+forward-zone:
+    name: "Lan."
+    forward-addr: 192.168.1.1
+Stub-Zone: name:home.arpa stub-addr: 192.168.1.1
+server:
+    local-zone: '10.in-addr.arpa.' transparent
+    domain-insecure: internal
+forward-zone:
+    forward-addr: 2001:db8::53 name: "corp.example"
+EOF
+)"
+assert_eq "custom zones: comments, quoted text, auth-zone and other values do not count" "" "$(cz <<'EOF'
+# forward-zone:
+#     name: "lan"
+server:
+    local-data: "x.example. TXT 'domain-insecure: home'"   # local-zone: "internal" static
+    local-zone: "" static
+    private-domain: "localdomain"
+auth-zone:
+    name: "home.arpa"
+    zonefile: "home.zone"
+EOF
+)"
+assert_eq "custom zones: a local-zone's type is not a zone" " 168.192.in-addr.arpa." "$(cz <<'EOF'
+server:
+    local-zone: "168.192.in-addr.arpa." static
+EOF
+)"
+assert_eq "custom zones: a refused custom.conf is not used" "" "$(cz <<'EOF'
+server:
+    username: ""
+forward-zone:
+    name: "lan"
+    forward-addr: 192.168.1.1
+EOF
+)"
+rm -f "$D/custom.conf"
+assert_eq "custom zones: no custom.conf" "" "$(up_net custom_zones)"
 cp "$TMP/custom.keep" "$D/custom.conf"
 
 # --- daemon: start, redirect, private DNS ----------------------------------------
@@ -1378,10 +1428,34 @@ calls_after "$_m" | grep -qFx 'unbound-control forward_remove +i 10.in-addr.arpa
 assert_eq "local names: local_zone fails: only that zone still lifted and forwarded" \
     "10.in-addr.arpa. 10.in-addr.arpa. +i 192.168.2.1" "$(lifted_now | sed 's/ $//') $(zones_now)"
 ln_heal
+# The lift fails after a good forward: the zone stays Unbound's own (its
+# forward shadowed), and is lifted at the next look.
+ln_ctl 0; wait_for 10 eval 'no_zones && lifted_none' || fail "local names: failing lift: off first"
+echo '^local_zone_remove 168\.192\.in-addr\.arpa\.$' > "$STUB_STATE/fail-call"
+log_mark="$(wc -l < "$D/log/module.log")"; ln_ctl 1
+wait_for 10 new_log_has 'did not take every change' || fail "local names: failing local_zone_remove: noticed"
+ln_zone 168.192.in-addr.arpa. && ! ln_lift 168.192.in-addr.arpa. && pass \
+    || fail "local names: local_zone_remove fails: forwarded, still Unbound's own ($(lifted_now))"
+ln_zone home.arpa. && ln_lift home.arpa. && pass || fail "local names: local_zone_remove fails: the other zones lifted"
+rm -f "$STUB_STATE/fail-call"; fp_change
+wait_for 10 eval 'zones_are 192.168.2.1 && lifted_all' && pass || fail "local names: after a failed lift: lifted at the next look"
+
+# A reload from elsewhere (here Clear DNS cache, which takes Unbound 2 s)
+# that lands between a zone's forward and its lift drops that forward:
+# nothing is lifted after it until the supervisor makes every zone again.
+ln_ctl 0; wait_for 10 eval 'no_zones && lifted_none' || fail "local names: a reload mid-change: off first"
+echo 168.192.in-addr.arpa. > "$STUB_STATE/reload-at"
+_m="$(calls_mark)"; log_mark="$(wc -l < "$D/log/module.log")"; ln_ctl 1
+wait_for 15 eval 'new_log_has "cache: cleared" && zones_are 192.168.2.1 && lifted_all' && pass \
+    || fail "local names: a reload mid-change: every zone forwarded and lifted after it ($(lifted_now))"
+assert_eq "local names: a reload mid-change: nothing lifted until every zone is made again" "" \
+    "$(calls_after "$_m" | awk '/^unbound-control reload$/ { on = 1; next } on && /^dumpsys/ { exit } on' \
+        | grep '^unbound-control local_zone_remove')"
 
 # Zones custom.conf sets itself (a forward-zone, stub-zone, local-zone or
 # domain-insecure for it) are left alone: not lifted, forwarded, removed or
-# put back. This is the example in the shipped custom.conf.
+# put back. Here a forward of lan, as the shipped custom.conf's example
+# had before the module asked the network itself.
 cat > "$D/custom.conf" <<'EOF'
 server:
     domain-insecure: "lan"
@@ -1442,6 +1516,22 @@ ln_extra=fritz.box.
 echo 104 > "$STUB_STATE/default-network"; fp_change
 wait_for 10 zones_are 192.168.2.1 && pass || fail "announced: another network: asked again, and forwarded"
 assert_eq "announced: asked once for it" "$((_p + 1))" "$(proves fritz.box)"
+# Unbound exits while a domain is proven: the others are not asked of it,
+# so its restart is not held up; the next Unbound is asked about them all.
+_ub="$(cat "$STUB_STATE/unbound.pid")"; _m="$(calls_mark)"
+echo '3 1' > "$STUB_STATE/prove.one.example"; echo '3 1' > "$STUB_STATE/prove.two.example"
+: > "$STUB_STATE/prove-dies"; ln_extra="one.example. two.example."
+echo 110 > "$STUB_STATE/default-network"; echo 'one.example two.example' > "$STUB_STATE/domains"; fp_change
+wait_for 15 eval 'new_ub && zones_are 192.168.2.1' && pass \
+    || fail "announced, Unbound gone while proving: the next one forwards them ($(zones_now | grep -v arpa | tr '\n' '|'))"
+assert_eq "announced, Unbound gone while proving: nothing more asked of it" "" \
+    "$(calls_after "$_m" | awk '/^dropexec prove .* one\.example 10$/ { on = 1; next } on && /^dumpsys/ { exit } on' \
+        | grep '^dropexec prove ')"
+rm -f "$STUB_STATE/prove.one.example" "$STUB_STATE/prove.two.example"
+echo fritz.box > "$STUB_STATE/domains"; ln_extra=fritz.box.; log_mark="$(wc -l < "$D/log/module.log")"
+echo 111 > "$STUB_STATE/default-network"; fp_change
+wait_for 10 eval 'new_log_has "local names: asking 192\.168\.2\.1 for .*fritz\.box\." && zones_are 192.168.2.1' \
+    || fail "announced: fritz.box forwarded again"
 # DNSSEC off: no announced domain, the fixed names still.
 _m="$(calls_mark)"; ln_extra=""
 assert_contains "announced, DNSSEC off: applied" '"applied":true' "$(ctl settings-apply DNSSEC=0)"
@@ -1453,9 +1543,26 @@ ln_extra=fritz.box.; log_mark="$(wc -l < "$D/log/module.log")"
 ctl settings-apply DNSSEC=1 >/dev/null
 wait_for 10 new_log_has 'local names: asking 192\.168\.2\.1 for .*fritz\.box\.' && zones_are 192.168.2.1 && pass \
     || fail "announced, DNSSEC on again: forwarded"
+# A domain forwarded for the last network is unforwarded before it is
+# proven for the next. When that fails, it stays forwarded and kept track
+# of (tried again), and is not proven meanwhile.
+echo '3 0' > "$STUB_STATE/prove.fritz.box"; echo '^forward_remove \+i fritz\.box\.$' > "$STUB_STATE/fail-call"
+_m="$(calls_mark)"; log_mark="$(wc -l < "$D/log/module.log")"
+echo 112 > "$STUB_STATE/default-network"; fp_change
+wait_for 10 new_log_has 'did not take every change' && pass || fail "announced, a failed unforward: noticed"
+assert_eq "announced, a failed unforward: not proven meanwhile" "" "$(proved_since)"
+assert_contains "announced, a failed unforward: kept track of" " fritz.box." "$(sed -n 's/^zones=//p' "$D/run/localnames")"
+rm -f "$STUB_STATE/fail-call"; ln_extra=""; fp_change
+wait_for 10 zones_are 192.168.2.1 && pass || fail "announced, a failed unforward: unforwarded at the next look"
+assert_eq "announced, a failed unforward: proven then" "fritz.box" "$(proved_since)"
+echo '3 1' > "$STUB_STATE/prove.fritz.box"; ln_extra=fritz.box.; log_mark="$(wc -l < "$D/log/module.log")"
+echo 113 > "$STUB_STATE/default-network"; fp_change
+# The log line comes once run/localnames is written, which options.conf reads.
+wait_for 10 eval 'new_log_has "local names: asking 192\.168\.2\.1 for .*fritz\.box\." && zones_are 192.168.2.1' \
+    || fail "announced: fritz.box forwarded again (after a failed unforward)"
 
 # Rebind protection: the local names may answer with local addresses, the
-# fixed ones whatever the switch says, the announced one once forwarded.
+# fixed ones whatever the switches say, the announced one once forwarded.
 _m="$(calls_mark)"
 ctl settings-apply REBIND_PROTECT=1 >/dev/null
 _o="$(cat "$D/options.conf")"
@@ -1482,7 +1589,18 @@ for _n in lan home.arpa internal home localdomain; do
     assert_contains "rebind, local names off: $_n" "private-domain: \"$_n\"" "$_o"
 done
 ctl settings-apply LOCAL_NAMES=1 PREFETCH=1 REBIND_PROTECT=0 >/dev/null
-assert_not_contains "rebind off: no private-domain" "private-domain" "$(cat "$D/options.conf")"
+# Rebind protection set in custom.conf instead (private-address lines, as
+# its example shows) must not strip the router's answers either.
+_o="$(cat "$D/options.conf")"
+for _n in lan home.arpa internal home localdomain; do
+    assert_contains "rebind off: $_n still named, for custom.conf's rebind protection" "private-domain: \"$_n\"" "$_o"
+done
+assert_not_contains "rebind off: no private-address" "private-address" "$_o"
+assert_not_contains "rebind off: the announced domain not named" 'private-domain: "speedport.ip"' "$_o"
+# settings.sh writes them without localnames.sh too.
+assert_contains "options.conf names the fixed zones without localnames.sh" 'private-domain: "localdomain"' \
+    "$( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; OPTIONS_CONF="$TMP/options.alone"
+        write_options_conf 2>/dev/null; cat "$TMP/options.alone")"
 wait_for 10 zones_are 192.168.2.1 || fail "rebind off: forwarded"
 
 # Maintenance passes (every 2 s here) read the network again, without
@@ -1532,6 +1650,29 @@ wait_for 10 eval '[ -z "$(netdns)" ] && not_bypassed' || fail "fallback over (an
 ln_extra=fritz.box.
 wait_for 10 zones_are 10.0.2.3 10.0.2.4 && pass || fail "fallback over: the announced domain asked about, and forwarded"
 assert_eq "fallback over: asked about once" "fritz.box" "$(proved_since)"
+# Unbound cannot resolve and does not fall back (turned off): an announced
+# domain is not asked about meanwhile (each proof would wait for its
+# timeout), and is once it resolves again. One proven before stays.
+ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
+echo '3 1' > "$STUB_STATE/prove.router.example"
+health_daemon
+echo none > "$STUB_STATE/probe"; counts 10 10
+wait_for 10 eval '[ -s "$D/run/health.error" ]' || fail "cannot resolve, no fallback (log: $(tail -n 3 "$D/log/module.log"))"
+_m="$(calls_mark)"; fp_change
+wait_for 10 eval 'calls_after "$_m" | grep -q "^dumpsys"' || fail "cannot resolve: the same network looked at"
+sleep 2
+zones_are 10.0.2.3 10.0.2.4 && pass \
+    || fail "cannot resolve: the domain proven before stays forwarded ($(zones_now | grep -v arpa | tr '\n' '|'))"
+_m="$(calls_mark)"; ln_extra=""
+echo 114 > "$STUB_STATE/default-network"; echo router.example > "$STUB_STATE/domains"; fp_change
+wait_for 10 eval 'calls_after "$_m" | grep -qFx "unbound-control flush_zone lan."' || fail "cannot resolve: the new network looked at"
+assert_eq "cannot resolve: the announced domain not asked about" "" "$(proved_since)"
+echo 3 > "$STUB_STATE/probe"; ctl redirect on >/dev/null
+wait_for 10 not_bypassed || fail "cannot resolve, no fallback: resolves again"
+ln_extra=router.example.; fp_change
+wait_for 10 zones_are 10.0.2.3 10.0.2.4 && pass || fail "resolves again: the announced domain asked about, and forwarded"
+assert_eq "resolves again: asked about once" "router.example" "$(proved_since)"
+ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
 ctl stop >/dev/null
 unset UNBOUND_HEALTH UNBOUND_HEALTH_RETRY
 rm -f "$STUB_STATE/dns-servers" "$STUB_STATE/transport" "$STUB_STATE/domains" "$STUB_STATE/default-network" \

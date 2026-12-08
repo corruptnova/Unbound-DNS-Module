@@ -1,6 +1,7 @@
 # Local network names: lookups for names on the Wi-Fi or Ethernet network are
 # forwarded to that network's router while it is the default network.
-# Sourced by ctl.sh, after blocked.sh.
+# Sourced by ctl.sh, after blocked.sh and settings.sh (LOCAL_FIXED, the
+# names that cannot exist on the internet).
 # shellcheck shell=sh
 
 # On Wi-Fi or Ethernet, the supervisor has the running Unbound forward the
@@ -23,9 +24,8 @@
 #             rebind= the network and domains Unbound was reloaded for
 # run/localnames.want: LOCAL_NAMES as last applied.
 # run/localnames.reload: Unbound was reloaded or started; apply in full.
+#   Also set just before a reload: nothing is lifted while it is there.
 
-# Names that cannot exist on the internet.
-LOCAL_FIXED="lan. home.arpa. internal. home. localdomain."
 # Reverse lookups of private addresses: 10.0.0.0/8, 172.16.0.0/12,
 # 192.168.0.0/16 and fd00::/8.
 LOCAL_REVERSE="10.in-addr.arpa. 16.172.in-addr.arpa. 17.172.in-addr.arpa. \
@@ -323,12 +323,18 @@ _ln_judge() {
             *" $_lp:1 "*) _la_dom="${_la_dom:+$_la_dom }$_lp"; continue ;;
             *" $_lp:0 "*) continue ;;
         esac
-        [ "${_stop:-0}" = 1 ] && break
+        # Stopping, or Unbound gone: its restart is not held up.
+        { [ "${_stop:-0}" = 1 ] || _ln_gone; } && break
+        # Not asked while Unbound cannot resolve (health_tick): it would
+        # only wait for its timeout. The next look once it resolves asks.
+        [ "${_h_down:-0}" = 1 ] && continue
         # Proven by Unbound's own resolving, not through a forward to the
-        # servers of a network before.
+        # servers of a network before. One that cannot be removed stays as
+        # it is, not proven this time: _ln_make tries again, as for any
+        # zone that goes.
         case " $_la_have " in
             *" $_lp. "*)
-                ubctl forward_remove +i "$_lp." >/dev/null 2>&1
+                [ "$(ubctl forward_remove +i "$_lp." 2>/dev/null)" = ok ] || continue
                 ubctl flush_zone "$_lp." >/dev/null 2>&1
                 _ln_without "$_la_have" "$_lp."; _la_have="$_lw" ;;
         esac
@@ -423,8 +429,10 @@ _ln_make() {
         # shellcheck disable=SC2086  # one server per word
         if [ "$(ubctl forward_add +i "$_lm_z" $_la_srv 2>/dev/null)" = ok ]; then
             _la_now="${_la_now:+$_la_now }$_lm_z"
-            # Forwarded first: Unbound's own zone shadows it until it is lifted.
-            if [ "$_lm_lift" = 1 ] && _ln_builtin "$_lm_z" \
+            # Forwarded first: Unbound's own zone shadows it until it is
+            # lifted. Not while a reload from elsewhere may have dropped the
+            # forward: the next pass makes every zone again after it.
+            if [ "$_lm_lift" = 1 ] && _ln_builtin "$_lm_z" && [ ! -f "$RUN/localnames.reload" ] \
                     && [ "$(ubctl local_zone_remove "$_lm_z" 2>/dev/null)" != ok ]; then
                 _ln_gone && return 0
                 _la_err=1

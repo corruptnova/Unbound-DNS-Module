@@ -16,9 +16,12 @@
 # lifted with local_zone_remove in $STUB_STATE/ub.lifted (local_zone ZONE
 # static puts one back); like the real one, a reload (or a new Unbound, see
 # the fake unbound) drops both. $STUB_STATE/dies-at ZONE: Unbound exits when
-# asked to forward ZONE (once). $STUB_STATE/fail-call holds an extended regex:
-# a command whose words ("forward_add +i lan. 192.168.1.1") match it fails
-# (Unbound stays up, nothing changes), until the file is removed.
+# asked to forward ZONE (once). $STUB_STATE/reload-at ZONE: once ZONE is
+# forwarded, and before that call answers, Unbound is reloaded from
+# elsewhere (Clear DNS cache), a reload that takes 2 s to answer (once).
+# $STUB_STATE/fail-call holds an extended regex: a command whose words
+# ("forward_add +i lan. 192.168.1.1") match it fails (Unbound stays up,
+# nothing changes), until the file is removed.
 shift 2   # -c CONF
 # "stats" is logged once it has zeroed the counters, so a test that waits
 # for that line can set new ones without them being zeroed after.
@@ -104,7 +107,10 @@ case "$1" in
             rm -f "$STUB_STATE/reload-saves"
             { echo "# unbound saved by the supervisor"; echo EOF; } > "$UNBOUND_DATA/run/cache.dump"
         fi
-        up && zero && echo 0 > "$STUB_STATE/ub.cached" && dropped && echo ok && unloadable ;;
+        up && zero && echo 0 > "$STUB_STATE/ub.cached" && dropped && echo ok && unloadable; r=$?
+        # Asked for by reload-at: answers 2 s later.
+        if [ -f "$STUB_STATE/reload-slow" ]; then rm -f "$STUB_STATE/reload-slow"; sleep 2; fi
+        exit "$r" ;;
     reload_keep_cache) up && zero && dropped && echo ok && unloadable ;;
     get_option)
         case "$2" in msg-cache-size) echo 8388608 ;; rrset-cache-size) echo 16777216 ;; *) exit 1 ;; esac ;;
@@ -128,6 +134,12 @@ case "$1" in
             fi
             line_drop ub.zones "$z"
             [ "$cmd" = forward_remove ] || echo "$z $fl$*" >> "$STUB_STATE/ub.zones"
+            if [ "$cmd" = forward_add ] && [ "$(cat "$STUB_STATE/reload-at" 2>/dev/null)" = "$z" ]; then
+                rm -f "$STUB_STATE/reload-at"; : > "$STUB_STATE/reload-slow"
+                sh "$UNBOUND_MODDIR/ctl.sh" cache-clear >/dev/null 2>&1 &
+                # Until that reload has dropped the forwards.
+                i=0; while [ -f "$STUB_STATE/reload-slow" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+            fi
         fi
         echo ok ;;
     local_zone_remove) up && line_drop ub.lifted "$2" && echo "$2" >> "$STUB_STATE/ub.lifted" && echo ok ;;
