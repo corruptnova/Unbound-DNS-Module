@@ -19,9 +19,11 @@
 # with that text in it is not read as them. One that has " lp{" in it too
 # could set its own network's servers, which whoever runs that network sets
 # anyway; its 32 bytes are too few to also pass for another network's line
-# and name a server. The transports come from the same line's "nc{[ Transports:
-# ... ]", after the link, and the domains from "Domains:" inside the link
-# (before " nc{"), so nothing before " lp{" is read as either.
+# and name a server. The transports come from the same line's last
+# " nc{[ Transports: ... ]" and the domains from "Domains:" inside the link,
+# before the last " nc{": nothing before " lp{" is read as either, and the
+# domains (a VPN app sets its own) are not read as the transports. Text
+# Android prints inside nc{} after the transports could still pass for them.
 netdns_read() {
     _nd_net=""; _nd_none=0; _nd_dns=""; _nd_list=""; _nd_n=0; _nd_seen=0; _nd_lan=0; _nd_vpn=0; _nd_domains=""
     _nd_out="$(dumpsys connectivity 2>/dev/null | sed -n \
@@ -47,8 +49,7 @@ EOT
         _nd_id="${_nd_l%%" lp{"*}"; _nd_id="${_nd_id#*"network{"}"; _nd_id="${_nd_id%%"}"*}"
         [ "$_nd_id" = "$_nd_net" ] || continue
         _nd_l="${_nd_l#*" lp{"}"
-        _nd_nc="${_nd_l#*" nc{"}"; [ "$_nd_nc" != "$_nd_l" ] || _nd_nc=""
-        _nd_lp="${_nd_l%%" nc{"*}"
+        _nd_lp="${_nd_l%" nc{"*}"
         # Split without expanding: a domain of "*" is text, not file names.
         case "$-" in *f*) _nd_nog=1 ;; *) _nd_nog=0; set -f ;; esac
         case "$_nd_lp" in
@@ -63,9 +64,9 @@ EOT
                 done
                 _nd_domains="${_nd_domains# }" ;;
         esac
-        case "$_nd_nc" in
-            "[ Transports: "*)
-                _nd_tr="${_nd_nc#"[ Transports: "}"; _nd_tr="${_nd_tr%%"]"*}"
+        case "$_nd_l" in
+            *" nc{[ Transports: "*)
+                _nd_tr="${_nd_l##*" nc{[ Transports: "}"; _nd_tr="${_nd_tr%%"]"*}"
                 _nd_vpn=0; _nd_wired=0
                 _nd_tr="$_nd_tr|"
                 while [ -n "$_nd_tr" ]; do
