@@ -1,8 +1,8 @@
 'use strict';
 
 const KEYS = ['RESOLVER', 'CACHE_SIZE', 'CACHE_MIN_TTL', 'CACHE_MAX_TTL', 'PREFETCH', 'SERVE_EXPIRED',
-  'CACHE_KEEP', 'THREADS', 'DNSSEC', 'DNSSEC_PERMISSIVE', 'QNAME_MIN', 'REBIND_PROTECT', 'UPSTREAM_IPV6', 'LOCAL_NAMES',
-  'BLOCK_ANSWER', 'LOG_LEVEL', 'NETWORK_FALLBACK', 'NOTIFY'];
+  'CACHE_KEEP', 'THREADS', 'DNSSEC', 'DNSSEC_PERMISSIVE', 'QNAME_MIN', 'REBIND_PROTECT', 'UPSTREAM_IPV6',
+  'LOCAL_NAMES', 'BLOCK_ANSWER', 'LOG_LEVEL', 'NETWORK_FALLBACK', 'NOTIFY'];
 
 const form = $('settings-form');
 let loaded = null; // last state read from ctl.sh: {settings, forwarders, anchor, ...}
@@ -101,8 +101,9 @@ async function busy(text, fn) {
 
 // Run a ctl.sh action that answers with {ok, ...} behind the busy overlay,
 // re-read the settings before the overlay goes away (so nothing the user
-// types afterwards gets overwritten; reread, if given, also runs there), then report the result: true, false
+// types afterwards gets overwritten), then report the result: true, false
 // (tried and failed, e.g. rolled back) or 'refused' (nothing was changed).
+// reread, if given, also runs before the overlay goes, unless refused.
 async function act(text, args, okText, reread) {
   $('apply-error').hidden = true;
   let r;

@@ -216,7 +216,22 @@ as new:
   30 s.
 - A Wi-Fi name containing ` lp{` could set its own network's servers (no
   gain for an attacker: whoever runs the network already picks them).
-- `dumpsys` runs every 30 s while Unbound cannot resolve.
+- `dumpsys` runs every 30 s while Unbound cannot resolve, and, with local
+  names on (the default), at every maintenance pass (5 min) and twice
+  after each change of the phone's addresses.
+- Local names leave a VPN alone only when Android lists `VPN` among the
+  default network's transports. They are read from the last
+  ` nc{[ Transports: ` on its `dumpsys` line, so the search domains a VPN
+  app sets cannot pass for them; text Android prints after them inside
+  `nc{}` still could. A real internet name still needs the DNSSEC proof.
+- Local names do not notice `unblock-lan-zones` in `custom.conf`, a
+  forward of a parent zone (such as `in-addr.arpa.`), or an `auth-zone`
+  for a local zone: only what `custom_zones` finds (a forward or stub
+  zone, `local-zone` or `domain-insecure` named for the zone itself) is
+  left alone. On Wi-Fi the module's forwards win for those zones; off it,
+  zones unblocked in `custom.conf` answer "does not exist" until the next
+  reload (fails closed). How an `auth-zone` and the runtime forward
+  interact was not checked.
 - Blocked names stay in the live `unbound.log` until it is rotated, also
   after Clear or after switching the recording off (rotation counts and
   filters them out of the copy, `unbound.log.1`).

@@ -59,10 +59,10 @@ need a WebUI host app such as KsuWebUI or MMRL.
   - **Privacy and security:** query-name minimisation; DNS-rebinding
     protection (no private addresses in answers from the internet).
   - **Network and blocking:** use IPv6 to reach DNS servers; ask the
-    network for local names; fall back to
-    the network's DNS (off: DNS fails on such Wi-Fi until Unbound can
-    resolve); notify about lasting problems; what blocked names answer ("no
-    such domain" or 0.0.0.0); log level.
+    network for local names; fall back to the network's DNS (off: DNS
+    fails on such Wi-Fi until Unbound can resolve); notify about lasting
+    problems; what blocked names answer ("no such domain" or 0.0.0.0); log
+    level.
   - **Advanced:** your own Unbound settings (`custom.conf`). The few that
     would undo the module's protection are refused, and the WebUI says which.
   - **Restore all defaults.**
