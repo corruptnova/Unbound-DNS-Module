@@ -2937,6 +2937,25 @@ touch -t 202001010000 "$MU/0/cacerts-removed/$(chash "$E").0"
 tctl update-lists --force >/dev/null 2>&1
 assert_eq "trust: unmatched logged once" 1 "$(unmatched)"
 
+# A bundle written by an older release's supervisor (every certificate, the
+# turned-off ones too) is not the file the stamp describes: rebuilt.
+cat "$CS"/*.[0-9] > "$D/run/ca.pem"
+in_bundle "$D/run/ca.pem" "$B" && pass || fail "trust: old-style bundle: B is back in (test setup)"
+tctl update-lists --force >/dev/null 2>&1
+in_bundle "$D/run/ca.pem" "$A2" && fail "trust: old-style bundle: A2 left out again" || pass
+in_bundle "$D/run/ca.pem" "$B" && fail "trust: old-style bundle: B left out again" || pass
+in_bundle "$D/run/ca.pem" "$C" && pass || fail "trust: old-style bundle: C stays"
+assert_eq "trust: the stamp holds the fingerprint and the bundle's checksum" 2 "$(wc -l < "$D/run/ca.stamp")"
+# An old one-line stamp counts as different: one rebuild, a two-line stamp.
+head -n 1 "$D/run/ca.stamp" > "$D/run/ca.stamp.old"; mv -f "$D/run/ca.stamp.old" "$D/run/ca.stamp"
+_ino="$(ls -i "$D/run/ca.pem")"
+tctl update-lists --force >/dev/null 2>&1
+[ "$(ls -i "$D/run/ca.pem")" != "$_ino" ] && pass || fail "trust: a one-line stamp: rebuilt"
+assert_eq "trust: a one-line stamp: a two-line stamp after" 2 "$(wc -l < "$D/run/ca.stamp")"
+_ino="$(ls -i "$D/run/ca.pem")"
+tctl update-lists --force >/dev/null 2>&1
+[ "$(ls -i "$D/run/ca.pem")" = "$_ino" ] && pass || fail "trust: nothing changed: not rebuilt"
+
 # Inputs that cannot be read never fail the bundle.
 TMISC="$TMP/nomisc"
 tctl update-lists --force >/dev/null 2>&1

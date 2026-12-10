@@ -90,24 +90,35 @@ _ca_fingerprint() {
     { echo "$1"; stat -c '%n %s %Y' "$1"/* "$MISC_USER"/*/cacerts-removed/* 2>/dev/null; } | cksum
 }
 
+# _ca_current STORE: run/ca.pem is the bundle the stamp describes: the
+# stamp's first line is the inputs' fingerprint, its second the bundle's
+# checksum. A bundle rewritten by something else (an older release's
+# supervisor) or an old one-line stamp counts as not current.
+_ca_current() {
+    [ -s "$_ca" ] || return 1
+    [ "$(cat "$RUN/ca.stamp" 2>/dev/null)" = "$(_ca_fingerprint "$1")
+$(cksum < "$_ca")" ]
+}
+
 # ca_bundle: prints the path of the bundle (UNBOUND_CA_BUNDLE replaces it),
-# non-zero when there is none. Rebuilt when it is missing or empty, or when
+# non-zero when there is none. Rebuilt when it is missing or empty, when
 # the store's or the removed copies' names, sizes and times are not what the
-# last build saw. One build at a time (the trust lock, a leaf: nothing else
-# is locked meanwhile); busy for long, the bundle there is is used. No store
-# folder found, or a build that fails: the old bundle stays, and the next
-# call tries again.
+# last build saw, or when it is not the file the last build wrote (its
+# checksum is the stamp's second line). One build at a time (the trust
+# lock, a leaf: nothing else is locked meanwhile); busy for long, the bundle
+# there is is used. No store folder found, or a build that fails: the old
+# bundle stays, and the next call tries again.
 ca_bundle() {
     _ca="$RUN/ca.pem"
     _ca_store=""
     for _ca_d in $CA_STORES; do
         if ls "$_ca_d"/*.0 >/dev/null 2>&1; then _ca_store="$_ca_d"; break; fi
     done
-    if [ -n "$_ca_store" ] && { [ ! -s "$_ca" ] || [ "$(_ca_fingerprint "$_ca_store")" != "$(cat "$RUN/ca.stamp" 2>/dev/null)" ]; }; then
+    if [ -n "$_ca_store" ] && ! _ca_current "$_ca_store"; then
         if lock_wait trust 30; then
-            _ca_fp="$(_ca_fingerprint "$_ca_store")"
-            if [ ! -s "$_ca" ] || [ "$_ca_fp" != "$(cat "$RUN/ca.stamp" 2>/dev/null)" ]; then
-                _ca_build "$_ca_store" && { echo "$_ca_fp" > "$RUN/ca.stamp.tmp" && mv -f "$RUN/ca.stamp.tmp" "$RUN/ca.stamp"; }
+            if ! _ca_current "$_ca_store"; then
+                _ca_fp="$(_ca_fingerprint "$_ca_store")"
+                _ca_build "$_ca_store" && { printf '%s\n%s\n' "$_ca_fp" "$(cksum < "$_ca")" > "$RUN/ca.stamp.tmp" && mv -f "$RUN/ca.stamp.tmp" "$RUN/ca.stamp"; }
             fi
             unlock trust
         fi
