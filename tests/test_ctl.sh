@@ -1584,7 +1584,12 @@ assert_eq "announced, a failed unforward: not proven meanwhile" "" "$(proved_sin
 assert_contains "announced, a failed unforward: kept track of" " fritz.box." "$(sed -n 's/^zones=//p' "$D/run/localnames")"
 rm -f "$STUB_STATE/fail-call"; ln_extra=""; fp_change
 wait_for 10 zones_are 192.168.2.1 && pass || fail "announced, a failed unforward: unforwarded at the next look"
-assert_eq "announced, a failed unforward: proven then" "fritz.box" "$(proved_since)"
+# The zones go before the domain is proven (forward_remove, then dropexec
+# prove): wait for the call, then for the look to end (run/localnames keeps
+# its answer), or it overlaps the next change.
+wait_for 10 eval '[ "$(proved_since)" = fritz.box ]' && pass || fail "announced, a failed unforward: proven then ($(proved_since))"
+wait_for 10 eval 'sed -n "s/^checked=//p" "$D/run/localnames" | grep -q "fritz\.box:0"' \
+    || fail "announced, a failed unforward: the look over"
 echo '3 1' > "$STUB_STATE/prove.fritz.box"; ln_extra=fritz.box.; log_mark="$(wc -l < "$D/log/module.log")"
 echo 113 > "$STUB_STATE/default-network"; fp_change
 # The log line comes once run/localnames is written, which options.conf reads.
