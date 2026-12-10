@@ -14,7 +14,8 @@ works; this file is about where things stand.
   and the emulator passed with the new Unbound.
 - Before that: **v1.26.2-r18** (2026-12-08) shipped local network names
   (PR #13); **r17** (2026-12-07) the Blocked lookups page and its tile.
-- `CHANGELOG.md` has an empty `## Unreleased` section.
+- `CHANGELOG.md`'s `## Unreleased` holds the four hardening notes (limits,
+  trust store, spoofing defence, attestation), waiting for the next release.
 - **Branches:** `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #7 to #13)
   and `claude/affectionate-mccarthy-vhps8n` (up to PR #6) are both fully
   merged. The latter was fast-forwarded to main on 2026-12-10 and is in use
