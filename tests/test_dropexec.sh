@@ -34,15 +34,19 @@ lim="$("$DX" run 9999 9999 - /bin/sh -c 'cat /proc/self/limits' | awk '
     /^Max data size/ { print "Max data size: " $4 " " $5 }
     /^Max core file size/ { print "Max core file size: " $5 " " $6 }
     /^Max open files/ { print "Max open files: " $4 " " $5 }')"
-assert_eq "run: fixed limits" "Max cpu time: 120 120
+assert_eq "run: fixed limits" "Max cpu time: 120 125
 Max file size: 134217728 134217728
 Max data size: 268435456 268435456
 Max core file size: 0 0
 Max open files: 128 128" "$lim"
-assert_fails "run: cannot raise the CPU limit" "$DX" run 9999 9999 - /bin/sh -c 'ulimit -t 121'
+assert_fails "run: cannot raise the CPU limit" "$DX" run 9999 9999 - /bin/sh -c 'ulimit -t 126'
 assert_fails "run: cannot raise the open files limit" "$DX" run 9999 9999 - /bin/sh -c 'ulimit -n 129'
-"$DX" run 9999 9999 - /bin/sh -c 'ulimit -S -t 1; while :; do :; done' 2>/dev/null
+"$DX" run 9999 9999 - /bin/sh -c 'ulimit -S -t 1; ulimit -H -t 2; while :; do :; done' 2>/dev/null
 assert_eq "run: CPU limit ends the program with 152" 152 "$?"
+# Soft = hard would be killed by SIGKILL (137) before SIGXCPU: why the shipped
+# hard limit is above the soft one.
+"$DX" run 9999 9999 - /bin/sh -c 'ulimit -t 1; while :; do :; done' 2>/dev/null
+assert_eq "run: equal CPU limits end the program with 137" 137 "$?"
 "$DX" run 9999 9999 - /bin/sh -c 'ulimit -S -f 1; head -c 4096 /dev/zero' > "$TMP/big" 2>/dev/null
 assert_eq "run: file size limit ends the program with 153" 153 "$?"
 # Nothing else root has open reaches the user: not its other descriptors,

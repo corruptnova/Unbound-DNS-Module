@@ -8,11 +8,16 @@
  *       privileges are dropped, so it may live in a folder the user cannot
  *       enter (/data/adb is root-only). PROG gets descriptors 0 to 3 (a
  *       caller hands over a file on 3); every other one root has open is
- *       closed first. It also runs with fixed limits, soft and hard
- *       alike, so it cannot raise them: no core file, 120 s of CPU time,
- *       256 MiB of data (heap), 128 MiB for any file it writes, 128 open
- *       files. A program that runs over the first or the fourth is killed
- *       by a signal, which a shell reports as status 152 or 153. There is
+ *       closed first. It also runs with fixed limits it cannot raise: no
+ *       core file, 120 s of CPU time (hard limit 125 s), 256 MiB of data
+ *       (heap), 128 MiB for any file it writes, 128 open files; all soft
+ *       and hard alike except CPU time. A program that runs over the CPU
+ *       time or the file size limit is killed by SIGXCPU or SIGXFSZ, which
+ *       a shell reports as status 152 or 153. The CPU hard limit is above
+ *       the soft one because Linux checks the hard limit first: with both
+ *       at 120 the program would get SIGKILL (137, indistinguishable from
+ *       any other kill) and never SIGXCPU. SIGKILL at 125 is the backstop
+ *       for a program that ignores SIGXCPU. There is
  *       no RLIMIT_AS (a program that maps its libraries needs more address
  *       space than it uses) and no RLIMIT_NPROC (it counts every process of
  *       the user, not this program's).
@@ -182,10 +187,10 @@ static void close_above_3(int keep)
             close((int)i);
 }
 
-/* Set a limit, soft and hard alike, so the program cannot raise it. */
-static void limit(int res, rlim_t v)
+/* Set a limit: the program may lower it but never raise the hard value. */
+static void limit(int res, rlim_t soft, rlim_t hard)
 {
-    struct rlimit rl = { v, v };
+    struct rlimit rl = { soft, hard };
 
     if (setrlimit(res, &rl) != 0)
         die(126, "setrlimit");
@@ -202,11 +207,11 @@ static int do_run(char **a)    /* UID GID GROUPS PROG [ARG...] */
     if (fd < 0)
         die(127, a[3]);
     close_above_3(fd);
-    limit(RLIMIT_CORE, 0);
-    limit(RLIMIT_CPU, 120);
-    limit(RLIMIT_DATA, 256UL << 20);
-    limit(RLIMIT_FSIZE, 128UL << 20);
-    limit(RLIMIT_NOFILE, 128);
+    limit(RLIMIT_CORE, 0, 0);
+    limit(RLIMIT_CPU, 120, 125);
+    limit(RLIMIT_DATA, 256UL << 20, 256UL << 20);
+    limit(RLIMIT_FSIZE, 128UL << 20, 128UL << 20);
+    limit(RLIMIT_NOFILE, 128, 128);
     /* A script's interpreter reads it as /dev/fd/N; anything else needs no
      * descriptor of it. */
     if (pread(fd, head, 2, 0) != 2 || head[0] != '#' || head[1] != '!')
