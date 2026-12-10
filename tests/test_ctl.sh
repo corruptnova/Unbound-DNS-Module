@@ -54,14 +54,22 @@ jump_present() { grep -qx -- '-j UNBOUND_DNS' "$STUB_STATE/iptables/nat/OUTPUT" 
 jump_absent() { ! jump_present; }
 # lock_holder NAME: a live holder of run/NAME.lock until release_holder (at
 # most 120 s): a test releases it when it has seen what it waits for, never
-# on a timer.
+# on a timer. It takes the lock as the module does (mkdir, never -p: the
+# daemon may hold it for a moment, and must not lose it), and is the holder
+# once its pid is in the lock.
 lock_holder() {
     rm -f "$D/run/$1.release"
-    sh -c 'mkdir -p "$1/run/$2.lock"; echo $$ > "$1/run/$2.lock/pid"; i=0
+    sh -c 'l="$1/run/$2.lock"; i=0
+           until mkdir "$l" 2>/dev/null; do
+               p="$(cat "$l/pid" 2>/dev/null)"; [ -z "$p" ] || [ -d "/proc/$p" ] || rm -rf "$l"
+               sleep 0.1; i=$((i+1)); [ $i -lt 300 ] || exit 1
+           done
+           echo $$ > "$l/pid"; i=0
            while [ ! -f "$1/run/$2.release" ] && [ $i -lt 600 ]; do sleep 0.2; i=$((i+1)); done
-           rm -rf "$1/run/$2.lock" "$1/run/$2.release"' ctl.sh "$D" "$1" & _holder=$!
-    wait_for 5 test -f "$D/run/$1.lock/pid"
+           rm -rf "$l" "$1/run/$2.release"' ctl.sh "$D" "$1" & _holder=$!
+    wait_for 35 holds_lock "$1"
 }
+holds_lock() { [ "$(cat "$D/run/$1.lock/pid" 2>/dev/null)" = "$_holder" ]; }
 release_holder() { touch "$D/run/$1.release"; wait "$_holder"; }
 # What the root manager's module list shows: module.prop's description.
 desc() { sed -n 's/^description=//p' "$MOD/module.prop"; }
