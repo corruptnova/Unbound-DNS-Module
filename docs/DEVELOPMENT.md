@@ -78,6 +78,22 @@ IPv6-only networks. The redirect exists only while Unbound answers.
 (`inet`), which may write only `var/` (the trust anchor). Downloads and
 `unbound-anchor` run as uid 9999 with only the `inet` group, through
 `dropexec`. Root never follows anything the Unbound user could have placed.
+`dropexec run` also gives the program fixed limits (soft and hard, so it
+cannot raise them):
+
+| Limit | Value |
+| --- | --- |
+| `RLIMIT_CORE` | 0 (no core files) |
+| `RLIMIT_CPU` | 120 s (a program that runs over is killed: exit status 152) |
+| `RLIMIT_DATA` | 256 MiB |
+| `RLIMIT_FSIZE` | 128 MiB (over it the program is killed: exit status 153) |
+| `RLIMIT_NOFILE` | 128 |
+
+There is no `RLIMIT_AS` (a program that maps its libraries needs more
+address space than it uses) and no `RLIMIT_NPROC` (it counts every process of
+the user). `limit_words` in `lists.sh` turns 152 and 153 into the messages
+shown for a failed list download or trust anchor update.
+
 A `custom.conf` that sets `username`, `chroot`, `directory`, `pidfile`,
 `logfile`, `do-daemonize`, `port`, `interface` (or `interface-automatic`,
 `interface-automatic-ports`), `include`, `include-toplevel` or

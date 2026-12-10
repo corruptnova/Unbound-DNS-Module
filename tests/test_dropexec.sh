@@ -27,6 +27,24 @@ assert_contains "no capabilities left" "CapEff: 0000000000000000" "$status"
 assert_contains "no permitted capabilities" "CapPrm: 0000000000000000" "$status"
 assert_contains "cannot gain privileges" "NoNewPrivs: 1" "$status"
 assert_eq "file handed over on fd 3" "ca-data" "$("$DX" run 9999 9999 - /bin/sh -c 'cat /proc/self/fd/3' 3< "$P/ca.pem")"
+# Fixed limits (soft = hard) for the program, whatever root had.
+lim="$("$DX" run 9999 9999 - /bin/sh -c 'cat /proc/self/limits' | awk '
+    /^Max cpu time/ { print "Max cpu time: " $4 " " $5 }
+    /^Max file size/ { print "Max file size: " $4 " " $5 }
+    /^Max data size/ { print "Max data size: " $4 " " $5 }
+    /^Max core file size/ { print "Max core file size: " $5 " " $6 }
+    /^Max open files/ { print "Max open files: " $4 " " $5 }')"
+assert_eq "run: fixed limits" "Max cpu time: 120 120
+Max file size: 134217728 134217728
+Max data size: 268435456 268435456
+Max core file size: 0 0
+Max open files: 128 128" "$lim"
+assert_fails "run: cannot raise the CPU limit" "$DX" run 9999 9999 - /bin/sh -c 'ulimit -t 121'
+assert_fails "run: cannot raise the open files limit" "$DX" run 9999 9999 - /bin/sh -c 'ulimit -n 129'
+"$DX" run 9999 9999 - /bin/sh -c 'ulimit -S -t 1; while :; do :; done' 2>/dev/null
+assert_eq "run: CPU limit ends the program with 152" 152 "$?"
+"$DX" run 9999 9999 - /bin/sh -c 'ulimit -S -f 1; head -c 4096 /dev/zero' > "$TMP/big" 2>/dev/null
+assert_eq "run: file size limit ends the program with 153" 153 "$?"
 # Nothing else root has open reaches the user: not its other descriptors,
 # nor the program's own (fd 3 here, with nothing handed over).
 open_fd() { echo "[ -e /proc/self/fd/$1 ] && echo open || echo closed"; }

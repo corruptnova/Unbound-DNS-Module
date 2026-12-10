@@ -487,7 +487,7 @@ _anchor_update() {
     # Both files are written before the folder is handed over (last).
     chown "$DL_UID:$DL_UID" "$_aw/anchor.key" "$_aw/anchor.conf" "$_aw" 2>/dev/null
     _out="$("$BIN/dropexec" run "$DL_UID" "$DL_UID" "$UB_UID" "$BIN/unbound-anchor" -v \
-        -a /proc/self/fd/3/anchor.key -C /proc/self/fd/3/anchor.conf 3< "$_aw" 2>&1)"
+        -a /proc/self/fd/3/anchor.key -C /proc/self/fd/3/anchor.conf 3< "$_aw" 2>&1)"; _ax=$?
     case "$_out" in
         *"success: the anchor is ok"*)
             remove_owned "$_aw" "$DL_UID"
@@ -496,7 +496,8 @@ _anchor_update() {
             return 0 ;;
         *"success:"*) ;;
         *)
-            _e="$(printf '%s\n' "$_out" | grep -v '^[[:space:]]*$' | tail -n 1)"
+            _e="$(limit_words "$_ax")"
+            [ -n "$_e" ] || _e="$(printf '%s\n' "$_out" | grep -v '^[[:space:]]*$' | tail -n 1)"
             _anchor_fail "${_e:-no answer from unbound-anchor}"
             return 1 ;;
     esac

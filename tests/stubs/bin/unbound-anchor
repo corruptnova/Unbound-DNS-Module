@@ -3,12 +3,14 @@
 # exists; $STUB_STATE/anchor.fail simulates a failed fetch (exit 0, as the
 # real tool does on errors); $STUB_STATE/anchor.link replaces FILE with a
 # symbolic link. What FILE held when it was handed over is kept in
-# $STUB_STATE/anchor.given.
+# $STUB_STATE/anchor.given. anchor.exit holds an exit status to leave with.
 echo "unbound-anchor $*" >> "$STUB_STATE/calls.log"
 while [ $# -gt 0 ]; do
     case "$1" in -a) f="$2"; shift 2 ;; -C|-f|-c|-r) shift 2 ;; *) shift ;; esac
 done
 cat "$f" > "$STUB_STATE/anchor.given" 2>/dev/null
+# anchor.exit: exit with that status, silently (152/153: dropexec's limits).
+if [ -f "$STUB_STATE/anchor.exit" ]; then exit "$(cat "$STUB_STATE/anchor.exit")"; fi
 if [ -f "$STUB_STATE/anchor.fail" ]; then echo "resolve data.iana.org: no address"; exit 0; fi
 # A compromised unbound-anchor replacing the anchor with a link to elsewhere.
 if [ -f "$STUB_STATE/anchor.link" ]; then

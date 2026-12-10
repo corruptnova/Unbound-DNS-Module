@@ -71,6 +71,16 @@ _meta_failed() {
         "message=$2" "count=$(meta_get "$1" count)" "failing=$_fs"
 }
 
+# limit_words CODE: what a program stopped by one of dropexec's limits (exit
+# status 152, 153: 128 + SIGXCPU, SIGXFSZ) should be reported as saying.
+limit_words() {
+    case "$1" in
+        152) echo "stopped: used too much CPU time" ;;
+        153) echo "stopped: the download grew too big" ;;
+    esac
+    return 0
+}
+
 # download_source ID URL: fetch + parse into the cache. Keeps the previous
 # copy on any failure.
 #
@@ -81,12 +91,14 @@ _meta_failed() {
 download_source() {
     _id="$1"; _url="$2"; _tmp="$RUN/dl.$_id"
     _ca="$(ca_bundle)" || { _meta_failed "$_id" "no CA certificates found"; return 1; }
-    if _err="$("$BIN/dropexec" run "$DL_UID" "$DL_UID" "$UB_UID" \
+    _cx=0
+    _err="$("$BIN/dropexec" run "$DL_UID" "$DL_UID" "$UB_UID" \
             "$BIN/curl" -q --fail --silent --show-error --location \
             --proto '=https' --proto-redir '=https' --cacert /proc/self/fd/3 \
             --connect-timeout 20 --max-time 300 --retry 2 --retry-delay 3 \
             --max-filesize 104857600 --user-agent "unbound-dns-module" \
-            "$_url" 3< "$_ca" 2>&1 > "$_tmp")" && lists_parse "$_tmp" "$CACHE/$_id.parsed.new"; then
+            "$_url" 3< "$_ca" 2>&1 > "$_tmp")" || _cx=$?
+    if [ "$_cx" = 0 ] && lists_parse "$_tmp" "$CACHE/$_id.parsed.new"; then
         _count="$(grep -c '^B ' "$CACHE/$_id.parsed.new")"
         mv -f "$CACHE/$_id.parsed.new" "$CACHE/$_id.parsed"
         meta_write "$_id" "updated=$(now)" "status=ok" "message=" "count=$_count"
@@ -95,6 +107,8 @@ download_source() {
     else
         rm -f "$CACHE/$_id.parsed.new"
         _err="$(printf '%s\n' "$_err" | awk '/^curl: \(/ { c = $0 } { l = $0 } END { print (c != "" ? c : l) }' | tr -d '\000-\037' | cut -c1-160)"
+        _lw="$(limit_words "$_cx")"
+        [ -n "$_lw" ] && _err="$_lw"
         _meta_failed "$_id" "${_err:-download failed}"
         log "lists: failed $_url: $_err"
         _rc=1

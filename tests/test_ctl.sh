@@ -174,6 +174,14 @@ touch "$STUB_STATE/curl.bare"
 assert_fails "update with a bare error" ctl update-lists --force
 assert_contains "bare error: its own text" "curl: option --bogus: is unknown" "$(ctl lists)"
 rm -f "$STUB_STATE/curl.bare"
+# A program stopped by a fixed limit says which.
+echo 152 > "$STUB_STATE/curl.exit"
+assert_fails "update stopped by the CPU limit" ctl update-lists --force
+assert_contains "CPU limit: its words" "stopped: used too much CPU time" "$(ctl lists)"
+echo 153 > "$STUB_STATE/curl.exit"
+assert_fails "update stopped by the size limit" ctl update-lists --force
+assert_contains "size limit: its words" "stopped: the download grew too big" "$(ctl lists)"
+rm -f "$STUB_STATE/curl.exit"
 
 assert_ok "allow-add" ctl allow-add Track.Example.com
 assert_not_contains "allowlisted name unblocked" '"track.example.com."' "$(cat "$D/blocklist.conf")"
@@ -2155,6 +2163,9 @@ assert_contains "anchor up to date" '"changed":false' "$(ctl anchor-update)"
 touch "$STUB_STATE/anchor.fail"
 assert_contains "anchor failure reported" "no address" "$(ctl anchor-update)"
 rm -f "$STUB_STATE/anchor.fail"
+echo 152 > "$STUB_STATE/anchor.exit"
+assert_contains "anchor stopped by the CPU limit" "stopped: used too much CPU time" "$(ctl anchor-update)"
+rm -f "$STUB_STATE/anchor.exit"
 touch "$STUB_STATE/anchor.update"; _m="$(calls_mark)"
 assert_contains "anchor updated" '"applied":true' "$(ctl anchor-update)"
 calls_after "$_m" | grep -qx 'unbound-control reload_keep_cache' && pass || fail "anchor updated with a reload"

@@ -6,6 +6,7 @@ user; the how and why belong in the commit message.
 
 ## Unreleased
 
+- Downloads and trust anchor updates run with fixed limits (CPU time, memory, file size, open files); one that goes over says so instead of "download failed".
 - Certificates you turn off in Android's settings are no longer trusted for list downloads or DNS-over-TLS; with DNS-over-TLS, Unbound restarts once to pick the change up.
 - Unbound's spoofing defence is on; when it empties its cache after a flood of unwanted replies, the saved copy of the cache is deleted too.
 
