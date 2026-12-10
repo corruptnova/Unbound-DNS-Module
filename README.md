@@ -39,6 +39,8 @@ release is published whenever Unbound or one of its libraries updates.
 page; compare it with your copy. Or, with the GitHub CLI, check that the
 release was built from this repository:
 `gh attestation verify unbound-dns-vX.zip --repo corruptnova/Unbound-DNS-Module`.
+Releases published before this check carry no attestation, so for those
+`gh attestation verify` reports none (HTTP 404); compare the SHA-256 instead.
 
 Requirements: Android 8.0+ on arm64-v8a, armeabi-v7a or x86_64. Magisk users
 need a WebUI host app such as KsuWebUI or MMRL.
@@ -110,8 +112,9 @@ paste the report into a bug report.
   "Use secure DNS".
 - **Certificates you turn off in Android's settings** are not trusted for list
   downloads or for DNS-over-TLS either. With DNS-over-TLS, Unbound restarts
-  once to pick the change up (a few seconds without DNS; the saved cache
-  keeps its answers).
+  once to pick the change up. While it restarts, the phone uses the
+  network's own DNS, unencrypted and without blocking, as at any restart;
+  the saved cache keeps its answers.
 - **Some kernels can't redirect IPv6 DNS.** The WebUI says so, and DNS keeps
   working.
 - **Memory:** about 400 bytes per blocked domain (250,000 domains ≈ 100 MB).

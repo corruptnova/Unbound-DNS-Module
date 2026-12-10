@@ -10,6 +10,8 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-10-hardening-design.md`
 
+> The spec was amended during execution (commits 5b082e9: restart instead of reload for DNS-over-TLS; c258712: CPU hard limit 125 s). Where this plan says "reload" or "soft = hard", the spec wins.
+
 ## Global Constraints
 
 - Work on branch `claude/affectionate-mccarthy-vhps8n`; push there only. No pull request until the owner asks; then one PR for all four parts.

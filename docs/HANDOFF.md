@@ -264,21 +264,28 @@ yet: the work waits for the owner's review, then one PR for all four parts.
 1. **Spoofing defence.** `unwanted-reply-threshold: 10000000` in
    `module/conf/unbound.conf`. When Unbound logs "unwanted reply total
    reached threshold", the supervisor deletes the saved cache
-   (`run/cache.dump`) and logs the line from the plan; it reads
-   `log/unbound.log` (and the rotated `.1`) from `run/unwanted.pos`, and
-   `run/unwanted.last` keeps the last trip so it is logged once.
+   (`run/cache.dump`) and logs "unbound: emptied its cache after a flood of
+   unwanted replies, a sign of a spoofing attempt; the saved copy is deleted
+   too". It reads `log/unbound.log` from `run/unwanted.pos` (that position
+   is what makes it log once). It never reads the rotated `.1`: it scans
+   before and after the copy, inside one lock. `run/unwanted.last` is only
+   for diag.
 2. **Trust store.** `ca_bundle` leaves out the certificates turned off in
    Android's settings (`/data/misc/user/<n>/cacerts-removed`, any user).
-   State: `run/ca.stamp` (what the bundle was built from), `run/ca.info`,
+   State: `run/ca.stamp` (line 1: what the bundle was built from; line 2:
+   the cksum of the bundle built, so a `run/ca.pem` an older release
+   rewrote is rebuilt; an old one-line stamp rebuilds once), `run/ca.info`,
    `run/ca.unmatched` (removed files not found in the system store, logged
    once), `run/ca.started` (cksum of the bundle copy the running Unbound
    started with; added in review, so a DNS-over-TLS Unbound is restarted
    after a switch from recursive), and the `trust` lock
    (`run/trust.lock`). Changes are picked up within a maintenance pass; a
    DNS-over-TLS Unbound restarts once and loads the saved cache back, a
-   recursive one does not.
+   recursive one does not. `ca_tick` takes `apply`, then `update`, without
+   waiting, like the other restarts the supervisor starts on its own, and
+   restarts only when the install of the copy worked.
 3. **Limits.** `src/dropexec.c` sets them for curl, `unbound-anchor` and
-   the probe: core 0, CPU soft 120 s / hard 125 s, data 256 MiB, file size
+   `cmd notification post` (the probe does not go through `do_run`): core 0, CPU soft 120 s / hard 125 s, data 256 MiB, file size
    128 MiB, open files 128; no `RLIMIT_AS` or `RLIMIT_NPROC`. Exit 152
    reads "stopped: used too much CPU time", 153 "stopped: the download
    grew too big".

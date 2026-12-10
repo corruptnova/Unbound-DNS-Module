@@ -193,15 +193,19 @@ store folder (`/apex/com.android.conscrypt/cacerts`, else
 certificates turned off in Android's settings: Android keeps a DER copy of
 each in `/data/misc/user/<n>/cacerts-removed/`, one folder per user, named
 like the store file. The bundle is rebuilt when the names, sizes and times
-of those files change (`run/ca.stamp`), never on a timer. The supervisor
+of those files change, or when `run/ca.pem` is not the file the last build
+wrote (`run/ca.stamp`: line 1 the inputs' fingerprint, line 2 the bundle's
+`cksum`; an old one-line stamp rebuilds once), never on a timer. The supervisor
 checks every maintenance pass (5 minutes) and installs the bundle for
 Unbound (`ca_tick`). With DNS-over-TLS (not recursive) it also restarts
 Unbound, not reloads it: a reload rebuilds Unbound's outgoing TLS context
 only when `tls-service-key` is set and its files changed, and a fast reload
 only when the `tls-cert-bundle` path changes, so a running Unbound would
-keep the old bundle. The restart takes the `update` lock (busy: next pass),
+keep the old bundle. The restart takes the `apply` and `update` locks (busy: next pass),
 saves the cache and has the supervisor start Unbound the normal way, which
-loads it back.
+loads it back. `run/ca.started` keeps the `cksum` of the bundle the running
+Unbound started with, so a DNS-over-TLS Unbound that started on an older copy
+(installed under recursive, then switched by a reload) is restarted too.
 
 **Files** (all under `/data/adb/unbound`):
 - `settings.conf`, `custom.conf`, `forwarders.list` and `lists/`: what the
