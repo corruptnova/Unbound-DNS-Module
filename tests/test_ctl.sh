@@ -2518,6 +2518,37 @@ mv -f "$D/log/unbound.log.new" "$D/log/unbound.log"
 wait_for 10 test -f "$D/log/unbound.log.1" && pass || fail "spoofing: rotation: log rotated"
 wait_for 10 test ! -e "$D/run/cache.dump" && pass || fail "spoofing: rotated lines: saved cache deleted"
 assert_eq "spoofing: rotated lines: logged" 5 "$(warn_count)"
+# A scan that cannot take its lock is not "nothing found": a start does not
+# load the saved cache unscanned, and a rotation waits for the next pass.
+ctl stop >/dev/null 2>&1
+rm -f "$D/log/unbound.log" "$D/log/unbound.log.1" "$D/run/unwanted.pos"
+cache_up; echo 4 > "$STUB_STATE/ub.cached"; ctl stop >/dev/null
+[ -e "$D/run/cache.dump" ] && pass || fail "spoofing: busy: a saved cache first"
+unwanted_holder() {    # a live holder of the lock for $1 seconds
+    sh -c 'mkdir -p "$1/run/unwanted.lock"; echo $$ > "$1/run/unwanted.lock/pid"; sleep "$2"; rm -rf "$1/run/unwanted.lock"' ctl.sh "$D" "$1" & _holder=$!
+    for _i in 1 2 3 4 5; do [ -f "$D/run/unwanted.lock/pid" ] && break; sleep 1; done
+}
+: > "$D/log/unbound.log"
+unwanted_holder 16
+log_mark="$(wc -l < "$D/log/module.log")"
+sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait "$_holder"
+wait_for 10 jump_present || fail "spoofing: busy: up"
+new_log_has "cache: [0-9]* answers kept" && fail "spoofing: busy: no load unscanned" || pass
+[ -e "$D/run/cache.dump" ] && pass || fail "spoofing: busy: the saved cache stays"
+ctl stop >/dev/null 2>&1
+# A log over 512 KiB is not rotated while the scan cannot have its lock.
+rm -f "$D/log/unbound.log" "$D/log/unbound.log.1" "$D/run/unwanted.pos"; : > "$D/log/unbound.log"
+UNBOUND_POLL=1 UNBOUND_MAINT=2 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present || fail "spoofing: busy rotation: up"
+unwanted_holder 30
+{ _n=0; while [ "$_n" -lt 9000 ]; do echo "Dec 10 12:00:00 unbound[4242:0] info: ordinary filler line number $_n padding padding"; _n=$((_n + 1)); done; } > "$D/log/unbound.log.new"
+mv -f "$D/log/unbound.log.new" "$D/log/unbound.log"
+wait_for 26 test -f "$D/log/unbound.log.1" && fail "spoofing: busy: not rotated while the lock is held" || pass
+wait "$_holder"
+wait_for 15 test -f "$D/log/unbound.log.1" && pass || fail "spoofing: busy: rotated once the lock is free"
+ctl stop >/dev/null 2>&1
+rm -f "$D/log/unbound.log" "$D/log/unbound.log.1"
 # The troubleshooting report.
 assert_contains "diag: spoofing defence" "spoofing defence: Unbound emptied its cache after a flood of unwanted replies" "$(ctl diag)"
 ctl stop >/dev/null 2>&1

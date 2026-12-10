@@ -27,6 +27,8 @@ cache_header() { echo "# unbound $(unbound_version)"; }
 # saved cache is forgotten (cache_forget). Returns 0 when it wrote it.
 cache_save() {
     [ "${_cache_nosave:-0}" != 1 ] || return 1
+    # Busy (2) goes on: this save writes the cache Unbound has now, after
+    # any trip, and the holder's cache_forget waits for it and deletes it.
     unwanted_scan && return 1
     [ "$(setting_get CACHE_KEEP 1)" = 1 ] || return 1
     _csp="$(unbound_pid)"
@@ -50,7 +52,13 @@ cache_save() {
 # one Unbound refuses are deleted, not loaded. Then this Unbound's cache may
 # be saved (run/cache.loaded). Never fails a start.
 cache_load() {
+    # Never loaded unscanned: a scan that could not have its lock (2) leaves
+    # the file for the next start, and this Unbound's cache is not saved.
     unwanted_scan
+    if [ $? = 2 ]; then
+        log "cache: the log could not be checked for a spoofing flood; the saved cache is not loaded"
+        return 0
+    fi
     _cache_load_file && unbound_pid > "$RUN/cache.loaded" 2>/dev/null
     return 0
 }
@@ -129,12 +137,20 @@ unwanted_setpos() {
 # are searched for the warning; the position moves past them. A last line
 # still being written waits for the next scan; a log that shrank (rotated,
 # emptied) starts again from 0. On the warning: the saved cache goes, a log
-# line, the time in $UNWANTED_LAST. Returns 0 when it found it, 1 when not
-# (or when another scan is under way). Locks: blocked, then unwanted, then
-# cachesave, never the other way.
+# line, the time in $UNWANTED_LAST. Returns 0 when it found it, 1 when not,
+# 2 when another scan holds the lock for over 10 s (nothing was scanned).
+# Locks: blocked, then unwanted, then cachesave, never the other way.
 unwanted_scan() {
     [ -f "$UBLOG" ] || return 1
-    lock_wait unwanted 10 || return 1
+    lock_wait unwanted 10 || return 2
+    _unwanted_scan_locked; _uwq=$?
+    unlock unwanted
+    return "$_uwq"
+}
+
+# _unwanted_scan_locked: the same for a caller that holds the unwanted lock
+# (the lock is not re-entrant). 0 when it found the warning, else 1.
+_unwanted_scan_locked() {
     _uwp="$(cat "$UNWANTED_POS" 2>/dev/null)"
     case "$_uwp" in ''|*[!0-9]*) _uwp=0 ;; esac
     _uws="$(wc -c < "$UBLOG" 2>/dev/null)"
@@ -157,7 +173,6 @@ unwanted_scan() {
         rm -f "$_uwf"
     fi
     [ "$(cat "$UNWANTED_POS" 2>/dev/null)" = "$((_uwp + _uwk))" ] || unwanted_setpos "$((_uwp + _uwk))"
-    unlock unwanted
     return "$_uwr"
 }
 

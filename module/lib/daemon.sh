@@ -761,12 +761,19 @@ rotate_logs() {
         lock_wait blocked 10 || return 0
         _blocked_fold
         # The lines about to move away are scanned for Unbound's spoofing
-        # warning first (cachesave.sh).
-        unwanted_scan
-        if ublog_filter < "$UBLOG" > "$UBLOG.1.tmp" && mv -f "$UBLOG.1.tmp" "$UBLOG.1" && : > "$UBLOG"; then
-            _blocked_setpos 0
-            unwanted_setpos 0
+        # warning (cachesave.sh): before the copy, and once more for what
+        # arrived meanwhile, all under the unwanted lock to the emptying and
+        # the new positions. Busy: the log waits for the next check.
+        lock_wait unwanted 10 || { unlock blocked; return 0; }
+        _unwanted_scan_locked
+        if ublog_filter < "$UBLOG" > "$UBLOG.1.tmp" && mv -f "$UBLOG.1.tmp" "$UBLOG.1"; then
+            _unwanted_scan_locked
+            if : > "$UBLOG"; then
+                _blocked_setpos 0
+                unwanted_setpos 0
+            fi
         fi
+        unlock unwanted
         unlock blocked
     fi
 }
