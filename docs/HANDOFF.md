@@ -1,20 +1,24 @@
 # Handoff: state of the work, and what is left
 
-Updated 2026-12-07 for the next agent working on this repository. It covers
-the working sessions of 2026-12-02 to 2026-12-07. Read the README for what
+Updated 2026-12-10 for the next agent working on this repository. It covers
+the working sessions of 2026-12-02 to 2026-12-10. Read the README for what
 the module does and `docs/DEVELOPMENT.md` for how it is built and how it
 works; this file is about where things stand.
 
 ## Where things stand
 
-- **main** is at `7ee6350` (PR #11), released as **v1.26.2-r17**
-  (published 2026-12-07 by the `release` workflow, emulator included).
-- r17 holds, since r16: the Blocked lookups page (PR #10), the main page's
-  Blocked tile (PR #11), the Settings page spacing fix (PR #9), and
-  `ci.yml` skipping pushes to main.
-- **Branch `claude/unbound-dns-kernelsu-module-0d5kfl`** is the working
-  branch, started again from main after each merged PR (#7 to #11).
-  `claude/affectionate-mccarthy-vhps8n` was used up to PR #6 and is merged.
+- **main** is at `09dc25c`, released as **v1.26.3-r1** (2026-12-09). The
+  daily `check-updates` run made it by itself: Unbound 1.26.2 -> 1.26.3,
+  curl 8.23.0 -> 8.24.0, everything else unchanged. A new Unbound resets
+  `MODULE_REVISION` to 1, so the next script-only release is r2. Its tests
+  and the emulator passed with the new Unbound.
+- Before that: **v1.26.2-r18** (2026-12-08) shipped local network names
+  (PR #13); **r17** (2026-12-07) the Blocked lookups page and its tile.
+- `CHANGELOG.md` has an empty `## Unreleased` section.
+- **Branches:** `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #7 to #13)
+  and `claude/affectionate-mccarthy-vhps8n` (up to PR #6) are both fully
+  merged. The latter was fast-forwarded to main on 2026-12-10 and is in use
+  again, for the hardening design.
 - No open pull requests. No scheduled tasks or PR subscriptions are left
   running.
 
@@ -124,7 +128,15 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     setting `LOCAL_NAMES`; `module/lib/localnames.sh` forwards the local
     zones to the network's DNS on Wi-Fi/Ethernet at runtime; state in
     `run/localnames`; `ctl.sh diag` prints a `local names:` line; WebUI
-    switch; an emulator stage turns Wi-Fi off and on. Not yet released.
+    switch; an emulator stage turns Wi-Fi off and on. PR #13 (`a52d726`).
+25. **Release r18** (2026-12-08, by the owner): `MODULE_REVISION` bumped to
+    18 (`eb82865`), then published by running `check-updates` by hand,
+    which publishes whenever `versions.env` names a version with no release
+    yet; its notes came from `## Unreleased`, renamed afterwards
+    (`a90063d`). A `release` run started before the bump failed harmlessly
+    ("a release with the same tag name already exists: v1.26.2-r17").
+26. **v1.26.3-r1** (`09dc25c`, 2026-12-09): the automatic upstream update
+    above.
 
 ## What is left
 
@@ -244,7 +256,8 @@ as new:
 ### Next up (the owner's choice, 2026-12-07)
 
 In this order; each goes through a design the owner reviews first.
-1. **Hardening:** `unwanted-reply-threshold` in `module/conf/unbound.conf`;
+1. **Hardening** (design started 2026-12-10, on
+   `claude/affectionate-mccarthy-vhps8n`): `unwanted-reply-threshold` in `module/conf/unbound.conf`;
    honour CAs disabled in Android settings (`/data/misc/user/0/cacerts-removed`)
    in `ca_bundle`; resource limits for curl and `unbound-anchor` in
    `src/dropexec.c`; build provenance attestations for releases.
@@ -280,9 +293,9 @@ shellcheck -S warning -s dash -x module/ctl.sh module/lib/*.sh module/service.sh
 shellcheck -S warning -x -P scripts scripts/*.sh tests/emulator/smoke.sh
 ```
 
-Counts on main (2026-12-07, r17): blocklist 21, cacheage 8, ctl 808,
-dropexec 63, install 29, signatures 9, live Unbound 55 (58 where loopback
-has `::1`, as on CI), and the WebUI test passes.
+Counts on CI for main (2026-12-09, v1.26.3-r1): blocklist 21, cacheage 8,
+ctl 964, dropexec 82, install 29, signatures 9, live Unbound 70 (fewer
+where loopback has no `::1`), and the WebUI test passes.
 
 - `tests/stubs/` fakes Android tools and the module's binaries
   (`tests/stubs/bin/unbound`, `unbound-control`, `dropexec`, `curl`). They
@@ -308,10 +321,14 @@ has `::1`, as on CI), and the WebUI test passes.
   About 40 min. A merge commit on main gets no run of its own; a release
   builds and tests main again before publishing.
 - `check-updates` (daily, main only) pins new upstream versions whose
-  signatures check out, then builds and publishes. It uses the
+  signatures check out, then builds and publishes. It publishes whenever
+  `versions.env` names a version that has no release yet, also with no
+  upstream change (run by hand after a bump, as for r18). It uses the
   `## Unreleased` notes when there is no section for the new version.
 - `release` (tag `v*` or manual) builds, tests and publishes the version in
-  `versions.env`; notes come from the CHANGELOG section of that version.
+  `versions.env`; notes come from the CHANGELOG section of that version
+  (else `## Unreleased`). It fails at the end if that version is already
+  released, so bump first.
 - To release by hand: bump `MODULE_REVISION` in `versions.env`, rename
   `## Unreleased` to `## v<unbound>-r<rev>` in `CHANGELOG.md` (see
   `9ce0d9d`), get it onto main (a PR, or a fast-forward when the owner
@@ -325,9 +342,10 @@ has `::1`, as on CI), and the WebUI test passes.
 ### The owner's preferences seen so far
 
 - Open a PR, merge or release only when asked. They usually merge PRs
-  themselves (#6 to #11); they asked for r14 to be merged and released in
+  themselves (#6 to #13); they asked for r14 to be merged and released in
   one go, for r16 to be released straight from main, and for r17's bump to
-  ride in its PR and be released once they merged it.
+  ride in its PR and be released once they merged it. They bumped and
+  released r18 themselves.
 - Plain, short wording in user-facing text. Changelog entries are one or
   two lines about what changed for the user; the how and why go in the
   commit message.
