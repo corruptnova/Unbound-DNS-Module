@@ -106,10 +106,12 @@ resolver_label() {
 _yn() { if [ "$1" = 1 ]; then echo yes; else echo no; fi; }
 
 # Android's system CA store, copied inside the chroot for DNS-over-TLS.
+# Non-zero when the copy could not be put in place.
 install_ca_bundle() {
     _ca="$(ca_bundle)" || return 0
-    cp -f "$_ca" "$CA_IN_CHROOT.tmp" 2>/dev/null && mv -f "$CA_IN_CHROOT.tmp" "$CA_IN_CHROOT"
+    cp -f "$_ca" "$CA_IN_CHROOT.tmp" 2>/dev/null && mv -f "$CA_IN_CHROOT.tmp" "$CA_IN_CHROOT" || return 1
     chmod 0644 "$CA_IN_CHROOT" 2>/dev/null
+    return 0
 }
 
 write_options_conf() {

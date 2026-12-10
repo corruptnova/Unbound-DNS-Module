@@ -145,8 +145,11 @@ ca_info() {
 # next pass starts it again (the saved cache comes back with it) when the
 # copy is new, or when it is not the one this Unbound started with
 # (run/ca.started: a copy installed under the recursive resolver, and a
-# switch to DNS-over-TLS by a reload since). Never while a list update runs
-# (it takes the same lock; busy means the next pass tries again). Returns 0.
+# switch to DNS-over-TLS by a reload since). Never while a settings change
+# or a list update runs (the apply and update locks, taken without waiting
+# as for every restart the supervisor starts on its own; busy means the next
+# pass tries again). A copy that cannot be installed is not logged as done
+# and does not restart anything; the next pass tries again. Returns 0.
 ca_tick() {
     _ct="$(ca_bundle)" || return 0
     _ct_new=0; cmp -s "$_ct" "$CA_IN_CHROOT" || _ct_new=1
@@ -158,20 +161,21 @@ ca_tick() {
     _ct_note="trust: certificate bundle updated"
     _ct_c="$(_ca_counts)" && _ct_note="$_ct_note: $_ct_c"
     if [ "$(opt RESOLVER)" = recursive ] || ! { unbound_running && ubctl status >/dev/null 2>&1; }; then
-        if [ "$_ct_new" = 1 ]; then
-            install_ca_bundle
+        if [ "$_ct_new" = 1 ] && install_ca_bundle; then
             log "$_ct_note"
         fi
         return 0
     fi
-    lock update || return 0
-    if [ "$_ct_new" = 1 ]; then
-        install_ca_bundle
-        log "$_ct_note"
+    lock apply || return 0
+    lock update || { unlock apply; return 0; }
+    if [ "$_ct_new" = 1 ] && ! install_ca_bundle; then
+        unlock update; unlock apply
+        return 0
     fi
+    [ "$_ct_new" = 1 ] && log "$_ct_note"
     log "trust: restarting Unbound so DNS-over-TLS uses the new bundle"
     touch "$RUN/restart"
     stop_unbound
-    unlock update
+    unlock update; unlock apply
     return 0
 }

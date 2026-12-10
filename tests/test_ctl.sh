@@ -2917,10 +2917,11 @@ turn_off() { der "$1" > "$MU/0/cacerts-removed/$(chash "$1").0"; }    # a certif
 reloads() { grep -c '^unbound-control reload_keep_cache' "$STUB_STATE/calls.log"; }
 unmatched() { tail -n +"$((log_mark + 1))" "$D/log/module.log" | grep -c 'was not found in the system store'; }
 TT="$TMP/trust"; mkdir -p "$TT"
-for n in Alpha Beta Gamma Elsewhere Foxtrot Golf Juliett Kilo Lima; do mkcert "$n" "$TT/$n.pem"; done
+for n in Alpha Beta Gamma Elsewhere Foxtrot Golf Juliett Kilo Lima Mike November; do mkcert "$n" "$TT/$n.pem"; done
 mkcert Alpha "$TT/Alpha2.pem"
 A="$TT/Alpha.pem"; A2="$TT/Alpha2.pem"; B="$TT/Beta.pem"; C="$TT/Gamma.pem"; E="$TT/Elsewhere.pem"
 F="$TT/Foxtrot.pem"; G="$TT/Golf.pem"; J="$TT/Juliett.pem"; K="$TT/Kilo.pem"; L="$TT/Lima.pem"
+M="$TT/Mike.pem"; N="$TT/November.pem"
 store "$A" 0; store "$A2" 1; store "$B" 0; store "$C" 0
 rm -f "$D/run/ca.pem" "$D/run/ca.stamp" "$D/run/ca.info" "$D/run/ca.unmatched"
 log_mark="$(wc -l < "$D/log/module.log")"
@@ -3006,7 +3007,7 @@ assert_eq "trust: lock: the stale work folder removed" "" "$(ls -d "$D"/run/ca.w
 
 # The supervisor picks up a change within a pass; with DNS-over-TLS it
 # restarts Unbound (a reload does not make it read the bundle again).
-store "$F" 0; store "$G" 0; store "$J" 0; store "$K" 0; store "$L" 0
+store "$F" 0; store "$G" 0; store "$J" 0; store "$K" 0; store "$L" 0; store "$M" 0; store "$N" 0
 ctl_stop_trust() { tctl stop >/dev/null 2>&1; }
 tdaemon() {
     log_mark="$(wc -l < "$D/log/module.log")"
@@ -3052,6 +3053,38 @@ in_bundle "$D/ca.pem" "$J" && pass || fail "trust: list update running: the chro
 release_holder update
 wait_for 10 lacks "$J" && pass || fail "trust: after the list update: the chroot copy lacks J within 10 s"
 wait_for 20 eval '[ "$(starts)" = "$((s2 + 1))" ]' && pass || fail "trust: after the list update: one restart"
+wait_for 10 jump_present
+
+# A settings change under way (the apply lock) holds the restart off too:
+# its stop would save the cache from before the change, and the start load
+# it back.
+lock_holder apply
+s6="$(starts)"
+turn_off "$M"
+sleep 5
+assert_eq "trust: settings change running: no restart" "$s6" "$(starts)"
+in_bundle "$D/ca.pem" "$M" && pass || fail "trust: settings change running: the chroot copy unchanged"
+release_holder apply
+wait_for 10 lacks "$M" && pass || fail "trust: after the settings change: the chroot copy lacks M within 10 s"
+wait_for 20 eval '[ "$(starts)" = "$((s6 + 1))" ]' && pass || fail "trust: after the settings change: one restart"
+wait_for 10 jump_present
+sleep 3
+assert_eq "trust: after the settings change: still one restart" "$((s6 + 1))" "$(starts)"
+[ ! -e "$D/run/apply.lock" ] && [ ! -e "$D/run/update.lock" ] && pass || fail "trust: both locks released"
+
+# A copy that cannot be installed: no "updated" line, no restart; the next
+# pass tries again.
+mkdir "$D/ca.pem.tmp"    # the install's rename then fails
+log_mark="$(wc -l < "$D/log/module.log")"; s7="$(starts)"
+turn_off "$N"
+sleep 5
+new_log_has "trust: certificate bundle updated" && fail "trust: install failed: no 'updated' line" || pass
+assert_eq "trust: install failed: no restart" "$s7" "$(starts)"
+in_bundle "$D/ca.pem" "$N" && pass || fail "trust: install failed: the chroot copy unchanged"
+[ ! -e "$D/run/update.lock" ] && [ ! -e "$D/run/apply.lock" ] && pass || fail "trust: install failed: both locks released"
+rm -rf "$D/ca.pem.tmp"
+wait_for 10 lacks "$N" && pass || fail "trust: install works again: the chroot copy lacks N within 10 s"
+wait_for 20 eval '[ "$(starts)" = "$((s7 + 1))" ]' && pass || fail "trust: install works again: one restart"
 wait_for 10 jump_present
 
 tctl settings-apply RESOLVER=recursive >/dev/null
