@@ -229,6 +229,10 @@ start_unbound() {
     # answers (whatever replaces blocklist.conf meanwhile).
     blocklist_keep blocklist.starting
     listen_lines > "$RUN/unbound.listen"
+    # The certificate bundle this Unbound reads (only at its start): the
+    # supervisor restarts it for DNS-over-TLS when the copy changes (trust.sh).
+    { cksum < "$CA_IN_CHROOT" > "$RUN/ca.started.tmp" && mv -f "$RUN/ca.started.tmp" "$RUN/ca.started"; } 2>/dev/null \
+        || rm -f "$RUN/ca.started" "$RUN/ca.started.tmp"
     "$BIN/unbound" -d -c "$CONF" >> "$UBLOG" 2>&1 &
     _ub=$!
     echo "$_ub" > "$RUN/unbound.pid"

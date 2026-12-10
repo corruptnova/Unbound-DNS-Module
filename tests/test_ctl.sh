@@ -163,6 +163,12 @@ assert_contains "error recorded" '"status":"error"' "$json"
 assert_contains "error message" "404" "$json"
 assert_json "lists json with error" "$json"
 rm -f "$STUB_STATE/curl.fail"
+# curl's advice lines after a certificate failure are not the message: the
+# line that says what failed is.
+touch "$STUB_STATE/curl.tls"
+assert_fails "update with a certificate failure" ctl update-lists --force
+assert_contains "certificate failure: curl's own line" "curl: (60) SSL certificate problem" "$(ctl lists)"
+rm -f "$STUB_STATE/curl.tls"
 
 assert_ok "allow-add" ctl allow-add Track.Example.com
 assert_not_contains "allowlisted name unblocked" '"track.example.com."' "$(cat "$D/blocklist.conf")"
@@ -2929,6 +2935,33 @@ tctl update-lists --force >/dev/null 2>&1
 grep -q 'notbase64' "$D/run/ca.pem" && pass || fail "trust: unreadable inputs: a store file that cannot be decoded is kept"
 rm -f "$MU/0/cacerts-removed/$(chash "$A").5" "$CS/$(chash "$E").0" "$MU/0/cacerts-removed/$(chash "$E").0"
 
+# A build that fails to write the whole bundle keeps the old bundle and
+# stamp (a full /data must not leave a short one in place).
+cp "$D/run/ca.pem" "$TMP/ca.before"; cp "$D/run/ca.stamp" "$TMP/stamp.before"
+store "$F" 9; mv "$CS/$(chash "$F").9" "$CS/00000000.9"
+_out="$( UNBOUND_CA_BUNDLE='' UNBOUND_CA_STORES="$CS" UNBOUND_MISC_USER="$MU"
+    . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/daemon.sh"; . "$MOD/lib/trust.sh"
+    cat() { case "$1" in *00000000.9) return 1 ;; esac; command cat "$@"; }
+    ca_bundle )"
+assert_eq "trust: a failed build: the old bundle is printed" "$D/run/ca.pem" "$_out"
+cmp -s "$TMP/ca.before" "$D/run/ca.pem" && pass || fail "trust: a failed build: the old bundle kept"
+cmp -s "$TMP/stamp.before" "$D/run/ca.stamp" && pass || fail "trust: a failed build: the stamp kept"
+assert_eq "trust: a failed build: no work folder left" "" "$(ls -d "$D"/run/ca.work.* 2>/dev/null)"
+rm -f "$CS/00000000.9"
+# One build at a time (the trust lock): a build waits for another's end,
+# and clears the work folders a killed one left.
+mkdir -p "$D/run/ca.work.99999"
+sh -c 'mkdir -p "$1/run/trust.lock"; echo $$ > "$1/run/trust.lock/pid"; sleep 4; rm -rf "$1/run/trust.lock"' ctl.sh "$D" & _holder=$!
+for _i in 1 2 3 4 5; do [ -f "$D/run/trust.lock/pid" ] && break; sleep 1; done
+cp "$D/run/ca.stamp" "$TMP/stamp.before"
+touch -t 202002030000 "$MU/0/cacerts-removed/$(chash "$A").0"
+_t0="$(date +%s)"
+tctl update-lists --force >/dev/null 2>&1
+[ "$(( $(date +%s) - _t0 ))" -ge 2 ] && pass || fail "trust: lock: the build waited for the holder"
+cmp -s "$TMP/stamp.before" "$D/run/ca.stamp" && fail "trust: lock: built after the release" || pass
+assert_eq "trust: lock: the stale work folder removed" "" "$(ls -d "$D"/run/ca.work.* 2>/dev/null)"
+wait "$_holder"
+
 # The supervisor picks up a change within a pass; with DNS-over-TLS it
 # restarts Unbound (a reload does not make it read the bundle again).
 store "$F" 0; store "$G" 0; store "$J" 0; store "$K" 0; store "$L" 0
@@ -2942,6 +2975,7 @@ tdaemon() {
 lacks() { ! in_bundle "$D/ca.pem" "$1"; }
 tctl settings-apply RESOLVER=quad9 >/dev/null
 tdaemon
+assert_eq "trust: the start's bundle is the copy" "$(cksum < "$D/ca.pem")" "$(cat "$D/run/ca.started" 2>/dev/null)"
 echo 7 > "$STUB_STATE/ub.cached"
 in_bundle "$D/ca.pem" "$F" && pass || fail "trust: DoT: the chroot copy holds F at first"
 r0="$(reloads)"; starts() { grep -c 'unbound: running' "$D/log/module.log"; }; s0="$(starts)"
@@ -2988,8 +3022,20 @@ sleep 4
 assert_eq "trust: recursive: no reload" "$r3" "$(reloads)"
 assert_eq "trust: recursive: no restart" "$s3" "$(starts)"
 
-# Unbound down: the copy is installed, no reload.
+# The copy installed under the recursive resolver (no restart then) is not
+# what a DNS-over-TLS Unbound has read: switching to it by a reload (which
+# keeps the old TLS context) is followed by one restart.
+log_mark="$(wc -l < "$D/log/module.log")"; s5="$(starts)"
 tctl settings-apply RESOLVER=quad9 >/dev/null
+wait_for 20 eval '[ "$(starts)" = "$((s5 + 1))" ]' && pass || fail "trust: switched to DoT with a stale copy: Unbound restarted"
+assert_eq "trust: switched to DoT: one restart line" 1 "$(new_log_count 'trust: restarting')"
+new_log_has "trust: certificate bundle updated" && fail "trust: switched to DoT: no new 'updated' line" || pass
+wait_for 10 jump_present
+assert_eq "trust: the new start's bundle is the copy" "$(cksum < "$D/ca.pem")" "$(cat "$D/run/ca.started" 2>/dev/null)"
+sleep 4
+assert_eq "trust: switched to DoT: still one restart" "$((s5 + 1))" "$(starts)"
+
+# Unbound down: the copy is installed, no reload.
 cp "$D/custom.conf" "$TMP/custom.keep"; echo "BROKEN" >> "$D/custom.conf"
 log_mark="$(wc -l < "$D/log/module.log")"
 kill "$(cat "$STUB_STATE/unbound.pid")" 2>/dev/null

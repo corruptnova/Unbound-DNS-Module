@@ -26,10 +26,12 @@ _ca_pem_body() {
 }
 
 # _ca_build STORE: the bundle for STORE in $RUN/ca.pem; "kept left-out" in
-# ca.info. Returns 1 when it could not be written.
+# ca.info. Returns 1, changing nothing, when the bundle could not be written
+# whole or has no certificate (a full /data must not leave a short one).
+# Called with the trust lock held.
 _ca_build() {
     _cb_w="$RUN/ca.work.$$"
-    rm -rf "$_cb_w"; mkdir -p "$_cb_w" || return 1
+    rm -rf "$RUN"/ca.work.*; mkdir -p "$_cb_w" || return 1
     # Every removed copy as DER: $_cb_w/<hash>.<k>.der, its path in .src.
     _cb_k=0
     for _cb_f in "$MISC_USER"/*/cacerts-removed/*; do
@@ -38,8 +40,8 @@ _ca_build() {
         _ca_der "$_cb_f" > "$_cb_w/${_cb_n%.*}.$_cb_k.der"
         printf '%s\n' "$_cb_f" > "$_cb_w/${_cb_n%.*}.$_cb_k.src"
     done
-    _cb_kept=0; _cb_out=0
-    : > "$_cb_w/bundle"
+    _cb_kept=0; _cb_out=0; _cb_bad=0
+    : > "$_cb_w/bundle" || _cb_bad=1
     for _cb_s in "$1"/*; do
         [ -f "$_cb_s" ] || continue
         _cb_n="${_cb_s##*/}"
@@ -59,10 +61,14 @@ _ca_build() {
         if [ "$_cb_drop" = 1 ]; then
             _cb_out=$((_cb_out + 1))
         else
-            cat "$_cb_s" >> "$_cb_w/bundle"
+            cat "$_cb_s" >> "$_cb_w/bundle" || _cb_bad=1
             _cb_kept=$((_cb_kept + 1))
         fi
     done
+    if [ "$_cb_bad" = 1 ] || [ ! -s "$_cb_w/bundle" ]; then
+        rm -rf "$_cb_w"
+        return 1
+    fi
     # A removed copy that matches no store file: said once per file.
     : > "$_cb_w/unmatched"
     for _cb_f in "$_cb_w"/*.src; do
@@ -74,25 +80,36 @@ _ca_build() {
             || log "trust: a certificate turned off in Android settings was not found in the system store (${_cb_p##*/})"
     done
     mv -f "$_cb_w/unmatched" "$RUN/ca.unmatched"
-    echo "$_cb_kept $_cb_out" > "$RUN/ca.info"
+    echo "$_cb_kept $_cb_out" > "$RUN/ca.info.tmp" && mv -f "$RUN/ca.info.tmp" "$RUN/ca.info"
     mv -f "$_cb_w/bundle" "$RUN/ca.pem" || { rm -rf "$_cb_w"; return 1; }
     rm -rf "$_cb_w"
+}
+
+# _ca_fingerprint STORE: what the last build saw of the inputs.
+_ca_fingerprint() {
+    { echo "$1"; stat -c '%n %s %Y' "$1"/* "$MISC_USER"/*/cacerts-removed/* 2>/dev/null; } | cksum
 }
 
 # ca_bundle: prints the path of the bundle (UNBOUND_CA_BUNDLE replaces it),
 # non-zero when there is none. Rebuilt when it is missing or empty, or when
 # the store's or the removed copies' names, sizes and times are not what the
-# last build saw. No store folder found: nothing is rebuilt.
+# last build saw. One build at a time (the trust lock, a leaf: nothing else
+# is locked meanwhile); busy for long, the bundle there is is used. No store
+# folder found, or a build that fails: the old bundle stays, and the next
+# call tries again.
 ca_bundle() {
     _ca="$RUN/ca.pem"
     _ca_store=""
     for _ca_d in $CA_STORES; do
         if ls "$_ca_d"/*.0 >/dev/null 2>&1; then _ca_store="$_ca_d"; break; fi
     done
-    if [ -n "$_ca_store" ]; then
-        _ca_fp="$({ echo "$_ca_store"; stat -c '%n %s %Y' "$_ca_store"/* "$MISC_USER"/*/cacerts-removed/* 2>/dev/null; } | cksum)"
-        if [ ! -s "$_ca" ] || [ "$_ca_fp" != "$(cat "$RUN/ca.stamp" 2>/dev/null)" ]; then
-            _ca_build "$_ca_store" && { echo "$_ca_fp" > "$RUN/ca.stamp.$$" && mv -f "$RUN/ca.stamp.$$" "$RUN/ca.stamp"; }
+    if [ -n "$_ca_store" ] && { [ ! -s "$_ca" ] || [ "$(_ca_fingerprint "$_ca_store")" != "$(cat "$RUN/ca.stamp" 2>/dev/null)" ]; }; then
+        if lock_wait trust 30; then
+            _ca_fp="$(_ca_fingerprint "$_ca_store")"
+            if [ ! -s "$_ca" ] || [ "$_ca_fp" != "$(cat "$RUN/ca.stamp" 2>/dev/null)" ]; then
+                _ca_build "$_ca_store" && { echo "$_ca_fp" > "$RUN/ca.stamp.tmp" && mv -f "$RUN/ca.stamp.tmp" "$RUN/ca.stamp"; }
+            fi
+            unlock trust
         fi
     fi
     [ -n "${UNBOUND_CA_BUNDLE:-}" ] && _ca="$UNBOUND_CA_BUNDLE"
@@ -114,22 +131,33 @@ ca_info() {
 # the built one differs. Only DNS-over-TLS (not the recursive resolver) uses
 # it, and Unbound reads it only when it starts (a reload does not rebuild
 # its TLS context), so a running Unbound is stopped and the supervisor's
-# next pass starts it again (the saved cache comes back with it). Never
-# while a list update runs (it takes the same lock; busy means the next pass
-# tries again). Returns 0.
+# next pass starts it again (the saved cache comes back with it) when the
+# copy is new, or when it is not the one this Unbound started with
+# (run/ca.started: a copy installed under the recursive resolver, and a
+# switch to DNS-over-TLS by a reload since). Never while a list update runs
+# (it takes the same lock; busy means the next pass tries again). Returns 0.
 ca_tick() {
     _ct="$(ca_bundle)" || return 0
-    cmp -s "$_ct" "$CA_IN_CHROOT" && return 0
+    _ct_new=0; cmp -s "$_ct" "$CA_IN_CHROOT" || _ct_new=1
+    _ct_stale=0
+    if [ -s "$RUN/ca.started" ] && [ "$(cksum < "$CA_IN_CHROOT" 2>/dev/null)" != "$(cat "$RUN/ca.started")" ]; then
+        _ct_stale=1
+    fi
+    [ "$_ct_new" = 1 ] || [ "$_ct_stale" = 1 ] || return 0
     _ct_note="trust: certificate bundle updated"
     _ct_c="$(_ca_counts)" && _ct_note="$_ct_note: $_ct_c"
     if [ "$(opt RESOLVER)" = recursive ] || ! { unbound_running && ubctl status >/dev/null 2>&1; }; then
-        install_ca_bundle
-        log "$_ct_note"
+        if [ "$_ct_new" = 1 ]; then
+            install_ca_bundle
+            log "$_ct_note"
+        fi
         return 0
     fi
     lock update || return 0
-    install_ca_bundle
-    log "$_ct_note"
+    if [ "$_ct_new" = 1 ]; then
+        install_ca_bundle
+        log "$_ct_note"
+    fi
     log "trust: restarting Unbound so DNS-over-TLS uses the new bundle"
     touch "$RUN/restart"
     stop_unbound
