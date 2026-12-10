@@ -376,6 +376,12 @@ of these as safe to leave; none changes what a user gets in practice:
   install-failure test relies on `mv` refusing a directory over a file;
   some "nothing happened" checks follow a fixed sleep (they can only pass
   wrongly, and each is followed by a positive check).
+- Flaky tests: two release-gating flakes were fixed in the tests (the
+  failed-unforward local-names test now waits for the prove call;
+  `lock_holder` takes its lock with plain `mkdir`, never `-p`). One more
+  failed once, only under heavy artificial load (3 parallel test_ctl runs
+  plus 8 busy loops): "announced, DNSSEC on again: forwarded". Left alone;
+  look at its wait first if it shows up on CI.
 
 ### Ideas suggested earlier, not started
 
@@ -413,8 +419,9 @@ ctl 964, dropexec 82, install 29, signatures 9, live Unbound 70 (fewer
 where loopback has no `::1`), and the WebUI test passes.
 
 Counts on the hardening branch (last full runs): blocklist 21, cacheage 8,
-ctl 1042, dropexec 88, install 29, signatures 9, live Unbound 69, and the
-WebUI test passes.
+ctl 1063, dropexec 88, install 29, signatures 9, live Unbound 69, and the
+WebUI test passes. CI on the branch's last commit passed every job,
+including the emulator (2026-12-10).
 
 - `tests/stubs/` fakes Android tools and the module's binaries
   (`tests/stubs/bin/unbound`, `unbound-control`, `dropexec`, `curl`). They
