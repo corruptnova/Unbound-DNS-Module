@@ -52,6 +52,17 @@ wait_for() {
 }
 jump_present() { grep -qx -- '-j UNBOUND_DNS' "$STUB_STATE/iptables/nat/OUTPUT" 2>/dev/null; }
 jump_absent() { ! jump_present; }
+# lock_holder NAME: a live holder of run/NAME.lock until release_holder (at
+# most 120 s): a test releases it when it has seen what it waits for, never
+# on a timer.
+lock_holder() {
+    rm -f "$D/run/$1.release"
+    sh -c 'mkdir -p "$1/run/$2.lock"; echo $$ > "$1/run/$2.lock/pid"; i=0
+           while [ ! -f "$1/run/$2.release" ] && [ $i -lt 600 ]; do sleep 0.2; i=$((i+1)); done
+           rm -rf "$1/run/$2.lock" "$1/run/$2.release"' ctl.sh "$D" "$1" & _holder=$!
+    wait_for 5 test -f "$D/run/$1.lock/pid"
+}
+release_holder() { touch "$D/run/$1.release"; wait "$_holder"; }
 # What the root manager's module list shows: module.prop's description.
 desc() { sed -n 's/^description=//p' "$MOD/module.prop"; }
 desc_is() { [ "$(desc)" = "$1" ]; }
@@ -2113,14 +2124,13 @@ assert_contains "refusal names the options" "may not set username, chroot:" \
 assert_eq "custom.conf unchanged after refusals" "$(cat "$TMP/custom.txt")" "$(cat "$D/custom.conf")"
 # One custom-set waiting for its turn, another refused meanwhile: each keeps
 # its own text, so the waiting one installs what it checked.
-sh -c 'mkdir -p "$1/run/apply.lock"; echo $$ > "$1/run/apply.lock/pid"; sleep 4' ctl.sh "$D" & _holder=$!
-for _i in 1 2 3 4 5; do [ -f "$D/run/apply.lock/pid" ] && break; sleep 1; done
+lock_holder apply
 printf 'server:\n    # waited for its turn\n' > "$TMP/custom-wait.txt"
 ctl custom-set "$(base64 < "$TMP/custom-wait.txt" | tr -d '\n')" > "$TMP/cs.out" 2>&1 & _cs=$!
 wait_for 5 sh -c "ls '$D'/run/custom.new* >/dev/null 2>&1" || fail "custom-set waiting: staged"
 ctl custom-set "$(b64 'server:
     username: ""')" >/dev/null 2>&1 && fail "custom-set meanwhile: refused" || pass
-wait "$_holder"; wait "$_cs"
+release_holder apply; wait "$_cs"
 assert_eq "custom-set waiting: its own text installed" "$(cat "$TMP/custom-wait.txt")" "$(cat "$D/custom.conf")"
 ls "$D"/run/custom.new* >/dev/null 2>&1 && fail "custom-set: nothing staged left" || pass
 # A quoted heredoc keeps the text exactly as written.
@@ -2546,15 +2556,12 @@ ctl stop >/dev/null 2>&1
 rm -f "$D/log/unbound.log" "$D/log/unbound.log.1" "$D/run/unwanted.pos"
 cache_up; echo 4 > "$STUB_STATE/ub.cached"; ctl stop >/dev/null
 [ -e "$D/run/cache.dump" ] && pass || fail "spoofing: busy: a saved cache first"
-unwanted_holder() {    # a live holder of the lock for $1 seconds
-    sh -c 'mkdir -p "$1/run/unwanted.lock"; echo $$ > "$1/run/unwanted.lock/pid"; sleep "$2"; rm -rf "$1/run/unwanted.lock"' ctl.sh "$D" "$1" & _holder=$!
-    for _i in 1 2 3 4 5; do [ -f "$D/run/unwanted.lock/pid" ] && break; sleep 1; done
-}
 : > "$D/log/unbound.log"
-unwanted_holder 16
+lock_holder unwanted
 log_mark="$(wc -l < "$D/log/module.log")"
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
-wait "$_holder"
+wait_for 40 new_log_has "the saved cache is not loaded" && pass || fail "spoofing: busy: the start gave up on the scan and said so"
+release_holder unwanted
 wait_for 10 jump_present || fail "spoofing: busy: up"
 new_log_has "cache: [0-9]* answers kept" && fail "spoofing: busy: no load unscanned" || pass
 [ -e "$D/run/cache.dump" ] && pass || fail "spoofing: busy: the saved cache stays"
@@ -2563,11 +2570,11 @@ ctl stop >/dev/null 2>&1
 rm -f "$D/log/unbound.log" "$D/log/unbound.log.1" "$D/run/unwanted.pos"; : > "$D/log/unbound.log"
 UNBOUND_POLL=1 UNBOUND_MAINT=2 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present || fail "spoofing: busy rotation: up"
-unwanted_holder 30
+lock_holder unwanted
 { _n=0; while [ "$_n" -lt 9000 ]; do echo "Dec 10 12:00:00 unbound[4242:0] info: ordinary filler line number $_n padding padding"; _n=$((_n + 1)); done; } > "$D/log/unbound.log.new"
 mv -f "$D/log/unbound.log.new" "$D/log/unbound.log"
-wait_for 26 test -f "$D/log/unbound.log.1" && fail "spoofing: busy: not rotated while the lock is held" || pass
-wait "$_holder"
+wait_for 20 test -f "$D/log/unbound.log.1" && fail "spoofing: busy: not rotated while the lock is held" || pass
+release_holder unwanted
 wait_for 15 test -f "$D/log/unbound.log.1" && pass || fail "spoofing: busy: rotated once the lock is free"
 ctl stop >/dev/null 2>&1
 rm -f "$D/log/unbound.log" "$D/log/unbound.log.1"
@@ -2986,16 +2993,16 @@ rm -f "$CS/00000000.9"
 # One build at a time (the trust lock): a build waits for another's end,
 # and clears the work folders a killed one left.
 mkdir -p "$D/run/ca.work.99999"
-sh -c 'mkdir -p "$1/run/trust.lock"; echo $$ > "$1/run/trust.lock/pid"; sleep 4; rm -rf "$1/run/trust.lock"' ctl.sh "$D" & _holder=$!
-for _i in 1 2 3 4 5; do [ -f "$D/run/trust.lock/pid" ] && break; sleep 1; done
+lock_holder trust
 cp "$D/run/ca.stamp" "$TMP/stamp.before"
 touch -t 202002030000 "$MU/0/cacerts-removed/$(chash "$A").0"
-_t0="$(date +%s)"
-tctl update-lists --force >/dev/null 2>&1
-[ "$(( $(date +%s) - _t0 ))" -ge 2 ] && pass || fail "trust: lock: the build waited for the holder"
+tctl update-lists --force >/dev/null 2>&1 & _ul=$!
+sleep 3
+cmp -s "$TMP/stamp.before" "$D/run/ca.stamp" && pass || fail "trust: lock: nothing built while the holder has the lock"
+release_holder trust
+wait "$_ul"
 cmp -s "$TMP/stamp.before" "$D/run/ca.stamp" && fail "trust: lock: built after the release" || pass
 assert_eq "trust: lock: the stale work folder removed" "" "$(ls -d "$D"/run/ca.work.* 2>/dev/null)"
-wait "$_holder"
 
 # The supervisor picks up a change within a pass; with DNS-over-TLS it
 # restarts Unbound (a reload does not make it read the bundle again).
@@ -3036,14 +3043,13 @@ assert_eq "trust: after a list update: one restart (the update's own reload is n
 wait_for 10 jump_present
 
 # While a list update holds its lock, nothing is installed or restarted.
-sh -c 'mkdir -p "$1/run/update.lock"; echo $$ > "$1/run/update.lock/pid"; sleep 6; rm -rf "$1/run/update.lock"' ctl.sh "$D" & _holder=$!
-for _i in 1 2 3 4 5; do [ -f "$D/run/update.lock/pid" ] && break; sleep 1; done
+lock_holder update
 s2="$(starts)"
 turn_off "$J"
-sleep 4
+sleep 5
 assert_eq "trust: list update running: no restart" "$s2" "$(starts)"
 in_bundle "$D/ca.pem" "$J" && pass || fail "trust: list update running: the chroot copy unchanged"
-wait "$_holder"
+release_holder update
 wait_for 10 lacks "$J" && pass || fail "trust: after the list update: the chroot copy lacks J within 10 s"
 wait_for 20 eval '[ "$(starts)" = "$((s2 + 1))" ]' && pass || fail "trust: after the list update: one restart"
 wait_for 10 jump_present
