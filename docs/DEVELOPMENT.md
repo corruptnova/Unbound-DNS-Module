@@ -56,6 +56,11 @@ node tests/webui/webui.test.cjs  # the WebUI, in Chromium (Playwright)
   `v<unbound>-r<revision>` tag is pushed, or by hand from the Actions tab.
   After script-only changes, bump `MODULE_REVISION` and rename
   `## Unreleased` in `CHANGELOG.md` first.
+- Both publish jobs (**release** and **check-updates**) attest the zip and
+  `update.json` with `actions/attest-build-provenance`, then run
+  `gh attestation verify` on the zip for this repository. If that fails,
+  the job fails and nothing is published. Nothing runs these steps before
+  a release, so after the next one, verify the zip by hand.
 
 ## How it works
 

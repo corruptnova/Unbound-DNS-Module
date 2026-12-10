@@ -18,7 +18,8 @@ works; this file is about where things stand.
 - **Branches:** `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #7 to #13)
   and `claude/affectionate-mccarthy-vhps8n` (up to PR #6) are both fully
   merged. The latter was fast-forwarded to main on 2026-12-10 and is in use
-  again, for the hardening design.
+  again, for the hardening work (see "Hardening: built, waiting for the
+  owner's review"); it is not in a pull request yet.
 - No open pull requests. No scheduled tasks or PR subscriptions are left
   running.
 
@@ -253,15 +254,86 @@ as new:
   the emptying are lost, as before this feature. If the lock stays busy
   for 10 s, the rotation waits for the next check.
 
-### Next up (the owner's choice, 2026-12-07)
+### Hardening: built, waiting for the owner's review (2026-12-10)
 
-In this order; each goes through a design the owner reviews first.
-1. **Hardening** (design written 2026-12-10, waiting for the owner's
-   review: `docs/superpowers/specs/2026-12-10-hardening-design.md`, on
-   `claude/affectionate-mccarthy-vhps8n`): `unwanted-reply-threshold` in `module/conf/unbound.conf`;
-   honour CAs disabled in Android settings (`/data/misc/user/0/cacerts-removed`)
-   in `ca_bundle`; resource limits for curl and `unbound-anchor` in
-   `src/dropexec.c`; build provenance attestations for releases.
+Design `docs/superpowers/specs/2026-12-10-hardening-design.md`, plan
+`docs/superpowers/plans/2026-12-10-hardening.md`, all four parts on
+`claude/affectionate-mccarthy-vhps8n`. Nothing is pushed to a pull request
+yet: the work waits for the owner's review, then one PR for all four parts.
+1. **Spoofing defence.** `unwanted-reply-threshold: 10000000` in
+   `module/conf/unbound.conf`. When Unbound logs "unwanted reply total
+   reached threshold", the supervisor deletes the saved cache
+   (`run/cache.dump`) and logs the line from the plan; it reads
+   `log/unbound.log` (and the rotated `.1`) from `run/unwanted.pos`, and
+   `run/unwanted.last` keeps the last trip so it is logged once.
+2. **Trust store.** `ca_bundle` leaves out the certificates turned off in
+   Android's settings (`/data/misc/user/<n>/cacerts-removed`, any user).
+   State: `run/ca.stamp` (what the bundle was built from), `run/ca.info`,
+   `run/ca.unmatched` (removed files not found in the system store, logged
+   once), `run/ca.started` (cksum of the bundle copy the running Unbound
+   started with; added in review, so a DNS-over-TLS Unbound is restarted
+   after a switch from recursive), and the `trust` lock
+   (`run/trust.lock`). Changes are picked up within a maintenance pass; a
+   DNS-over-TLS Unbound restarts once and loads the saved cache back, a
+   recursive one does not.
+3. **Limits.** `src/dropexec.c` sets them for curl, `unbound-anchor` and
+   the probe: core 0, CPU soft 120 s / hard 125 s, data 256 MiB, file size
+   128 MiB, open files 128; no `RLIMIT_AS` or `RLIMIT_NPROC`. Exit 152
+   reads "stopped: used too much CPU time", 153 "stopped: the download
+   grew too big".
+4. **Provenance.** Both `publish` jobs attest the zip and `update.json`,
+   then verify the zip, before `gh release create`.
+
+What the builder confirmed:
+- **Warning text:** "unwanted reply total reached threshold" is in Unbound
+  1.26.3, `services/outside_network.c`.
+- **AOSP format:** the removed copy is `getEncoded()` DER named
+  `<subject_hash_old>.<n>` (`TrustedCertificateStore.writeCertificate`).
+  PEM is accepted as a fallback.
+- **`base64 -d`** ignores line breaks in both BusyBox and toybox.
+- **Reload vs restart:** a reload does not make Unbound read
+  `tls-cert-bundle` again. Live test on 1.19.2 and the 1.26.3 source: a
+  reload rebuilds the outgoing TLS context only when `tls-service-key`
+  files change, and fast_reload only when the bundle path changes. Hence
+  the restart for DNS-over-TLS (owner decision; spec amended).
+- **CPU limit:** with equal soft and hard limits Linux sends SIGKILL (137)
+  at the hard limit before SIGXCPU (152), so the hard limit is 5 s above
+  the soft one (spec amended). The other limits are soft = hard.
+- **`RLIMIT_DATA` on the emulator:** CI ran the emulator with all five
+  limits in place (data at 256 MiB) and the bundled static curl, with 0
+  FAIL lines: list download, TLS trust stage, trust anchor checked with
+  IANA, and the notification posted with `cmd notification post`. The
+  limit is kept.
+- **Emulator trust stage:** CI passed it on a real Android image: a
+  download fails with the certificate's root turned off, the list names the
+  certificate, and it works again once turned back on.
+- **The action:** `actions/attest-build-provenance` v4.2.2, pinned to
+  a full commit hash in both workflows (the owner supplied hash and
+  version).
+  Its v4 inputs (`subject-path` as a list of paths) could not be checked
+  against its source from this session; the first release run shows
+  whether the attest and verify steps work.
+- **Not verified:** nothing runs the attest and verify steps before a
+  release. After the first release with them, run
+  `gh attestation verify unbound-dns-vX.zip --repo corruptnova/Unbound-DNS-Module`
+  once by hand.
+- **Immutable releases (open, for the owner).** GitHub's docs say that
+  with the setting on, a published release's assets and tag cannot change,
+  and that creating one also generates a release attestation
+  (docs.github.com, "Immutable releases"). They recommend creating the
+  release as a draft, attaching all assets, then publishing, and say a
+  release created as a draft first lets you attach assets before it
+  becomes immutable ("Managing releases in a repository"). They do not say
+  whether `gh release create TAG files...` does that in one call; the
+  `cli/cli` source was not read (out of this session's scope). Open: to
+  settle it, turn the setting on for a test release (or a scratch
+  repository), run `gh release create test-1 file --target SHA`, and see
+  whether it succeeds. If it fails, publish in three steps: `gh release
+  create --draft`, `gh release upload`, `gh release edit --draft=false`.
+  The setting is not changed.
+
+Review findings deferred to the final whole-branch review are in the
+controller's ledger, not here.
 
 ### Ideas suggested earlier, not started
 
@@ -297,6 +369,10 @@ shellcheck -S warning -x -P scripts scripts/*.sh tests/emulator/smoke.sh
 Counts on CI for main (2026-12-09, v1.26.3-r1): blocklist 21, cacheage 8,
 ctl 964, dropexec 82, install 29, signatures 9, live Unbound 70 (fewer
 where loopback has no `::1`), and the WebUI test passes.
+
+Counts on the hardening branch (last full runs): blocklist 21, cacheage 8,
+ctl 1042, dropexec 88, install 29, signatures 9, live Unbound 69, and the
+WebUI test passes.
 
 - `tests/stubs/` fakes Android tools and the module's binaries
   (`tests/stubs/bin/unbound`, `unbound-control`, `dropexec`, `curl`). They
@@ -376,7 +452,10 @@ where loopback has no `::1`), and the WebUI test passes.
   `blocked.pos` (how far the supervisor has read `log/unbound.log` for the
   blocked-lookups tally, which is `log/blocked`); `localnames` (what is
   forwarded to the network's DNS: servers, zones, announced domains and the
-  reason when off) and `localnames.reload`.
+  reason when off) and `localnames.reload`. Hardening adds `unwanted.pos`
+  and `unwanted.last` (the spoofing-flood scan of `log/unbound.log`), and
+  `ca.stamp`, `ca.info`, `ca.unmatched`, `ca.started` and `trust.lock` (the
+  trust store bundle; see "Hardening" above).
 - Switching upstream at runtime: `upstream_network` =
   `forward_add +i . ADDRS` + `set_option val-permissive-mode: yes`;
   `upstream_restore` = `forward_remove +i .` (recursive) or
@@ -396,5 +475,6 @@ where loopback has no `::1`), and the WebUI test passes.
   `B`/`A` lines; `lists_merge` (`module/lib/lists.sh`) and
   `module/lib/merge.awk` dedupe across lists, drop subdomains of blocked
   names, and apply the allowlist and list exceptions.
-- `src/dropexec.c` runs curl and `unbound-anchor` unprivileged and
-  provides `probe` (one DNS question, asked again every second).
+- `src/dropexec.c` runs curl and `unbound-anchor` unprivileged, under fixed
+  resource limits, and provides `probe` (one DNS question, asked again
+  every second).

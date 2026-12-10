@@ -35,6 +35,11 @@ release is published whenever Unbound or one of its libraries updates.
    keeps Recursive or your current choice). Reboot.
 3. Add blocklists in the WebUI. Nothing is blocked until you do.
 
+**Check a download.** GitHub shows a SHA-256 for each file on the release
+page; compare it with your copy. Or, with the GitHub CLI, check that the
+release was built from this repository:
+`gh attestation verify unbound-dns-vX.zip --repo corruptnova/Unbound-DNS-Module`.
+
 Requirements: Android 8.0+ on arm64-v8a, armeabi-v7a or x86_64. Magisk users
 need a WebUI host app such as KsuWebUI or MMRL.
 
