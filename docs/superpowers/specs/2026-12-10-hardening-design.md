@@ -34,8 +34,8 @@ where the module trusts more than it needs to:
   before anything could load it back.
 - A certificate authority switched off in Android's settings, by any user
   of the phone, is left out of the module's bundle: list downloads and
-  DNS-over-TLS no longer trust it, within about 5 minutes and without a
-  restart.
+  DNS-over-TLS no longer trust it, within about 5 minutes. (Owner
+  decision, 2026-12-10: DNS-over-TLS users get one restart; see part 2.)
 - Every program `dropexec run` starts gets fixed limits on CPU time,
   writable memory, file size and open files, and no core dumps. The program
   cannot raise them.
@@ -66,7 +66,9 @@ where the module trusts more than it needs to:
   it away.
 - Releases that stop going out (the daily automatic ones included)
   because of the attestation, without the run failing visibly.
-- A certificate change that restarts Unbound or empties its cache.
+- A certificate change that empties Unbound's cache. (A restart for
+  DNS-over-TLS users is accepted: the saved cache carries the answers
+  across it.)
 
 ## Constraints (as the code is today)
 
@@ -207,10 +209,15 @@ where the module trusts more than it needs to:
   and `setup_data` call it as now.
 - When the bundle changed, the supervisor copies it into the chroot
   (`install_ca_bundle`). If Unbound forwards over TLS
-  (`RESOLVER` is not `recursive`) it then has Unbound reload, keeping its
-  cache, as a settings change does; the runtime switches (network DNS
-  fallback, local names) are redone after the reload as for any other.
-  With the recursive resolver, only the file is replaced.
+  (`RESOLVER` is not `recursive`) it then restarts Unbound, saving the
+  cache on the way down and loading it back at the start, as any restart
+  does. A reload is not enough: Unbound 1.26.3 rebuilds its outgoing TLS
+  context on a reload only when its own `tls-service-key` files changed,
+  and on `fast_reload` only when the `tls-cert-bundle` path changed
+  (`daemon/daemon.c` `daemon_reload_sslctxs`, `daemon/remote.c`
+  `fr_check_sslctx_change`); a live test on 1.19.2 agreed. Owner decision,
+  2026-12-10: restart. With the recursive resolver, only the file is
+  replaced.
 - `ctl.sh diag` gets a line: how many certificates the bundle holds and
   how many were left out as turned off.
 - Effect of turning off a certificate a server needs: a list download
@@ -275,7 +282,7 @@ cannot raise them):
     PEM copy, keeps a different certificate with the same hash, honours a
     removal by a second user, ignores `cacerts-added`, logs an unmatched
     removed file once, rebuilds within one maintenance pass after a
-    removal appears, reloads Unbound once for a DNS-over-TLS resolver and
+    removal appears, restarts Unbound once for a DNS-over-TLS resolver and
     not for the recursive one;
   - the curl stub exiting 152 or 153 gives the list the words above.
 - `test_dropexec.sh`: a shell started through `dropexec run` reports the
@@ -314,6 +321,7 @@ cannot raise them):
   why.
 - Confirm that a reload makes Unbound read `tls-cert-bundle` again (a live
   test: replace the bundle, reload, check a TLS forward fails or works).
+  Answered 2026-12-10: it does not; a restart does.
 - The current release of `actions/attest-build-provenance` and its commit
   hash.
 - Whether `gh release create` with files works with immutable releases
@@ -330,7 +338,8 @@ cannot raise them):
    everyone, since DNS-over-TLS and list downloads serve every user.
 4. User-installed certificates stay untrusted.
 5. Certificate changes are picked up within about 5 minutes; DNS-over-TLS
-   users get a reload that keeps the cache. Recursive users get no reload.
+   users get a restart (owner decision, 2026-12-10; the saved cache is
+   loaded back). Recursive users get no restart.
 6. A removed certificate the module cannot match is logged, not fatal:
    refusing to build a bundle would stop every download.
 7. The limits: 120 s CPU, 256 MiB writable memory, 128 MiB file size, 128
