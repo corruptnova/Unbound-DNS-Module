@@ -340,8 +340,42 @@ What the builder confirmed:
   create --draft`, `gh release upload`, `gh release edit --draft=false`.
   The setting is not changed.
 
-Review findings deferred to the final whole-branch review are in the
-controller's ledger, not here.
+Review notes left for later. The final whole-branch review triaged each
+of these as safe to leave; none changes what a user gets in practice:
+
+- Spoofing scan: its temp file (`run/unwanted.tmp.<pid>`) is not cleaned by
+  `cache_leftovers` after a shutdown mid-scan; the new-bytes logic repeats
+  `_blocked_fold`'s; it forks a few times per pass even when the log has
+  not grown; lines Unbound writes between the rotation's second scan and
+  the emptying are neither copied nor scanned (milliseconds).
+- Wording and diag: with `CACHE_KEEP=0` the trip line still says "the saved
+  copy is deleted too"; a busy start logs "not loaded" even when there is
+  no dump; `run/unwanted.last` is not written in one step (a diag line can
+  blank for a moment); the `cache_save`/`cache_load` doc comments predate
+  the scan.
+- Blocked tally: `_blocked_fold` runs before the rotation's lock wait, so
+  blocked lines written in that window are not counted.
+- Trust store: an Unbound started with no chroot copy removes
+  `run/ca.started`, so a later switch to DNS-over-TLS by a reload gives no
+  restart (needs a phone with no system CA store); the DER writes of the
+  removed copies are not checked on a full /data (the bundle write fails
+  first and keeps the old bundle); `cksum < missing file` prints a shell
+  error into the supervisor's stderr (/dev/null).
+- Limits: the dropexec comment says "256 MiB of data (heap)", though since
+  Linux 4.7 `RLIMIT_DATA` also counts private writable mappings;
+  `limit()` dies with "setrlimit" without naming which limit.
+- Releases: verify runs right after attest, so a lagging attestation API
+  would fail that day's release visibly (retried the next day);
+  `gh attestation verify` could add `--signer-workflow`; the attest step has
+  no `name:`.
+- Tests: the list-update pickup test does not pin who rebuilt the bundle;
+  the "cache: 7 answers kept" check could match the daemon's first start;
+  the live test's skip note still says "reload"; no test for a non-numeric
+  `run/unwanted.pos`; tests leave `run/unwanted.*` for later tests;
+  `lock_holder` has no cleanup if a test aborts (bounded at 120 s); the
+  install-failure test relies on `mv` refusing a directory over a file;
+  some "nothing happened" checks follow a fixed sleep (they can only pass
+  wrongly, and each is followed by a positive check).
 
 ### Ideas suggested earlier, not started
 
