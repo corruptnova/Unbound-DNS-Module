@@ -2866,4 +2866,142 @@ assert_eq "module list: the description as installed once disabled (no inotifyd)
 assert_contains "fallback logged" "checking for disable every 10 s" "$(cat "$D/log/module.log")"
 rm -f "$MOD/disable" "$STUB_STATE/no-inotifyd"
 
+# --- trust store: certificates turned off in Android's settings are left out ------------
+# The system store ($CS here) has one file per certificate; "removed" copies
+# (DER, one folder per Android user) mark the ones turned off.
+if ! command -v openssl >/dev/null 2>&1; then
+    echo "note: no openssl; the trust store checks are skipped"
+else
+CS="$TMP/cacerts"; MU="$TMP/misc"; TMISC=""
+mkdir -p "$CS" "$MU/0/cacerts-removed" "$MU/0/cacerts-added" "$MU/10/cacerts-removed"
+tctl() { UNBOUND_CA_BUNDLE='' UNBOUND_CA_STORES="$TMP/nostore $CS" UNBOUND_MISC_USER="${TMISC:-$MU}" sh "$MOD/ctl.sh" "$@"; }
+mkcert() { openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout /dev/null -subj "/CN=$1" -days 30 -out "$2" 2>/dev/null; }
+chash() { openssl x509 -noout -subject_hash_old -in "$1"; }
+store() { { openssl x509 -in "$1"; openssl x509 -noout -text -in "$1"; } > "$CS/$(chash "$1").$2"; }
+der() { openssl x509 -outform DER -in "$1"; }
+in_bundle() {    # FILE CERT: the certificate's body is in FILE
+    _ib="$(openssl x509 -in "$2" | grep -v -- '-----' | tr -d '\n')"
+    case "$(tr -d '\n' < "$1")" in *"$_ib"*) return 0 ;; esac
+    return 1
+}
+turn_off() { der "$1" > "$MU/0/cacerts-removed/$(chash "$1").0"; }    # a certificate turned off for user 0
+reloads() { grep -c '^unbound-control reload_keep_cache' "$STUB_STATE/calls.log"; }
+unmatched() { tail -n +"$((log_mark + 1))" "$D/log/module.log" | grep -c 'was not found in the system store'; }
+TT="$TMP/trust"; mkdir -p "$TT"
+for n in Alpha Beta Gamma Elsewhere Foxtrot Golf Juliett Kilo Lima; do mkcert "$n" "$TT/$n.pem"; done
+mkcert Alpha "$TT/Alpha2.pem"
+A="$TT/Alpha.pem"; A2="$TT/Alpha2.pem"; B="$TT/Beta.pem"; C="$TT/Gamma.pem"; E="$TT/Elsewhere.pem"
+F="$TT/Foxtrot.pem"; G="$TT/Golf.pem"; J="$TT/Juliett.pem"; K="$TT/Kilo.pem"; L="$TT/Lima.pem"
+store "$A" 0; store "$A2" 1; store "$B" 0; store "$C" 0
+rm -f "$D/run/ca.pem" "$D/run/ca.stamp" "$D/run/ca.info" "$D/run/ca.unmatched"
+log_mark="$(wc -l < "$D/log/module.log")"
+tctl update-lists --force >/dev/null 2>&1
+ok=1; for c in "$A" "$A2" "$B" "$C"; do in_bundle "$D/run/ca.pem" "$c" || ok=0; done
+[ "$ok" = 1 ] && pass || fail "trust: every store certificate (the .1 file too)"
+
+der "$A2" > "$MU/0/cacerts-removed/$(chash "$A").0"
+openssl x509 -in "$B" > "$MU/10/cacerts-removed/$(chash "$B").0"
+der "$C" > "$MU/0/cacerts-added/$(chash "$C").0"
+der "$E" > "$MU/0/cacerts-removed/$(chash "$E").0"
+tctl update-lists --force >/dev/null 2>&1
+in_bundle "$D/run/ca.pem" "$A" && pass || fail "trust: removals: A stays"
+in_bundle "$D/run/ca.pem" "$A2" && fail "trust: removals: A2 (DER, user 0) is left out" || pass
+in_bundle "$D/run/ca.pem" "$B" && fail "trust: removals: B (PEM, user 10) is left out" || pass
+in_bundle "$D/run/ca.pem" "$C" && pass || fail "trust: removals: C (an added copy is no removal) stays"
+assert_eq "trust: removals: the unmatched one logged" 1 "$(unmatched)"
+assert_contains "trust: removals: diag" "trust store: 2 certificates, 2 turned off in Android settings left out" "$(tctl diag)"
+# Once: a new fingerprint (the file touched) logs nothing again.
+touch -t 202001010000 "$MU/0/cacerts-removed/$(chash "$E").0"
+tctl update-lists --force >/dev/null 2>&1
+assert_eq "trust: unmatched logged once" 1 "$(unmatched)"
+
+# Inputs that cannot be read never fail the bundle.
+TMISC="$TMP/nomisc"
+tctl update-lists --force >/dev/null 2>&1
+ok=1; for c in "$A" "$A2" "$B" "$C"; do in_bundle "$D/run/ca.pem" "$c" || ok=0; done
+[ "$ok" = 1 ] && pass || fail "trust: unreadable inputs: no removal folder, all four in"
+TMISC=""
+head -c 200 /dev/urandom > "$MU/0/cacerts-removed/$(chash "$A").5"
+tctl update-lists --force >/dev/null 2>&1
+in_bundle "$D/run/ca.pem" "$A" && in_bundle "$D/run/ca.pem" "$C" && pass || fail "trust: unreadable inputs: a removed file of random bytes"
+printf -- '-----BEGIN CERTIFICATE-----\n!!notbase64!!\n-----END CERTIFICATE-----\n' > "$CS/$(chash "$E").0"
+tctl update-lists --force >/dev/null 2>&1
+grep -q 'notbase64' "$D/run/ca.pem" && pass || fail "trust: unreadable inputs: a store file that cannot be decoded is kept"
+rm -f "$MU/0/cacerts-removed/$(chash "$A").5" "$CS/$(chash "$E").0" "$MU/0/cacerts-removed/$(chash "$E").0"
+
+# The supervisor picks up a change within a pass; with DNS-over-TLS it
+# restarts Unbound (a reload does not make it read the bundle again).
+store "$F" 0; store "$G" 0; store "$J" 0; store "$K" 0; store "$L" 0
+ctl_stop_trust() { tctl stop >/dev/null 2>&1; }
+tdaemon() {
+    log_mark="$(wc -l < "$D/log/module.log")"
+    UNBOUND_CA_BUNDLE='' UNBOUND_CA_STORES="$TMP/nostore $CS" UNBOUND_MISC_USER="$MU" UNBOUND_POLL=1 UNBOUND_MAINT=2 UNBOUND_CACHE_SAVE=1 \
+        sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+    { wait_for 10 new_log_has "unbound: running" && wait_for 10 jump_present; } || fail "trust: the supervisor is up"
+}
+lacks() { ! in_bundle "$D/ca.pem" "$1"; }
+tctl settings-apply RESOLVER=quad9 >/dev/null
+tdaemon
+echo 7 > "$STUB_STATE/ub.cached"
+in_bundle "$D/ca.pem" "$F" && pass || fail "trust: DoT: the chroot copy holds F at first"
+r0="$(reloads)"; starts() { grep -c 'unbound: running' "$D/log/module.log"; }; s0="$(starts)"
+turn_off "$F"
+wait_for 10 lacks "$F" && pass || fail "trust: DoT: the chroot copy lacks F within 10 s"
+wait_for 20 eval '[ "$(starts)" = "$((s0 + 1))" ]' && pass || fail "trust: DoT: Unbound started again"
+wait_for 10 jump_present || fail "trust: DoT: the redirect back"
+assert_eq "trust: DoT: no reload for it" "$r0" "$(reloads)"
+assert_eq "trust: DoT: the saved cache loaded back" 7 "$(cat "$STUB_STATE/ub.cached")"
+new_log_has "cache: 7 answers kept" && pass || fail "trust: DoT: the load logged"
+new_log_has "trust: restarting Unbound so DNS-over-TLS uses the new bundle" && pass || fail "trust: DoT: logged"
+sleep 6
+assert_eq "trust: DoT: one restart only" "$((s0 + 1))" "$(starts)"
+
+# A list update rebuilds run/ca.pem first; the supervisor then finds the
+# chroot copy behind and restarts once.
+s1="$(starts)"
+turn_off "$G"
+tctl update-lists --force >/dev/null 2>&1
+wait_for 10 lacks "$G" && pass || fail "trust: after a list update: the chroot copy lacks G within 10 s"
+sleep 8
+assert_eq "trust: after a list update: one restart (the update's own reload is no start)" "$((s1 + 1))" "$(starts)"
+wait_for 10 jump_present
+
+# While a list update holds its lock, nothing is installed or restarted.
+sh -c 'mkdir -p "$1/run/update.lock"; echo $$ > "$1/run/update.lock/pid"; sleep 6; rm -rf "$1/run/update.lock"' ctl.sh "$D" & _holder=$!
+for _i in 1 2 3 4 5; do [ -f "$D/run/update.lock/pid" ] && break; sleep 1; done
+s2="$(starts)"
+turn_off "$J"
+sleep 4
+assert_eq "trust: list update running: no restart" "$s2" "$(starts)"
+in_bundle "$D/ca.pem" "$J" && pass || fail "trust: list update running: the chroot copy unchanged"
+wait "$_holder"
+wait_for 10 lacks "$J" && pass || fail "trust: after the list update: the chroot copy lacks J within 10 s"
+wait_for 20 eval '[ "$(starts)" = "$((s2 + 1))" ]' && pass || fail "trust: after the list update: one restart"
+wait_for 10 jump_present
+
+tctl settings-apply RESOLVER=recursive >/dev/null
+sleep 3
+r3="$(reloads)"; s3="$(starts)"
+turn_off "$K"
+wait_for 10 lacks "$K" && pass || fail "trust: recursive: the chroot copy lacks K within 10 s"
+sleep 4
+assert_eq "trust: recursive: no reload" "$r3" "$(reloads)"
+assert_eq "trust: recursive: no restart" "$s3" "$(starts)"
+
+# Unbound down: the copy is installed, no reload.
+tctl settings-apply RESOLVER=quad9 >/dev/null
+cp "$D/custom.conf" "$TMP/custom.keep"; echo "BROKEN" >> "$D/custom.conf"
+log_mark="$(wc -l < "$D/log/module.log")"
+kill "$(cat "$STUB_STATE/unbound.pid")" 2>/dev/null
+wait_for 15 new_log_has "unbound: failed to start" || fail "trust: Unbound down: a failed start"
+r4="$(reloads)"
+turn_off "$L"
+wait_for 10 lacks "$L" && pass || fail "trust: Unbound down: the chroot copy lacks L within 10 s"
+assert_eq "trust: Unbound down: no reload" "$r4" "$(reloads)"
+new_log_has "trust: restarting" && fail "trust: Unbound down: no restart" || pass
+ctl_stop_trust; cp "$TMP/custom.keep" "$D/custom.conf"
+wait_for 10 daemon_gone
+tctl settings-apply RESOLVER=recursive >/dev/null
+fi
+
 done_testing

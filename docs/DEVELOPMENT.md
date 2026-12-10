@@ -166,6 +166,22 @@ the error text of a failed reload, `unbound.log.1`). Rotation folds the log
 into the tally first, under the same lock. `ctl.sh blocked` prints the
 tally as JSON and `blocked-clear` empties it.
 
+**Trust store.** `lib/trust.sh` builds `run/ca.pem` from the first system
+store folder (`/apex/com.android.conscrypt/cacerts`, else
+`/system/etc/security/cacerts`), every file `<hash>.<n>`, less the
+certificates turned off in Android's settings: Android keeps a DER copy of
+each in `/data/misc/user/<n>/cacerts-removed/`, one folder per user, named
+like the store file. The bundle is rebuilt when the names, sizes and times
+of those files change (`run/ca.stamp`), never on a timer. The supervisor
+checks every maintenance pass (5 minutes) and installs the bundle for
+Unbound (`ca_tick`). With DNS-over-TLS (not recursive) it also restarts
+Unbound, not reloads it: a reload rebuilds Unbound's outgoing TLS context
+only when `tls-service-key` is set and its files changed, and a fast reload
+only when the `tls-cert-bundle` path changes, so a running Unbound would
+keep the old bundle. The restart takes the `update` lock (busy: next pass),
+saves the cache and has the supervisor start Unbound the normal way, which
+loads it back.
+
 **Files** (all under `/data/adb/unbound`):
 - `settings.conf`, `custom.conf`, `forwarders.list` and `lists/`: what the
   user configured;

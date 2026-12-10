@@ -103,6 +103,10 @@ paste the report into a bug report.
   but no single DNS company gets all of them. A forwarder is the opposite.
 - **Apps with their own DNS-over-HTTPS bypass Unbound**, such as Chrome's
   "Use secure DNS".
+- **Certificates you turn off in Android's settings** are not trusted for list
+  downloads or for DNS-over-TLS either. With DNS-over-TLS, Unbound restarts
+  once to pick the change up (a few seconds without DNS; the saved cache
+  keeps its answers).
 - **Some kernels can't redirect IPv6 DNS.** The WebUI says so, and DNS keeps
   working.
 - **Memory:** about 400 bytes per blocked domain (250,000 domains ≈ 100 MB).

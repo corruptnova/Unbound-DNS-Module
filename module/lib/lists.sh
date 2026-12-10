@@ -61,22 +61,6 @@ source_enable() {
 
 # --- downloading --------------------------------------------------------------
 
-# Android's own CA store, concatenated for curl. The files hold a PEM block
-# plus a text dump; OpenSSL skips the text.
-ca_bundle() {
-    _ca="$RUN/ca.pem"
-    if [ ! -s "$_ca" ] || [ -n "$(find "$_ca" -mmin +1440 2>/dev/null)" ]; then
-        for _d in /apex/com.android.conscrypt/cacerts /system/etc/security/cacerts; do
-            if ls "$_d"/*.0 >/dev/null 2>&1; then
-                cat "$_d"/*.0 > "$_ca.tmp" && mv -f "$_ca.tmp" "$_ca"
-                break
-            fi
-        done
-    fi
-    [ -n "${UNBOUND_CA_BUNDLE:-}" ] && _ca="$UNBOUND_CA_BUNDLE"
-    [ -s "$_ca" ] && printf '%s' "$_ca"
-}
-
 # _meta_failed ID MESSAGE: a download failed. The last good copy stays in
 # use; "failing" keeps when the downloads started failing (for the
 # supervisor's notification about lists that keep failing).

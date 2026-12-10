@@ -216,6 +216,31 @@ ctl allow-add doubleclick.net >/dev/null
 wait_until 15 "allowlisted domain resolves again" resolves doubleclick.net
 wait_until 15 "unlisted domain still resolves" resolves www.wikipedia.org
 
+say "a certificate authority turned off in Android settings"
+# The root of the chain raw.githubusercontent.com sends: its store file, as
+# Android keeps it when a user turns the certificate off (DER, in
+# /data/misc/user/<n>/cacerts-removed/). Downloads must then fail.
+root_pem="$(mktemp)"
+echo | openssl s_client -connect raw.githubusercontent.com:443 -servername raw.githubusercontent.com -showcerts 2>/dev/null \
+    | awk '/BEGIN CERTIFICATE/ { c = "" } { c = c $0 "\n" } /END CERTIFICATE/ { last = c } END { printf "%s", last }' > "$root_pem"
+root_hash="$(openssl x509 -noout -issuer_hash_old -in "$root_pem" 2>/dev/null)"
+store_file=""
+for d in /apex/com.android.conscrypt/cacerts /system/etc/security/cacerts; do
+    if [ -n "$root_hash" ] && [ -n "$(sh_dev "ls $d/$root_hash.0 2>/dev/null")" ]; then store_file="$d/$root_hash.0"; break; fi
+done
+if [ -n "$store_file" ]; then
+    sh_dev "cat $store_file" | openssl x509 -outform DER > "$root_pem.der"
+    sh_dev "mkdir -p /data/misc/user/0/cacerts-removed"
+    adb push "$root_pem.der" "/data/misc/user/0/cacerts-removed/$root_hash.0" >/dev/null
+    ctl update-lists --force >/dev/null 2>&1 && bad "list download still works with its root turned off" || ok "list download fails with its root turned off"
+    ctl lists | grep -qi certificate && ok "the lists page names the certificate" || bad "no message about the certificate in: $(ctl lists)"
+    sh_dev "rm -f /data/misc/user/0/cacerts-removed/$root_hash.0"
+    ctl update-lists --force >/dev/null 2>&1 && ok "list download works again once it is turned on" || bad "update-lists still fails after turning it on"
+else
+    bad "the store file for the root ($root_hash) was not found on the device"
+fi
+rm -f "$root_pem" "$root_pem.der"
+
 say "own blocklist"
 ctl block-add '*.example.org' >/dev/null
 wait_until 15 "own block applies (example.org)" unresolvable example.org

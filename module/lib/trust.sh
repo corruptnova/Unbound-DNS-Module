@@ -1,0 +1,138 @@
+# The certificates Unbound and the list downloads trust: Android's system
+# store, less the ones turned off in Android's settings. Android keeps a copy
+# of each such certificate (DER) in /data/misc/user/<n>/cacerts-removed/,
+# named like the store's file <hash>.<n>; every user has their own folder.
+# The bundle is rebuilt when the store or those copies change (ca.stamp),
+# and the supervisor installs it for Unbound (ca_tick). Sourced by ctl.sh,
+# after lists.sh.
+# shellcheck shell=sh
+
+CA_STORES="${UNBOUND_CA_STORES:-/apex/com.android.conscrypt/cacerts /system/etc/security/cacerts}"
+MISC_USER="${UNBOUND_MISC_USER:-/data/misc/user}"
+
+# _ca_der FILE: a certificate file, PEM or DER, as DER on stdout.
+_ca_der() {
+    if [ "$(head -c 10 "$1" 2>/dev/null)" = "-----BEGIN" ]; then
+        _ca_pem_body "$1" | base64 -d 2>/dev/null
+    else
+        cat "$1" 2>/dev/null
+    fi
+}
+
+# _ca_pem_body FILE: the base64 of the first PEM block (the files of the
+# system store also hold a text dump after it).
+_ca_pem_body() {
+    sed -n '/-----BEGIN/,/-----END/{/-----END/q;/-----BEGIN/d;p;}' "$1" 2>/dev/null
+}
+
+# _ca_build STORE: the bundle for STORE in $RUN/ca.pem; "kept left-out" in
+# ca.info. Returns 1 when it could not be written.
+_ca_build() {
+    _cb_w="$RUN/ca.work.$$"
+    rm -rf "$_cb_w"; mkdir -p "$_cb_w" || return 1
+    # Every removed copy as DER: $_cb_w/<hash>.<k>.der, its path in .src.
+    _cb_k=0
+    for _cb_f in "$MISC_USER"/*/cacerts-removed/*; do
+        [ -f "$_cb_f" ] || continue
+        _cb_k=$((_cb_k + 1)); _cb_n="${_cb_f##*/}"
+        _ca_der "$_cb_f" > "$_cb_w/${_cb_n%.*}.$_cb_k.der"
+        printf '%s\n' "$_cb_f" > "$_cb_w/${_cb_n%.*}.$_cb_k.src"
+    done
+    _cb_kept=0; _cb_out=0
+    : > "$_cb_w/bundle"
+    for _cb_s in "$1"/*; do
+        [ -f "$_cb_s" ] || continue
+        _cb_n="${_cb_s##*/}"
+        case "$_cb_n" in *.[0-9]*) ;; *) continue ;; esac
+        _cb_h="${_cb_n%.*}"
+        _cb_drop=0
+        _cb_dec=0
+        for _cb_d in "$_cb_w/$_cb_h".*.der; do
+            [ -f "$_cb_d" ] || continue
+            if [ "$_cb_dec" = 0 ]; then
+                _ca_pem_body "$_cb_s" | base64 -d > "$_cb_w/store.der" 2>/dev/null
+                _cb_dec=1
+            fi
+            [ -s "$_cb_w/store.der" ] && cmp -s "$_cb_d" "$_cb_w/store.der" || continue
+            _cb_drop=1; : > "${_cb_d%.der}.hit"
+        done
+        if [ "$_cb_drop" = 1 ]; then
+            _cb_out=$((_cb_out + 1))
+        else
+            cat "$_cb_s" >> "$_cb_w/bundle"
+            _cb_kept=$((_cb_kept + 1))
+        fi
+    done
+    # A removed copy that matches no store file: said once per file.
+    : > "$_cb_w/unmatched"
+    for _cb_f in "$_cb_w"/*.src; do
+        [ -f "$_cb_f" ] || continue
+        [ -e "${_cb_f%.src}.hit" ] && continue
+        _cb_p="$(cat "$_cb_f")"
+        printf '%s\n' "$_cb_p" >> "$_cb_w/unmatched"
+        grep -qxF "$_cb_p" "$RUN/ca.unmatched" 2>/dev/null \
+            || log "trust: a certificate turned off in Android settings was not found in the system store (${_cb_p##*/})"
+    done
+    mv -f "$_cb_w/unmatched" "$RUN/ca.unmatched"
+    echo "$_cb_kept $_cb_out" > "$RUN/ca.info"
+    mv -f "$_cb_w/bundle" "$RUN/ca.pem" || { rm -rf "$_cb_w"; return 1; }
+    rm -rf "$_cb_w"
+}
+
+# ca_bundle: prints the path of the bundle (UNBOUND_CA_BUNDLE replaces it),
+# non-zero when there is none. Rebuilt when it is missing or empty, or when
+# the store's or the removed copies' names, sizes and times are not what the
+# last build saw. No store folder found: nothing is rebuilt.
+ca_bundle() {
+    _ca="$RUN/ca.pem"
+    _ca_store=""
+    for _ca_d in $CA_STORES; do
+        if ls "$_ca_d"/*.0 >/dev/null 2>&1; then _ca_store="$_ca_d"; break; fi
+    done
+    if [ -n "$_ca_store" ]; then
+        _ca_fp="$({ echo "$_ca_store"; stat -c '%n %s %Y' "$_ca_store"/* "$MISC_USER"/*/cacerts-removed/* 2>/dev/null; } | cksum)"
+        if [ ! -s "$_ca" ] || [ "$_ca_fp" != "$(cat "$RUN/ca.stamp" 2>/dev/null)" ]; then
+            _ca_build "$_ca_store" && { echo "$_ca_fp" > "$RUN/ca.stamp.$$" && mv -f "$RUN/ca.stamp.$$" "$RUN/ca.stamp"; }
+        fi
+    fi
+    [ -n "${UNBOUND_CA_BUNDLE:-}" ] && _ca="$UNBOUND_CA_BUNDLE"
+    [ -s "$_ca" ] && printf '%s' "$_ca"
+}
+
+# _ca_counts: "N certificates, M turned off in Android settings left out".
+_ca_counts() {
+    read -r _cc_n _cc_m 2>/dev/null < "$RUN/ca.info" || return 1
+    [ -n "$_cc_m" ] || return 1
+    printf '%s certificates, %s turned off in Android settings left out' "$_cc_n" "$_cc_m"
+}
+
+ca_info() {
+    _ci="$(_ca_counts)" && echo "trust store: $_ci" || echo "trust store: no bundle"
+}
+
+# ca_tick: the supervisor's pass. The bundle Unbound reads is replaced when
+# the built one differs. Only DNS-over-TLS (not the recursive resolver) uses
+# it, and Unbound reads it only when it starts (a reload does not rebuild
+# its TLS context), so a running Unbound is stopped and the supervisor's
+# next pass starts it again (the saved cache comes back with it). Never
+# while a list update runs (it takes the same lock; busy means the next pass
+# tries again). Returns 0.
+ca_tick() {
+    _ct="$(ca_bundle)" || return 0
+    cmp -s "$_ct" "$CA_IN_CHROOT" && return 0
+    _ct_note="trust: certificate bundle updated"
+    _ct_c="$(_ca_counts)" && _ct_note="$_ct_note: $_ct_c"
+    if [ "$(opt RESOLVER)" = recursive ] || ! { unbound_running && ubctl status >/dev/null 2>&1; }; then
+        install_ca_bundle
+        log "$_ct_note"
+        return 0
+    fi
+    lock update || return 0
+    install_ca_bundle
+    log "$_ct_note"
+    log "trust: restarting Unbound so DNS-over-TLS uses the new bundle"
+    touch "$RUN/restart"
+    stop_unbound
+    unlock update
+    return 0
+}

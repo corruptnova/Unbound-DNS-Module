@@ -1152,6 +1152,7 @@ daemon_main() {
             unwanted_scan
             stats_bank
             cache_tick
+            ca_tick
         fi
 
         # Checked just before sleeping: a child that exited during this pass

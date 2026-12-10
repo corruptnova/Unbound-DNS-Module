@@ -15,6 +15,7 @@ fi
 UNBOUND_MODDIR="${UNBOUND_MODDIR:-$(cd "${0%/*}" && pwd)}"
 . "$UNBOUND_MODDIR/lib/common.sh"
 . "$LIB_DIR/lists.sh"
+. "$LIB_DIR/trust.sh"
 . "$LIB_DIR/redirect.sh"
 . "$LIB_DIR/settings.sh"
 . "$LIB_DIR/daemon.sh"
@@ -572,6 +573,8 @@ cmd_diag() {
     _sec "saved cache"
     cache_saved_info
     unwanted_info
+    _sec "trust store"
+    ca_info
     _sec "unbound log (last 40)"
     cat "$UBLOG" 2>/dev/null | ublog_filter | tail -n 40
     if [ -f "$RUN/test-unbound.log" ]; then
