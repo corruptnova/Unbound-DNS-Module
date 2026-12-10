@@ -69,6 +69,7 @@ fi
 render
 if [ -n "$CHECK" ]; then
     assert_ok "unbound-checkconf" "$CHECK" "$T/unbound.conf"
+    assert_eq "live: spoofing defence on" 10000000 "$("$CHECK" -o unwanted-reply-threshold "$T/unbound.conf")"
     # The settings at the end of unbound.conf win over custom.conf, so even a
     # custom.conf the module's check missed cannot undo where Unbound runs.
     cp "$T/custom.conf" "$T/custom.conf.keep"

@@ -760,8 +760,12 @@ rotate_logs() {
         # them is lost. Without the lock (busy), the log waits for the next check.
         lock_wait blocked 10 || return 0
         _blocked_fold
+        # The lines about to move away are scanned for Unbound's spoofing
+        # warning first (cachesave.sh).
+        unwanted_scan
         if ublog_filter < "$UBLOG" > "$UBLOG.1.tmp" && mv -f "$UBLOG.1.tmp" "$UBLOG.1" && : > "$UBLOG"; then
             _blocked_setpos 0
+            unwanted_setpos 0
         fi
         unlock blocked
     fi
@@ -1138,6 +1142,7 @@ daemon_main() {
 
         if [ "$_maint" = 1 ]; then
             rotate_logs
+            unwanted_scan
             stats_bank
             cache_tick
         fi

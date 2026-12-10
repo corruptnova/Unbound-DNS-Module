@@ -145,7 +145,13 @@ TTL by the time since the save (`load_cache` restarts countdowns). The
 file's first line names the Unbound version and the save time; the file's
 own time is not used, as a copy from a backup changes it. A file from
 another Unbound version, or one the ageing does not understand, is
-deleted, not loaded.
+deleted, not loaded. `unwanted-reply-threshold` (10 million) makes Unbound
+empty its own cache and log "unwanted reply total reached threshold" when
+a spoofing flood is seen; `unwanted_scan` looks for that text in the new
+lines of `log/unbound.log` (position in `run/unwanted.pos`) at each
+maintenance pass, before each save, before each load and before the log is
+rotated, and on a hit deletes the saved cache and notes the time in
+`run/unwanted.last`.
 
 **Blocked lookups.** With `LOG_BLOCKED=1`, `ctl.sh` runs
 `unbound-control set_option log-local-actions: yes` (no reload), so Unbound

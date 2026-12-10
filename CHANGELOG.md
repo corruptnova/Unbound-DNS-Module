@@ -6,6 +6,7 @@ user; the how and why belong in the commit message.
 
 ## Unreleased
 
+- Unbound's spoofing defence is on; when it empties its cache after a flood of unwanted replies, the saved copy of the cache is deleted too.
 
 ## v1.26.2-r18
 

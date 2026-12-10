@@ -2461,6 +2461,67 @@ ctl cache-clear >/dev/null 2>&1
 wait "$_holder"
 [ ! -e "$D/run/cache.dump" ] && pass || fail "a save under way ends before the saved cache is forgotten"
 ctl stop >/dev/null
+# Unbound's spoofing defence: when it empties its own cache, the saved copy
+# goes too (a poisoned answer must not come back at the next start).
+ub_warn() { echo 'Dec 10 12:00:00 unbound[4242:1] warning: unwanted reply total reached threshold (10000000) you may be under attack. defensive action: clearing the cache' >> "$D/log/unbound.log"; }
+warn_count() { grep -c 'emptied its cache after a flood of unwanted replies' "$D/log/module.log"; }
+rm -f "$D/run/unwanted.pos" "$D/run/unwanted.last" "$D/run/cache.dump"
+cache_up
+echo 4 > "$STUB_STATE/ub.cached"; restart_wait
+[ -e "$D/run/cache.dump" ] && pass || fail "spoofing: a saved cache first"
+ub_warn; ctl stop >/dev/null
+[ ! -e "$D/run/cache.dump" ] && pass || fail "spoofing: the stop's save deletes the saved cache"
+assert_eq "spoofing: logged" 1 "$(warn_count)"
+case "$(cat "$D/run/unwanted.last" 2>/dev/null)" in ''|*[!0-9]*) fail "spoofing: the time kept" ;; *) pass ;; esac
+# Once: the same line is not found again.
+cache_up; ctl stop >/dev/null
+[ -e "$D/run/cache.dump" ] && pass || fail "spoofing: once: saved again"
+assert_eq "spoofing: once: logged once" 1 "$(warn_count)"
+# Other warnings do not count.
+echo 'Dec 10 12:00:01 unbound[4242:1] warning: something else' >> "$D/log/unbound.log"
+cache_up; ctl stop >/dev/null
+[ -e "$D/run/cache.dump" ] && pass || fail "spoofing: other lines do not delete"
+# The start's load: the warning came while the supervisor was not looking.
+ub_warn; cache_up
+[ ! -e "$D/run/cache.dump" ] && pass || fail "spoofing: the start's load deletes the saved cache"
+new_log_has "cache: [0-9]* answers kept" && fail "spoofing: no load" || pass
+assert_eq "spoofing: the start's load: logged" 2 "$(warn_count)"
+# A log that shrank (emptied by hand): scanned from its start again.
+ctl stop >/dev/null
+echo 999999 > "$D/run/unwanted.pos"; : > "$D/log/unbound.log"; ub_warn
+cache_up
+[ ! -e "$D/run/cache.dump" ] && pass || fail "spoofing: a shrunk log: deleted"
+assert_eq "spoofing: a shrunk log: logged" 3 "$(warn_count)"
+# A half-written warning waits for its newline.
+ctl stop >/dev/null; cache_up
+echo 4 > "$STUB_STATE/ub.cached"; restart_wait
+printf 'Dec 10 12:00:00 unbound[4242:1] warning: unwanted reply total reached thr' >> "$D/log/unbound.log"
+restart_wait
+[ -e "$D/run/cache.dump" ] && pass || fail "spoofing: half a warning: nothing yet"
+printf 'eshold (10000000) you may be under attack. defensive action: clearing the cache\n' >> "$D/log/unbound.log"
+ctl stop >/dev/null
+[ ! -e "$D/run/cache.dump" ] && pass || fail "spoofing: half a warning, then whole: deleted"
+assert_eq "spoofing: half a warning: logged" 4 "$(warn_count)"
+# Lines rotated away are still found: the log is replaced in one step, the
+# warning last, so no maintenance pass comes between.
+cache_up; echo 4 > "$STUB_STATE/ub.cached"; ctl stop >/dev/null
+[ -e "$D/run/cache.dump" ] && pass || fail "spoofing: rotation: a saved cache first"
+rm -f "$D/log/unbound.log.1" "$D/run/unwanted.pos"; : > "$D/log/unbound.log"
+log_mark="$(wc -l < "$D/log/module.log")"
+UNBOUND_POLL=1 UNBOUND_MAINT=2 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+{ wait_for 10 new_log_has "unbound: running" && wait_for 10 jump_present; } || fail "spoofing: rotation: up"
+{
+    _n=0; while [ "$_n" -lt 9000 ]; do echo "Dec 10 12:00:00 unbound[4242:0] info: ordinary filler line number $_n padding padding"; _n=$((_n + 1)); done
+    echo 'Dec 10 12:00:00 unbound[4242:1] warning: unwanted reply total reached threshold (10000000) you may be under attack. defensive action: clearing the cache'
+} > "$D/log/unbound.log.new"
+mv -f "$D/log/unbound.log.new" "$D/log/unbound.log"
+wait_for 10 test -f "$D/log/unbound.log.1" && pass || fail "spoofing: rotation: log rotated"
+wait_for 10 test ! -e "$D/run/cache.dump" && pass || fail "spoofing: rotated lines: saved cache deleted"
+assert_eq "spoofing: rotated lines: logged" 5 "$(warn_count)"
+# The troubleshooting report.
+assert_contains "diag: spoofing defence" "spoofing defence: Unbound emptied its cache after a flood of unwanted replies" "$(ctl diag)"
+ctl stop >/dev/null 2>&1
+rm -f "$D/log/unbound.log" "$D/log/unbound.log.1"
 # Left over from saves cut short (the phone shut down): gone when the
 # supervisor starts; one a live process is writing stays.
 sh -c 'exit 0' & _dead=$!; wait "$_dead"

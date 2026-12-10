@@ -571,6 +571,7 @@ cmd_diag() {
     tail -n 40 "$MODLOG" 2>/dev/null
     _sec "saved cache"
     cache_saved_info
+    unwanted_info
     _sec "unbound log (last 40)"
     cat "$UBLOG" 2>/dev/null | ublog_filter | tail -n 40
     if [ -f "$RUN/test-unbound.log" ]; then
