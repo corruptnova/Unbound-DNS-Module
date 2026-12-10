@@ -228,7 +228,11 @@ where the module trusts more than it needs to:
 ### 3. Limits in `dropexec run`
 
 In `do_run`, before the exec, soft and hard limit alike (so the program
-cannot raise them):
+cannot raise them), except the CPU limit: soft 120 s, hard 125 s. Linux
+checks the hard CPU limit first and sends `SIGKILL` there, so with both at
+120 s the program would end with 137 and no words; with the hard limit a
+little higher, `SIGXCPU` (152) comes at 120 s and `SIGKILL` stays the
+backstop. (Found in the task review, 2026-12-10.)
 
 | Limit | Value | Why |
 |---|---|---|
