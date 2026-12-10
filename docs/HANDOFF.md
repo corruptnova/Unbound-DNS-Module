@@ -256,7 +256,8 @@ as new:
 ### Next up (the owner's choice, 2026-12-07)
 
 In this order; each goes through a design the owner reviews first.
-1. **Hardening** (design started 2026-12-10, on
+1. **Hardening** (design written 2026-12-10, waiting for the owner's
+   review: `docs/superpowers/specs/2026-12-10-hardening-design.md`, on
    `claude/affectionate-mccarthy-vhps8n`): `unwanted-reply-threshold` in `module/conf/unbound.conf`;
    honour CAs disabled in Android settings (`/data/misc/user/0/cacerts-removed`)
    in `ca_bundle`; resource limits for curl and `unbound-anchor` in
