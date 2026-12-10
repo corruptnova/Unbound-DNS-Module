@@ -23,6 +23,10 @@ if [ -f "$STUB_STATE/curl.tls" ]; then
         "how to fix it, please visit the webpage mentioned above." >&2
     exit 60
 fi
+# An error with no "curl: (N)" line (a usage error, or dropexec's own).
+if [ -f "$STUB_STATE/curl.bare" ]; then
+    echo "curl: option --bogus: is unknown" >&2; exit 2
+fi
 src="$STUB_STATE/www/${url##*/}"
 [ -f "$src" ] || { echo "curl: (6) Could not resolve host" >&2; exit 6; }
 if [ -n "$out" ]; then cp "$src" "$out"; else cat "$src"; fi

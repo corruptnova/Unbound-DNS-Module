@@ -169,6 +169,11 @@ touch "$STUB_STATE/curl.tls"
 assert_fails "update with a certificate failure" ctl update-lists --force
 assert_contains "certificate failure: curl's own line" "curl: (60) SSL certificate problem" "$(ctl lists)"
 rm -f "$STUB_STATE/curl.tls"
+# An error without such a line is shown as it is, its last line.
+touch "$STUB_STATE/curl.bare"
+assert_fails "update with a bare error" ctl update-lists --force
+assert_contains "bare error: its own text" "curl: option --bogus: is unknown" "$(ctl lists)"
+rm -f "$STUB_STATE/curl.bare"
 
 assert_ok "allow-add" ctl allow-add Track.Example.com
 assert_not_contains "allowlisted name unblocked" '"track.example.com."' "$(cat "$D/blocklist.conf")"

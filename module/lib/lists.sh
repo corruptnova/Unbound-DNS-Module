@@ -94,7 +94,7 @@ download_source() {
         _rc=0
     else
         rm -f "$CACHE/$_id.parsed.new"
-        _err="$(printf '%s\n' "$_err" | { grep '^curl: (' || cat; } | tail -n 1 | tr -d '\000-\037' | cut -c1-160)"
+        _err="$(printf '%s\n' "$_err" | awk '/^curl: \(/ { c = $0 } { l = $0 } END { print (c != "" ? c : l) }' | tr -d '\000-\037' | cut -c1-160)"
         _meta_failed "$_id" "${_err:-download failed}"
         log "lists: failed $_url: $_err"
         _rc=1
