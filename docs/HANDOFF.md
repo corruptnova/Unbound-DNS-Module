@@ -1,28 +1,27 @@
 # Handoff: state of the work, and what is left
 
-Updated 2026-12-10 for the next agent working on this repository. It covers
-the working sessions of 2026-12-02 to 2026-12-10. Read the README for what
+Updated 2026-12-11 for the next agent working on this repository. It covers
+the working sessions of 2026-12-02 to 2026-12-11. Read the README for what
 the module does and `docs/DEVELOPMENT.md` for how it is built and how it
 works; this file is about where things stand.
 
 ## Where things stand
 
-- **main** is at `09dc25c`, released as **v1.26.3-r1** (2026-12-09). The
-  daily `check-updates` run made it by itself: Unbound 1.26.2 -> 1.26.3,
-  curl 8.23.0 -> 8.24.0, everything else unchanged. A new Unbound resets
-  `MODULE_REVISION` to 1, so the next script-only release is r2. Its tests
-  and the emulator passed with the new Unbound.
-- Before that: **v1.26.2-r18** (2026-12-08) shipped local network names
-  (PR #13); **r17** (2026-12-07) the Blocked lookups page and its tile.
-- `CHANGELOG.md`'s `## Unreleased` holds the four hardening notes (limits,
-  trust store, spoofing defence, attestation), waiting for the next release.
-- **Branches:** `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #7 to #13)
-  and `claude/affectionate-mccarthy-vhps8n` (up to PR #6) are both fully
-  merged. The latter was fast-forwarded to main on 2026-12-10 and is in use
-  again, for the hardening work (see "Hardening: built, waiting for the
-  owner's review"); it is not in a pull request yet.
-- No open pull requests. No scheduled tasks or PR subscriptions are left
-  running.
+- **main** is at `52e6916` (PR #17). `versions.env` names **v1.26.3-r2**
+  (`MODULE_REVISION=2`), and `CHANGELOG.md`'s `## v1.26.3-r2` holds its
+  notes: the four hardening notes (PR #14), the local-names recheck fix
+  (PR #16) and the libevent build (PR #17). There is no `## Unreleased`
+  section until the next change.
+- The latest published release is **v1.26.3-r1** (2026-12-09), the
+  automatic upstream update (Unbound 1.26.2 -> 1.26.3, curl 8.23.0 ->
+  8.24.0). Before that: **v1.26.2-r18** (2026-12-08, local network names,
+  PR #13) and **r17** (2026-12-07, the Blocked lookups page and its tile).
+- r2 is released with the `release` workflow once this handoff's PR is
+  merged. If that has not happened, the daily `check-updates` run
+  (04:17 UTC) publishes it by itself, because `versions.env` names a
+  version with no release.
+- **Branches:** every `claude/*` branch on the remote is fully merged.
+- No scheduled tasks are left running.
 
 ## What was done
 
@@ -139,6 +138,25 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     ("a release with the same tag name already exists: v1.26.2-r17").
 26. **v1.26.3-r1** (`09dc25c`, 2026-12-09): the automatic upstream update
     above.
+27. **Hardening** (PR #14, `58f35b1`): spoofing defence, turned-off
+    certificates left out of the trust store, limits for programs started
+    by `dropexec`, release attestation. See "Hardening (PR #14)" below.
+28. **r2 prepared** (PR #15, `836a892`): `MODULE_REVISION` 1 -> 2 and
+    `## Unreleased` renamed to `## v1.26.3-r2`.
+29. **Local names recheck** (PR #16, `5d6052b`): PR #13's second open
+    question. `_ln_make` now checks `run/localnames.reload` again after
+    each lift that succeeded and puts the zone back (`local_zone ...
+    static`) if a reload landed in between. Test hook: `reload-before-lift
+    ZONE` in the fake `unbound-control`. PR #13's first question (limit
+    forwarding to private server addresses when Wi-Fi hands out a public
+    resolver) was answered "stay as designed for now": not changed.
+30. **libevent** (PR #17, `52e6916`): Unbound is built with libevent
+    2.1.13-stable (`--with-libevent`; the build stops if configure falls
+    back to mini-event). With 2 or more threads Unbound no longer warns
+    about too many file descriptors or cuts its outgoing ports. The
+    signature is checked against `keys/libevent.asc`; `tests/test_build.sh`
+    is new. Its CHANGELOG line was moved into `## v1.26.3-r2`, which had
+    not been published yet.
 
 ## What is left
 
@@ -151,6 +169,14 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
   unbound, dns, dnssec, dns-over-tls, adblock, blocklist, privacy. Set only
   if the owner asks (`gh api -X PATCH repos/OWNER/REPO -f description=...`,
   `gh api -X PUT repos/OWNER/REPO/topics -f 'names[]=...'`).
+- **Immutable releases**: whether to turn the setting on (see the end of
+  "Hardening (PR #14)").
+
+### After the r2 release
+
+- Check the attestation by hand once:
+  `gh attestation verify unbound-dns-v1.26.3-r2.zip --repo corruptnova/Unbound-DNS-Module`.
+  The attest and verify steps run for the first time with r2.
 
 ### Test gaps
 
@@ -255,12 +281,11 @@ as new:
   the emptying are lost, as before this feature. If the lock stays busy
   for 10 s, the rotation waits for the next check.
 
-### Hardening: built, waiting for the owner's review (2026-12-10)
+### Hardening (PR #14, merged 2026-12-11; ships in r2)
 
 Design `docs/superpowers/specs/2026-12-10-hardening-design.md`, plan
-`docs/superpowers/plans/2026-12-10-hardening.md`, all four parts on
-`claude/affectionate-mccarthy-vhps8n`. Nothing is pushed to a pull request
-yet: the work waits for the owner's review, then one PR for all four parts.
+`docs/superpowers/plans/2026-12-10-hardening.md`. Built on
+`claude/affectionate-mccarthy-vhps8n` and merged as one PR for all four parts.
 1. **Spoofing defence.** `unwanted-reply-threshold: 10000000` in
    `module/conf/unbound.conf`. When Unbound logs "unwanted reply total
    reached threshold", the supervisor deletes the saved cache
