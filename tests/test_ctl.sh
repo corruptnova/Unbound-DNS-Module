@@ -168,7 +168,7 @@ assert_contains "stale lock: not updating" '"updating":false' "$(ctl status)"
 assert_ok "stale lock taken over" ctl update-lists
 kill "$_other" 2>/dev/null; wait "$_other" 2>/dev/null
 # A lock held by a live ctl.sh is respected.
-sh -c 'mkdir -p "$1/run/update.lock"; echo $$ > "$1/run/update.lock/pid"; sleep 30' ctl.sh "$D" & _holder=$!
+sh -c 'mkdir -p "$1/run/update.lock"; echo $$ > "$1/run/update.lock/pid"; sleep 30; :' ctl.sh "$D" & _holder=$!
 for _i in 1 2 3 4 5; do [ -f "$D/run/update.lock/pid" ] && break; sleep 1; done
 assert_contains "live lock: updating" '"updating":true' "$(ctl status)"
 kill "$_holder" 2>/dev/null; wait "$_holder" 2>/dev/null; rm -rf "$D/run/update.lock"
@@ -2086,7 +2086,7 @@ done
 assert_not_contains "ipv6 upstream on: sends from IPv6 too" "outgoing-interface" "$(cat "$D/runtime.conf")"
 # A list update under way (it reloads Unbound itself): a restart, which its
 # reload takes for "stopped on purpose", as before.
-sh -c 'mkdir -p "$1/run/update.lock"; echo $$ > "$1/run/update.lock/pid"; sleep 30' ctl.sh "$D" & _holder=$!
+sh -c 'mkdir -p "$1/run/update.lock"; echo $$ > "$1/run/update.lock/pid"; sleep 30; :' ctl.sh "$D" & _holder=$!
 for _i in 1 2 3 4 5; do [ -f "$D/run/update.lock/pid" ] && break; sleep 1; done
 _m="$(calls_mark)"
 assert_contains "list update under way: applied" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
@@ -2098,7 +2098,7 @@ assert_eq "update lock released after a settings reload" "unbound-control reload
 # A new block answer while a list update runs (the blocklist is rebuilt
 # under the same lock): given up after UNBOUND_UPDATE_WAIT seconds, with the
 # previous settings kept and Unbound untouched.
-sh -c 'mkdir -p "$1/run/update.lock"; echo $$ > "$1/run/update.lock/pid"; sleep 30' ctl.sh "$D" & _holder=$!
+sh -c 'mkdir -p "$1/run/update.lock"; echo $$ > "$1/run/update.lock/pid"; sleep 30; :' ctl.sh "$D" & _holder=$!
 for _i in 1 2 3 4 5; do [ -f "$D/run/update.lock/pid" ] && break; sleep 1; done
 _ub="$(cat "$STUB_STATE/unbound.pid")"; _bc="$(cat "$D/blocklist.conf")"
 out="$(export UNBOUND_UPDATE_WAIT=2; ctl settings-apply BLOCK_ANSWER=null 2>&1)"
@@ -2451,7 +2451,7 @@ ctl settings-apply REBIND_PROTECT=0 >/dev/null
 # ...and with a restart (a list update under way), where the save before
 # the stop would otherwise write the old answers back.
 echo 3 > "$STUB_STATE/ub.cached"; restart_wait
-sh -c 'mkdir -p "$1/run/update.lock"; echo $$ > "$1/run/update.lock/pid"; sleep 30' ctl.sh "$D" & _holder=$!
+sh -c 'mkdir -p "$1/run/update.lock"; echo $$ > "$1/run/update.lock/pid"; sleep 30; :' ctl.sh "$D" & _holder=$!
 for _i in 1 2 3 4 5; do [ -f "$D/run/update.lock/pid" ] && break; sleep 1; done
 log_mark="$(wc -l < "$D/log/module.log")"
 assert_contains "rebind on (restart): applied" '"applied":true' "$(ctl settings-apply REBIND_PROTECT=1)"
