@@ -4,11 +4,11 @@ Notes for module revisions. Releases list the bundled versions on top of
 these notes. Keep each entry to a line or two about what changed for the
 user; the how and why belong in the commit message.
 
-## Unreleased
+## v1.26.3-r2
 
-- Downloads and trust anchor updates run with fixed limits (CPU time, memory, file size, open files); one that goes over says so instead of "download failed".
-- Certificates you turn off in Android's settings are no longer trusted for list downloads or DNS-over-TLS; with DNS-over-TLS, Unbound restarts once to pick the change up.
-- Unbound's spoofing defence is on; when it empties its cache after a flood of unwanted replies, the saved copy of the cache is deleted too.
+- Downloads and trust anchor updates run with fixed limits (CPU, memory, file size, open files); going over one says so instead of "download failed".
+- Certificates turned off in Android's settings are no longer trusted for list downloads or DNS-over-TLS. With DNS-over-TLS, Unbound restarts once to pick up the change.
+- Unbound's spoofing defence is on. When it empties its cache after a flood of unwanted replies, the saved cache is deleted too.
 - Releases carry a build attestation; see "Check a download" in the README.
 - Fix: clearing the DNS cache while the network changed could briefly send a home.arpa or private reverse lookup to the internet.
 
