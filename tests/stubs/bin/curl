@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fake curl: serves $STUB_STATE/www/<basename of URL>; STUB_CURL_FAIL=1 fails.
+# Fake curl: serves $STUB_STATE/www/<basename of URL>; STUB_CURL_FAIL=1 fails; curl.tls: a certificate failure.
 out=""; url=""
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -13,6 +13,21 @@ done
 echo "curl $url" >> "$STUB_STATE/calls.log"
 if [ -f "$STUB_STATE/curl.fail" ]; then
     echo "curl: (22) The requested URL returned error: 404" >&2; exit 22
+fi
+# Exits with the status in curl.exit, silently (152/153: dropexec's limits).
+if [ -f "$STUB_STATE/curl.exit" ]; then exit "$(cat "$STUB_STATE/curl.exit")"; fi
+# A certificate failure, with the advice lines curl prints after it.
+if [ -f "$STUB_STATE/curl.tls" ]; then
+    printf '%s\n' "curl: (60) SSL certificate problem: unable to get local issuer certificate" \
+        "More details here: https://curl.se/docs/sslcerts.html" \
+        "curl failed to verify the legitimacy of the server and therefore could not" \
+        "establish a secure connection to it. To learn more about this situation and" \
+        "how to fix it, please visit the webpage mentioned above." >&2
+    exit 60
+fi
+# An error with no "curl: (N)" line (a usage error, or dropexec's own).
+if [ -f "$STUB_STATE/curl.bare" ]; then
+    echo "curl: option --bogus: is unknown" >&2; exit 2
 fi
 src="$STUB_STATE/www/${url##*/}"
 [ -f "$src" ] || { echo "curl: (6) Could not resolve host" >&2; exit 6; }

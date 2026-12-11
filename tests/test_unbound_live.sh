@@ -69,6 +69,7 @@ fi
 render
 if [ -n "$CHECK" ]; then
     assert_ok "unbound-checkconf" "$CHECK" "$T/unbound.conf"
+    assert_eq "live: spoofing defence on" 10000000 "$("$CHECK" -o unwanted-reply-threshold "$T/unbound.conf")"
     # The settings at the end of unbound.conf win over custom.conf, so even a
     # custom.conf the module's check missed cannot undo where Unbound runs.
     cp "$T/custom.conf" "$T/custom.conf.keep"
@@ -292,6 +293,78 @@ for z in corp. lan.; do ubctl forward_remove +i "$z" >/dev/null; ubctl flush_zon
 render_live; reload_unbound
 [ -z "$(ubctl list_forwards)" ] && pass || fail "live: no forwards left after the local-names checks"
 kill "$NET"; wait "$NET" 2>/dev/null
+
+# The trust store design (trust.sh) restarts Unbound for a changed bundle:
+# Unbound reads tls-cert-bundle only when it starts (a reload keeps the TLS
+# context it has). A second Unbound serves DNS-over-TLS with a certificate
+# of a CA made here; the module's Unbound is made to forward tls.example to
+# it, and its bundle is swapped, with a restart each time.
+if command -v openssl >/dev/null 2>&1; then
+    TLS="$TMP/tls"; mkdir -p "$TLS"
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$TLS/ca.key" \
+        -subj "/CN=Test CA" -days 30 -out "$TLS/ca.pem" 2>/dev/null
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$TLS/other.key" \
+        -subj "/CN=Unrelated CA" -days 30 -out "$TLS/other.pem" 2>/dev/null
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$TLS/srv.key" \
+        -subj "/CN=tls.example" -out "$TLS/srv.csr" 2>/dev/null
+    printf 'subjectAltName=DNS:tls.example\n' > "$TLS/srv.ext"
+    openssl x509 -req -in "$TLS/srv.csr" -CA "$TLS/ca.pem" -CAkey "$TLS/ca.key" -CAcreateserial \
+        -days 30 -extfile "$TLS/srv.ext" -out "$TLS/srv.pem" 2>/dev/null
+    cat > "$TMP/tls.conf" <<EOT
+server:
+    interface: 127.0.0.1@$((PORT + 3))
+    username: ""
+    chroot: ""
+    directory: "$TMP"
+    pidfile: ""
+    do-daemonize: no
+    use-syslog: no
+    tls-port: $((PORT + 3))
+    tls-service-key: "$TLS/srv.key"
+    tls-service-pem: "$TLS/srv.pem"
+    local-zone: "tls.example." redirect
+    local-data: "tls.example. A 192.0.2.80"
+EOT
+    "$UNBOUND" -d -c "$TMP/tls.conf" > "$TMP/tls.out" 2>&1 &
+    TLSU=$!
+    trap 'kill $UB $NET $TLSU 2>/dev/null; rm -rf "$TMP"' EXIT
+    sleep 1
+    alive "$TLSU" || fail "the DNS-over-TLS server did not start: $(cat "$TMP/tls.out")"
+    restart_ub() {      # the module's Unbound stopped and started again
+        kill "$UB"; wait "$UB" 2>/dev/null
+        "$UNBOUND" -d -c "$T/unbound.conf" >> "$TMP/unbound.out" 2>&1 &
+        UB=$!
+        trap 'kill $UB $NET $TLSU 2>/dev/null; rm -rf "$TMP"' EXIT
+        _ri=0
+        until "$UCTL" -c "$T/control.conf" status >/dev/null 2>&1; do
+            _ri=$((_ri + 1)); [ "$_ri" -gt 50 ] && { fail "live: Unbound did not start again"; break; }
+            sleep 0.2
+        done
+    }
+    cp "$T/custom.conf" "$TMP/custom.keep"
+    cp "$TLS/ca.pem" "$T/tls-ca.pem"; chmod 0644 "$T/tls-ca.pem"
+    cat >> "$T/custom.conf" <<EOT
+server:
+    tls-cert-bundle: "$T/tls-ca.pem"
+    domain-insecure: "tls.example."
+forward-zone:
+    name: "tls.example."
+    forward-tls-upstream: yes
+    forward-addr: 127.0.0.1@$((PORT + 3))#tls.example
+EOT
+    restart_ub
+    assert_eq "live: DNS-over-TLS with the right bundle" 192.0.2.80 "$(q +short a.tls.example A)"
+    cp "$TLS/other.pem" "$T/tls-ca.pem"
+    restart_ub
+    assert_contains "live: after a restart an unrelated bundle fails" "status: SERVFAIL" "$(q b.tls.example A)"
+    cp "$TLS/ca.pem" "$T/tls-ca.pem"
+    restart_ub
+    assert_eq "live: the right bundle again, after a restart" 192.0.2.80 "$(q +short c.tls.example A)"
+    cp "$TMP/custom.keep" "$T/custom.conf"; restart_ub
+    kill "$TLSU"; wait "$TLSU" 2>/dev/null
+else
+    echo "note: no openssl; the DNS-over-TLS bundle reload check is skipped"
+fi
 
 # The supervisor's health probe (dropexec probe) against a real Unbound.
 CC="${CC:-$(command -v cc || command -v gcc || command -v clang)}"

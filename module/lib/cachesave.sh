@@ -6,6 +6,8 @@
 # shellcheck shell=sh
 
 CACHE_DUMP="$RUN/cache.dump"
+UNWANTED_POS="$RUN/unwanted.pos"        # how far into unbound.log it has been scanned
+UNWANTED_LAST="$RUN/unwanted.last"      # when Unbound last emptied its cache that way
 
 # cache_header: the start of the file's first line, which names the Unbound
 # that wrote it: a dump is loaded only into the same version (its format
@@ -25,6 +27,9 @@ cache_header() { echo "# unbound $(unbound_version)"; }
 # saved cache is forgotten (cache_forget). Returns 0 when it wrote it.
 cache_save() {
     [ "${_cache_nosave:-0}" != 1 ] || return 1
+    # Busy (2) goes on: this save writes the cache Unbound has now, after
+    # any trip, and the holder's cache_forget waits for it and deletes it.
+    unwanted_scan && return 1
     [ "$(setting_get CACHE_KEEP 1)" = 1 ] || return 1
     _csp="$(unbound_pid)"
     [ -n "$_csp" ] && [ "$(cat "$RUN/cache.loaded" 2>/dev/null)" = "$_csp" ] || return 1
@@ -47,6 +52,13 @@ cache_save() {
 # one Unbound refuses are deleted, not loaded. Then this Unbound's cache may
 # be saved (run/cache.loaded). Never fails a start.
 cache_load() {
+    # Never loaded unscanned: a scan that could not have its lock (2) leaves
+    # the file for the next start, and this Unbound's cache is not saved.
+    unwanted_scan
+    if [ $? = 2 ]; then
+        log "cache: the log could not be checked for a spoofing flood; the saved cache is not loaded"
+        return 0
+    fi
     _cache_load_file && unbound_pid > "$RUN/cache.loaded" 2>/dev/null
     return 0
 }
@@ -108,6 +120,68 @@ cache_saved_info() {
     case "$_cst" in
         ''|*[!0-9]*) echo "saved cache: $_csb bytes, age unknown" ;;
         *) echo "saved cache: $_csb bytes, $(( ($(now) - _cst) / 60 )) minutes old" ;;
+    esac
+}
+
+# --- Unbound's spoofing defence --------------------------------------------------
+# With unwanted-reply-threshold on, Unbound empties its cache after that many
+# unwanted replies and says so in its log. A saved copy would bring back
+# what it just threw away, so the supervisor looks for the warning and deletes it.
+
+# unwanted_setpos N: the scan position, replaced in one step.
+unwanted_setpos() {
+    printf '%s\n' "$1" > "$UNWANTED_POS.tmp" && mv -f "$UNWANTED_POS.tmp" "$UNWANTED_POS"
+}
+
+# unwanted_scan: the complete lines of unbound.log from the saved position
+# are searched for the warning; the position moves past them. A last line
+# still being written waits for the next scan; a log that shrank (rotated,
+# emptied) starts again from 0. On the warning: the saved cache goes, a log
+# line, the time in $UNWANTED_LAST. Returns 0 when it found it, 1 when not,
+# 2 when another scan holds the lock for over 10 s (nothing was scanned).
+# Locks: blocked, then unwanted, then cachesave, never the other way.
+unwanted_scan() {
+    [ -f "$UBLOG" ] || return 1
+    lock_wait unwanted 10 || return 2
+    _unwanted_scan_locked; _uwq=$?
+    unlock unwanted
+    return "$_uwq"
+}
+
+# _unwanted_scan_locked: the same for a caller that holds the unwanted lock
+# (the lock is not re-entrant). 0 when it found the warning, else 1.
+_unwanted_scan_locked() {
+    _uwp="$(cat "$UNWANTED_POS" 2>/dev/null)"
+    case "$_uwp" in ''|*[!0-9]*) _uwp=0 ;; esac
+    _uws="$(wc -c < "$UBLOG" 2>/dev/null)"
+    case "$_uws" in ''|*[!0-9]*) _uws=0 ;; esac
+    [ "$_uws" -ge "$_uwp" ] || _uwp=0
+    _uwr=1; _uwk=0
+    if [ "$_uws" -gt "$_uwp" ]; then
+        _uwf="$RUN/unwanted.tmp.$$"
+        # Only the bytes seen above, up to the last newline.
+        tail -c +"$((_uwp + 1))" "$UBLOG" 2>/dev/null | head -c "$((_uws - _uwp))" > "$_uwf" 2>/dev/null
+        _uwc="$(wc -c < "$_uwf")"
+        if [ -z "$(tail -c 1 "$_uwf")" ]; then _uwk="$_uwc"
+        else _uwk="$((_uwc - $(tail -n 1 "$_uwf" | wc -c)))"; fi
+        if [ "$_uwk" -gt 0 ] && head -c "$_uwk" "$_uwf" | grep -qF 'unwanted reply total reached threshold'; then
+            cache_forget
+            log "unbound: emptied its cache after a flood of unwanted replies, a sign of a spoofing attempt; the saved copy is deleted too"
+            now > "$UNWANTED_LAST"
+            _uwr=0
+        fi
+        rm -f "$_uwf"
+    fi
+    [ "$(cat "$UNWANTED_POS" 2>/dev/null)" = "$((_uwp + _uwk))" ] || unwanted_setpos "$((_uwp + _uwk))"
+    return "$_uwr"
+}
+
+# unwanted_info: one line for ctl.sh diag.
+unwanted_info() {
+    _uwl="$(cat "$UNWANTED_LAST" 2>/dev/null)"
+    case "$_uwl" in
+        ''|*[!0-9]*) echo "spoofing defence: no flood of unwanted replies seen" ;;
+        *) echo "spoofing defence: Unbound emptied its cache after a flood of unwanted replies, $(( ($(now) - _uwl) / 60 )) minutes ago" ;;
     esac
 }
 

@@ -56,6 +56,11 @@ node tests/webui/webui.test.cjs  # the WebUI, in Chromium (Playwright)
   `v<unbound>-r<revision>` tag is pushed, or by hand from the Actions tab.
   After script-only changes, bump `MODULE_REVISION` and rename
   `## Unreleased` in `CHANGELOG.md` first.
+- Both publish jobs (**release** and **check-updates**) attest the zip and
+  `update.json` with `actions/attest-build-provenance`, then run
+  `gh attestation verify` on the zip for this repository. If that fails,
+  the job fails and nothing is published. Nothing runs these steps before
+  a release, so after the next one, verify the zip by hand.
 
 ## How it works
 
@@ -78,6 +83,22 @@ IPv6-only networks. The redirect exists only while Unbound answers.
 (`inet`), which may write only `var/` (the trust anchor). Downloads and
 `unbound-anchor` run as uid 9999 with only the `inet` group, through
 `dropexec`. Root never follows anything the Unbound user could have placed.
+`dropexec run` also gives the program fixed limits it cannot raise (soft and
+hard alike, except CPU time):
+
+| Limit | Value |
+| --- | --- |
+| `RLIMIT_CORE` | 0 (no core files) |
+| `RLIMIT_CPU` | 120 s soft (SIGXCPU, exit status 152), 125 s hard (SIGKILL, in case SIGXCPU is ignored; with both at 120 Linux sends only SIGKILL, 137) |
+| `RLIMIT_DATA` | 256 MiB |
+| `RLIMIT_FSIZE` | 128 MiB (over it the program is killed: exit status 153) |
+| `RLIMIT_NOFILE` | 128 |
+
+There is no `RLIMIT_AS` (a program that maps its libraries needs more
+address space than it uses) and no `RLIMIT_NPROC` (it counts every process of
+the user). `limit_words` in `lists.sh` turns 152 and 153 into the messages
+shown for a failed list download or trust anchor update.
+
 A `custom.conf` that sets `username`, `chroot`, `directory`, `pidfile`,
 `logfile`, `do-daemonize`, `port`, `interface` (or `interface-automatic`,
 `interface-automatic-ports`), `include`, `include-toplevel` or
@@ -145,7 +166,13 @@ TTL by the time since the save (`load_cache` restarts countdowns). The
 file's first line names the Unbound version and the save time; the file's
 own time is not used, as a copy from a backup changes it. A file from
 another Unbound version, or one the ageing does not understand, is
-deleted, not loaded.
+deleted, not loaded. `unwanted-reply-threshold` (10 million) makes Unbound
+empty its own cache and log "unwanted reply total reached threshold" when
+a spoofing flood is seen; `unwanted_scan` looks for that text in the new
+lines of `log/unbound.log` (position in `run/unwanted.pos`) at each
+maintenance pass, before each save, before each load and before the log is
+rotated, and on a hit deletes the saved cache and notes the time in
+`run/unwanted.last`.
 
 **Blocked lookups.** With `LOG_BLOCKED=1`, `ctl.sh` runs
 `unbound-control set_option log-local-actions: yes` (no reload), so Unbound
@@ -159,6 +186,26 @@ lines, and the other local-zone answers `log-local-actions` writes (not the
 the error text of a failed reload, `unbound.log.1`). Rotation folds the log
 into the tally first, under the same lock. `ctl.sh blocked` prints the
 tally as JSON and `blocked-clear` empties it.
+
+**Trust store.** `lib/trust.sh` builds `run/ca.pem` from the first system
+store folder (`/apex/com.android.conscrypt/cacerts`, else
+`/system/etc/security/cacerts`), every file `<hash>.<n>`, less the
+certificates turned off in Android's settings: Android keeps a DER copy of
+each in `/data/misc/user/<n>/cacerts-removed/`, one folder per user, named
+like the store file. The bundle is rebuilt when the names, sizes and times
+of those files change, or when `run/ca.pem` is not the file the last build
+wrote (`run/ca.stamp`: line 1 the inputs' fingerprint, line 2 the bundle's
+`cksum`; an old one-line stamp rebuilds once), never on a timer. The supervisor
+checks every maintenance pass (5 minutes) and installs the bundle for
+Unbound (`ca_tick`). With DNS-over-TLS (not recursive) it also restarts
+Unbound, not reloads it: a reload rebuilds Unbound's outgoing TLS context
+only when `tls-service-key` is set and its files changed, and a fast reload
+only when the `tls-cert-bundle` path changes, so a running Unbound would
+keep the old bundle. The restart takes the `apply` and `update` locks (busy: next pass),
+saves the cache and has the supervisor start Unbound the normal way, which
+loads it back. `run/ca.started` keeps the `cksum` of the bundle the running
+Unbound started with, so a DNS-over-TLS Unbound that started on an older copy
+(installed under recursive, then switched by a reload) is restarted too.
 
 **Files** (all under `/data/adb/unbound`):
 - `settings.conf`, `custom.conf`, `forwarders.list` and `lists/`: what the

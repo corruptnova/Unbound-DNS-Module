@@ -229,6 +229,10 @@ start_unbound() {
     # answers (whatever replaces blocklist.conf meanwhile).
     blocklist_keep blocklist.starting
     listen_lines > "$RUN/unbound.listen"
+    # The certificate bundle this Unbound reads (only at its start): the
+    # supervisor restarts it for DNS-over-TLS when the copy changes (trust.sh).
+    { cksum < "$CA_IN_CHROOT" > "$RUN/ca.started.tmp" && mv -f "$RUN/ca.started.tmp" "$RUN/ca.started"; } 2>/dev/null \
+        || rm -f "$RUN/ca.started" "$RUN/ca.started.tmp"
     "$BIN/unbound" -d -c "$CONF" >> "$UBLOG" 2>&1 &
     _ub=$!
     echo "$_ub" > "$RUN/unbound.pid"
@@ -760,9 +764,20 @@ rotate_logs() {
         # them is lost. Without the lock (busy), the log waits for the next check.
         lock_wait blocked 10 || return 0
         _blocked_fold
-        if ublog_filter < "$UBLOG" > "$UBLOG.1.tmp" && mv -f "$UBLOG.1.tmp" "$UBLOG.1" && : > "$UBLOG"; then
-            _blocked_setpos 0
+        # The lines about to move away are scanned for Unbound's spoofing
+        # warning (cachesave.sh): before the copy, and once more for what
+        # arrived meanwhile, all under the unwanted lock to the emptying and
+        # the new positions. Busy: the log waits for the next check.
+        lock_wait unwanted 10 || { unlock blocked; return 0; }
+        _unwanted_scan_locked
+        if ublog_filter < "$UBLOG" > "$UBLOG.1.tmp" && mv -f "$UBLOG.1.tmp" "$UBLOG.1"; then
+            _unwanted_scan_locked
+            if : > "$UBLOG"; then
+                _blocked_setpos 0
+                unwanted_setpos 0
+            fi
         fi
+        unlock unwanted
         unlock blocked
     fi
 }
@@ -1138,8 +1153,10 @@ daemon_main() {
 
         if [ "$_maint" = 1 ]; then
             rotate_logs
+            unwanted_scan
             stats_bank
             cache_tick
+            ca_tick
         fi
 
         # Checked just before sleeping: a child that exited during this pass

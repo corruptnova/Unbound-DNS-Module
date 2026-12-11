@@ -52,6 +52,25 @@ wait_for() {
 }
 jump_present() { grep -qx -- '-j UNBOUND_DNS' "$STUB_STATE/iptables/nat/OUTPUT" 2>/dev/null; }
 jump_absent() { ! jump_present; }
+# lock_holder NAME: a live holder of run/NAME.lock until release_holder (at
+# most 120 s): a test releases it when it has seen what it waits for, never
+# on a timer. It takes the lock as the module does (mkdir, never -p: the
+# daemon may hold it for a moment, and must not lose it), and is the holder
+# once its pid is in the lock.
+lock_holder() {
+    rm -f "$D/run/$1.release"
+    sh -c 'l="$1/run/$2.lock"; i=0
+           until mkdir "$l" 2>/dev/null; do
+               p="$(cat "$l/pid" 2>/dev/null)"; [ -z "$p" ] || [ -d "/proc/$p" ] || rm -rf "$l"
+               sleep 0.1; i=$((i+1)); [ $i -lt 300 ] || exit 1
+           done
+           echo $$ > "$l/pid"; i=0
+           while [ ! -f "$1/run/$2.release" ] && [ $i -lt 600 ]; do sleep 0.2; i=$((i+1)); done
+           rm -rf "$l" "$1/run/$2.release"' ctl.sh "$D" "$1" & _holder=$!
+    wait_for 35 holds_lock "$1"
+}
+holds_lock() { [ "$(cat "$D/run/$1.lock/pid" 2>/dev/null)" = "$_holder" ]; }
+release_holder() { touch "$D/run/$1.release"; wait "$_holder"; }
 # What the root manager's module list shows: module.prop's description.
 desc() { sed -n 's/^description=//p' "$MOD/module.prop"; }
 desc_is() { [ "$(desc)" = "$1" ]; }
@@ -163,6 +182,25 @@ assert_contains "error recorded" '"status":"error"' "$json"
 assert_contains "error message" "404" "$json"
 assert_json "lists json with error" "$json"
 rm -f "$STUB_STATE/curl.fail"
+# curl's advice lines after a certificate failure are not the message: the
+# line that says what failed is.
+touch "$STUB_STATE/curl.tls"
+assert_fails "update with a certificate failure" ctl update-lists --force
+assert_contains "certificate failure: curl's own line" "curl: (60) SSL certificate problem" "$(ctl lists)"
+rm -f "$STUB_STATE/curl.tls"
+# An error without such a line is shown as it is, its last line.
+touch "$STUB_STATE/curl.bare"
+assert_fails "update with a bare error" ctl update-lists --force
+assert_contains "bare error: its own text" "curl: option --bogus: is unknown" "$(ctl lists)"
+rm -f "$STUB_STATE/curl.bare"
+# A program stopped by a fixed limit says which.
+echo 152 > "$STUB_STATE/curl.exit"
+assert_fails "update stopped by the CPU limit" ctl update-lists --force
+assert_contains "CPU limit: its words" "stopped: used too much CPU time" "$(ctl lists)"
+echo 153 > "$STUB_STATE/curl.exit"
+assert_fails "update stopped by the size limit" ctl update-lists --force
+assert_contains "size limit: its words" "stopped: the download grew too big" "$(ctl lists)"
+rm -f "$STUB_STATE/curl.exit"
 
 assert_ok "allow-add" ctl allow-add Track.Example.com
 assert_not_contains "allowlisted name unblocked" '"track.example.com."' "$(cat "$D/blocklist.conf")"
@@ -1554,7 +1592,12 @@ assert_eq "announced, a failed unforward: not proven meanwhile" "" "$(proved_sin
 assert_contains "announced, a failed unforward: kept track of" " fritz.box." "$(sed -n 's/^zones=//p' "$D/run/localnames")"
 rm -f "$STUB_STATE/fail-call"; ln_extra=""; fp_change
 wait_for 10 zones_are 192.168.2.1 && pass || fail "announced, a failed unforward: unforwarded at the next look"
-assert_eq "announced, a failed unforward: proven then" "fritz.box" "$(proved_since)"
+# The zones go before the domain is proven (forward_remove, then dropexec
+# prove): wait for the call, then for the look to end (run/localnames keeps
+# its answer), or it overlaps the next change.
+wait_for 10 eval '[ "$(proved_since)" = fritz.box ]' && pass || fail "announced, a failed unforward: proven then ($(proved_since))"
+wait_for 10 eval 'sed -n "s/^checked=//p" "$D/run/localnames" | grep -q "fritz\.box:0"' \
+    || fail "announced, a failed unforward: the look over"
 echo '3 1' > "$STUB_STATE/prove.fritz.box"; ln_extra=fritz.box.; log_mark="$(wc -l < "$D/log/module.log")"
 echo 113 > "$STUB_STATE/default-network"; fp_change
 # The log line comes once run/localnames is written, which options.conf reads.
@@ -2094,14 +2137,13 @@ assert_contains "refusal names the options" "may not set username, chroot:" \
 assert_eq "custom.conf unchanged after refusals" "$(cat "$TMP/custom.txt")" "$(cat "$D/custom.conf")"
 # One custom-set waiting for its turn, another refused meanwhile: each keeps
 # its own text, so the waiting one installs what it checked.
-sh -c 'mkdir -p "$1/run/apply.lock"; echo $$ > "$1/run/apply.lock/pid"; sleep 4' ctl.sh "$D" & _holder=$!
-for _i in 1 2 3 4 5; do [ -f "$D/run/apply.lock/pid" ] && break; sleep 1; done
+lock_holder apply
 printf 'server:\n    # waited for its turn\n' > "$TMP/custom-wait.txt"
 ctl custom-set "$(base64 < "$TMP/custom-wait.txt" | tr -d '\n')" > "$TMP/cs.out" 2>&1 & _cs=$!
 wait_for 5 sh -c "ls '$D'/run/custom.new* >/dev/null 2>&1" || fail "custom-set waiting: staged"
 ctl custom-set "$(b64 'server:
     username: ""')" >/dev/null 2>&1 && fail "custom-set meanwhile: refused" || pass
-wait "$_holder"; wait "$_cs"
+release_holder apply; wait "$_cs"
 assert_eq "custom-set waiting: its own text installed" "$(cat "$TMP/custom-wait.txt")" "$(cat "$D/custom.conf")"
 ls "$D"/run/custom.new* >/dev/null 2>&1 && fail "custom-set: nothing staged left" || pass
 # A quoted heredoc keeps the text exactly as written.
@@ -2144,6 +2186,9 @@ assert_contains "anchor up to date" '"changed":false' "$(ctl anchor-update)"
 touch "$STUB_STATE/anchor.fail"
 assert_contains "anchor failure reported" "no address" "$(ctl anchor-update)"
 rm -f "$STUB_STATE/anchor.fail"
+echo 152 > "$STUB_STATE/anchor.exit"
+assert_contains "anchor stopped by the CPU limit" "stopped: used too much CPU time" "$(ctl anchor-update)"
+rm -f "$STUB_STATE/anchor.exit"
 touch "$STUB_STATE/anchor.update"; _m="$(calls_mark)"
 assert_contains "anchor updated" '"applied":true' "$(ctl anchor-update)"
 calls_after "$_m" | grep -qx 'unbound-control reload_keep_cache' && pass || fail "anchor updated with a reload"
@@ -2461,6 +2506,95 @@ ctl cache-clear >/dev/null 2>&1
 wait "$_holder"
 [ ! -e "$D/run/cache.dump" ] && pass || fail "a save under way ends before the saved cache is forgotten"
 ctl stop >/dev/null
+# Unbound's spoofing defence: when it empties its own cache, the saved copy
+# goes too (a poisoned answer must not come back at the next start).
+ub_warn() { echo 'Dec 10 12:00:00 unbound[4242:1] warning: unwanted reply total reached threshold (10000000) you may be under attack. defensive action: clearing the cache' >> "$D/log/unbound.log"; }
+warn_count() { grep -c 'emptied its cache after a flood of unwanted replies' "$D/log/module.log"; }
+rm -f "$D/run/unwanted.pos" "$D/run/unwanted.last" "$D/run/cache.dump"
+cache_up
+echo 4 > "$STUB_STATE/ub.cached"; restart_wait
+[ -e "$D/run/cache.dump" ] && pass || fail "spoofing: a saved cache first"
+ub_warn; ctl stop >/dev/null
+[ ! -e "$D/run/cache.dump" ] && pass || fail "spoofing: the stop's save deletes the saved cache"
+assert_eq "spoofing: logged" 1 "$(warn_count)"
+case "$(cat "$D/run/unwanted.last" 2>/dev/null)" in ''|*[!0-9]*) fail "spoofing: the time kept" ;; *) pass ;; esac
+# Once: the same line is not found again.
+cache_up; ctl stop >/dev/null
+[ -e "$D/run/cache.dump" ] && pass || fail "spoofing: once: saved again"
+assert_eq "spoofing: once: logged once" 1 "$(warn_count)"
+# Other warnings do not count.
+echo 'Dec 10 12:00:01 unbound[4242:1] warning: something else' >> "$D/log/unbound.log"
+cache_up; ctl stop >/dev/null
+[ -e "$D/run/cache.dump" ] && pass || fail "spoofing: other lines do not delete"
+# The start's load: the warning came while the supervisor was not looking.
+ub_warn; cache_up
+[ ! -e "$D/run/cache.dump" ] && pass || fail "spoofing: the start's load deletes the saved cache"
+new_log_has "cache: [0-9]* answers kept" && fail "spoofing: no load" || pass
+assert_eq "spoofing: the start's load: logged" 2 "$(warn_count)"
+# A log that shrank (emptied by hand): scanned from its start again.
+ctl stop >/dev/null
+echo 999999 > "$D/run/unwanted.pos"; : > "$D/log/unbound.log"; ub_warn
+cache_up
+[ ! -e "$D/run/cache.dump" ] && pass || fail "spoofing: a shrunk log: deleted"
+assert_eq "spoofing: a shrunk log: logged" 3 "$(warn_count)"
+# A half-written warning waits for its newline.
+ctl stop >/dev/null; cache_up
+echo 4 > "$STUB_STATE/ub.cached"; restart_wait
+printf 'Dec 10 12:00:00 unbound[4242:1] warning: unwanted reply total reached thr' >> "$D/log/unbound.log"
+restart_wait
+[ -e "$D/run/cache.dump" ] && pass || fail "spoofing: half a warning: nothing yet"
+printf 'eshold (10000000) you may be under attack. defensive action: clearing the cache\n' >> "$D/log/unbound.log"
+ctl stop >/dev/null
+[ ! -e "$D/run/cache.dump" ] && pass || fail "spoofing: half a warning, then whole: deleted"
+assert_eq "spoofing: half a warning: logged" 4 "$(warn_count)"
+# Lines rotated away are still found: the log is replaced in one step, the
+# warning last, so no maintenance pass comes between.
+cache_up; echo 4 > "$STUB_STATE/ub.cached"; ctl stop >/dev/null
+[ -e "$D/run/cache.dump" ] && pass || fail "spoofing: rotation: a saved cache first"
+rm -f "$D/log/unbound.log.1" "$D/run/unwanted.pos"; : > "$D/log/unbound.log"
+log_mark="$(wc -l < "$D/log/module.log")"
+UNBOUND_POLL=1 UNBOUND_MAINT=2 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+{ wait_for 10 new_log_has "unbound: running" && wait_for 10 jump_present; } || fail "spoofing: rotation: up"
+{
+    _n=0; while [ "$_n" -lt 9000 ]; do echo "Dec 10 12:00:00 unbound[4242:0] info: ordinary filler line number $_n padding padding"; _n=$((_n + 1)); done
+    echo 'Dec 10 12:00:00 unbound[4242:1] warning: unwanted reply total reached threshold (10000000) you may be under attack. defensive action: clearing the cache'
+} > "$D/log/unbound.log.new"
+mv -f "$D/log/unbound.log.new" "$D/log/unbound.log"
+wait_for 10 test -f "$D/log/unbound.log.1" && pass || fail "spoofing: rotation: log rotated"
+wait_for 10 test ! -e "$D/run/cache.dump" && pass || fail "spoofing: rotated lines: saved cache deleted"
+assert_eq "spoofing: rotated lines: logged" 5 "$(warn_count)"
+# A scan that cannot take its lock is not "nothing found": a start does not
+# load the saved cache unscanned, and a rotation waits for the next pass.
+ctl stop >/dev/null 2>&1
+rm -f "$D/log/unbound.log" "$D/log/unbound.log.1" "$D/run/unwanted.pos"
+cache_up; echo 4 > "$STUB_STATE/ub.cached"; ctl stop >/dev/null
+[ -e "$D/run/cache.dump" ] && pass || fail "spoofing: busy: a saved cache first"
+: > "$D/log/unbound.log"
+lock_holder unwanted
+log_mark="$(wc -l < "$D/log/module.log")"
+sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 40 new_log_has "the saved cache is not loaded" && pass || fail "spoofing: busy: the start gave up on the scan and said so"
+release_holder unwanted
+wait_for 10 jump_present || fail "spoofing: busy: up"
+new_log_has "cache: [0-9]* answers kept" && fail "spoofing: busy: no load unscanned" || pass
+[ -e "$D/run/cache.dump" ] && pass || fail "spoofing: busy: the saved cache stays"
+ctl stop >/dev/null 2>&1
+# A log over 512 KiB is not rotated while the scan cannot have its lock.
+rm -f "$D/log/unbound.log" "$D/log/unbound.log.1" "$D/run/unwanted.pos"; : > "$D/log/unbound.log"
+UNBOUND_POLL=1 UNBOUND_MAINT=2 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present || fail "spoofing: busy rotation: up"
+lock_holder unwanted
+{ _n=0; while [ "$_n" -lt 9000 ]; do echo "Dec 10 12:00:00 unbound[4242:0] info: ordinary filler line number $_n padding padding"; _n=$((_n + 1)); done; } > "$D/log/unbound.log.new"
+mv -f "$D/log/unbound.log.new" "$D/log/unbound.log"
+wait_for 20 test -f "$D/log/unbound.log.1" && fail "spoofing: busy: not rotated while the lock is held" || pass
+release_holder unwanted
+wait_for 15 test -f "$D/log/unbound.log.1" && pass || fail "spoofing: busy: rotated once the lock is free"
+ctl stop >/dev/null 2>&1
+rm -f "$D/log/unbound.log" "$D/log/unbound.log.1"
+# The troubleshooting report.
+assert_contains "diag: spoofing defence" "spoofing defence: Unbound emptied its cache after a flood of unwanted replies" "$(ctl diag)"
+ctl stop >/dev/null 2>&1
+rm -f "$D/log/unbound.log" "$D/log/unbound.log.1"
 # Left over from saves cut short (the phone shut down): gone when the
 # supervisor starts; one a live process is writing stays.
 sh -c 'exit 0' & _dead=$!; wait "$_dead"
@@ -2773,5 +2907,234 @@ wait_for 14 daemon_gone && pass || fail "disable noticed within the fallback int
 assert_eq "module list: the description as installed once disabled (no inotifyd)" "$BASE" "$(desc)"
 assert_contains "fallback logged" "checking for disable every 10 s" "$(cat "$D/log/module.log")"
 rm -f "$MOD/disable" "$STUB_STATE/no-inotifyd"
+
+# --- trust store: certificates turned off in Android's settings are left out ------------
+# The system store ($CS here) has one file per certificate; "removed" copies
+# (DER, one folder per Android user) mark the ones turned off.
+if ! command -v openssl >/dev/null 2>&1; then
+    echo "note: no openssl; the trust store checks are skipped"
+else
+CS="$TMP/cacerts"; MU="$TMP/misc"; TMISC=""
+mkdir -p "$CS" "$MU/0/cacerts-removed" "$MU/0/cacerts-added" "$MU/10/cacerts-removed"
+tctl() { UNBOUND_CA_BUNDLE='' UNBOUND_CA_STORES="$TMP/nostore $CS" UNBOUND_MISC_USER="${TMISC:-$MU}" sh "$MOD/ctl.sh" "$@"; }
+mkcert() { openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout /dev/null -subj "/CN=$1" -days 30 -out "$2" 2>/dev/null; }
+chash() { openssl x509 -noout -subject_hash_old -in "$1"; }
+store() { { openssl x509 -in "$1"; openssl x509 -noout -text -in "$1"; } > "$CS/$(chash "$1").$2"; }
+der() { openssl x509 -outform DER -in "$1"; }
+in_bundle() {    # FILE CERT: the certificate's body is in FILE
+    _ib="$(openssl x509 -in "$2" | grep -v -- '-----' | tr -d '\n')"
+    case "$(tr -d '\n' < "$1")" in *"$_ib"*) return 0 ;; esac
+    return 1
+}
+turn_off() { der "$1" > "$MU/0/cacerts-removed/$(chash "$1").0"; }    # a certificate turned off for user 0
+reloads() { grep -c '^unbound-control reload_keep_cache' "$STUB_STATE/calls.log"; }
+unmatched() { tail -n +"$((log_mark + 1))" "$D/log/module.log" | grep -c 'was not found in the system store'; }
+TT="$TMP/trust"; mkdir -p "$TT"
+for n in Alpha Beta Gamma Elsewhere Foxtrot Golf Juliett Kilo Lima Mike November; do mkcert "$n" "$TT/$n.pem"; done
+mkcert Alpha "$TT/Alpha2.pem"
+A="$TT/Alpha.pem"; A2="$TT/Alpha2.pem"; B="$TT/Beta.pem"; C="$TT/Gamma.pem"; E="$TT/Elsewhere.pem"
+F="$TT/Foxtrot.pem"; G="$TT/Golf.pem"; J="$TT/Juliett.pem"; K="$TT/Kilo.pem"; L="$TT/Lima.pem"
+M="$TT/Mike.pem"; N="$TT/November.pem"
+store "$A" 0; store "$A2" 1; store "$B" 0; store "$C" 0
+rm -f "$D/run/ca.pem" "$D/run/ca.stamp" "$D/run/ca.info" "$D/run/ca.unmatched"
+log_mark="$(wc -l < "$D/log/module.log")"
+tctl update-lists --force >/dev/null 2>&1
+ok=1; for c in "$A" "$A2" "$B" "$C"; do in_bundle "$D/run/ca.pem" "$c" || ok=0; done
+[ "$ok" = 1 ] && pass || fail "trust: every store certificate (the .1 file too)"
+
+der "$A2" > "$MU/0/cacerts-removed/$(chash "$A").0"
+openssl x509 -in "$B" > "$MU/10/cacerts-removed/$(chash "$B").0"
+der "$C" > "$MU/0/cacerts-added/$(chash "$C").0"
+der "$E" > "$MU/0/cacerts-removed/$(chash "$E").0"
+tctl update-lists --force >/dev/null 2>&1
+in_bundle "$D/run/ca.pem" "$A" && pass || fail "trust: removals: A stays"
+in_bundle "$D/run/ca.pem" "$A2" && fail "trust: removals: A2 (DER, user 0) is left out" || pass
+in_bundle "$D/run/ca.pem" "$B" && fail "trust: removals: B (PEM, user 10) is left out" || pass
+in_bundle "$D/run/ca.pem" "$C" && pass || fail "trust: removals: C (an added copy is no removal) stays"
+assert_eq "trust: removals: the unmatched one logged" 1 "$(unmatched)"
+assert_contains "trust: removals: diag" "trust store: 2 certificates, 2 turned off in Android settings left out" "$(tctl diag)"
+# Once: a new fingerprint (the file touched) logs nothing again.
+touch -t 202001010000 "$MU/0/cacerts-removed/$(chash "$E").0"
+tctl update-lists --force >/dev/null 2>&1
+assert_eq "trust: unmatched logged once" 1 "$(unmatched)"
+
+# A bundle written by an older release's supervisor (every certificate, the
+# turned-off ones too) is not the file the stamp describes: rebuilt.
+cat "$CS"/*.[0-9] > "$D/run/ca.pem"
+in_bundle "$D/run/ca.pem" "$B" && pass || fail "trust: old-style bundle: B is back in (test setup)"
+tctl update-lists --force >/dev/null 2>&1
+in_bundle "$D/run/ca.pem" "$A2" && fail "trust: old-style bundle: A2 left out again" || pass
+in_bundle "$D/run/ca.pem" "$B" && fail "trust: old-style bundle: B left out again" || pass
+in_bundle "$D/run/ca.pem" "$C" && pass || fail "trust: old-style bundle: C stays"
+assert_eq "trust: the stamp holds the fingerprint and the bundle's checksum" 2 "$(wc -l < "$D/run/ca.stamp")"
+# An old one-line stamp counts as different: one rebuild, a two-line stamp.
+head -n 1 "$D/run/ca.stamp" > "$D/run/ca.stamp.old"; mv -f "$D/run/ca.stamp.old" "$D/run/ca.stamp"
+_ino="$(ls -i "$D/run/ca.pem")"
+tctl update-lists --force >/dev/null 2>&1
+[ "$(ls -i "$D/run/ca.pem")" != "$_ino" ] && pass || fail "trust: a one-line stamp: rebuilt"
+assert_eq "trust: a one-line stamp: a two-line stamp after" 2 "$(wc -l < "$D/run/ca.stamp")"
+_ino="$(ls -i "$D/run/ca.pem")"
+tctl update-lists --force >/dev/null 2>&1
+[ "$(ls -i "$D/run/ca.pem")" = "$_ino" ] && pass || fail "trust: nothing changed: not rebuilt"
+
+# Inputs that cannot be read never fail the bundle.
+TMISC="$TMP/nomisc"
+tctl update-lists --force >/dev/null 2>&1
+ok=1; for c in "$A" "$A2" "$B" "$C"; do in_bundle "$D/run/ca.pem" "$c" || ok=0; done
+[ "$ok" = 1 ] && pass || fail "trust: unreadable inputs: no removal folder, all four in"
+TMISC=""
+head -c 200 /dev/urandom > "$MU/0/cacerts-removed/$(chash "$A").5"
+tctl update-lists --force >/dev/null 2>&1
+in_bundle "$D/run/ca.pem" "$A" && in_bundle "$D/run/ca.pem" "$C" && pass || fail "trust: unreadable inputs: a removed file of random bytes"
+printf -- '-----BEGIN CERTIFICATE-----\n!!notbase64!!\n-----END CERTIFICATE-----\n' > "$CS/$(chash "$E").0"
+tctl update-lists --force >/dev/null 2>&1
+grep -q 'notbase64' "$D/run/ca.pem" && pass || fail "trust: unreadable inputs: a store file that cannot be decoded is kept"
+rm -f "$MU/0/cacerts-removed/$(chash "$A").5" "$CS/$(chash "$E").0" "$MU/0/cacerts-removed/$(chash "$E").0"
+
+# A build that fails to write the whole bundle keeps the old bundle and
+# stamp (a full /data must not leave a short one in place).
+cp "$D/run/ca.pem" "$TMP/ca.before"; cp "$D/run/ca.stamp" "$TMP/stamp.before"
+store "$F" 9; mv "$CS/$(chash "$F").9" "$CS/00000000.9"
+_out="$( UNBOUND_CA_BUNDLE='' UNBOUND_CA_STORES="$CS" UNBOUND_MISC_USER="$MU"
+    . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/daemon.sh"; . "$MOD/lib/trust.sh"
+    cat() { case "$1" in *00000000.9) return 1 ;; esac; command cat "$@"; }
+    ca_bundle )"
+assert_eq "trust: a failed build: the old bundle is printed" "$D/run/ca.pem" "$_out"
+cmp -s "$TMP/ca.before" "$D/run/ca.pem" && pass || fail "trust: a failed build: the old bundle kept"
+cmp -s "$TMP/stamp.before" "$D/run/ca.stamp" && pass || fail "trust: a failed build: the stamp kept"
+assert_eq "trust: a failed build: no work folder left" "" "$(ls -d "$D"/run/ca.work.* 2>/dev/null)"
+rm -f "$CS/00000000.9"
+# One build at a time (the trust lock): a build waits for another's end,
+# and clears the work folders a killed one left.
+mkdir -p "$D/run/ca.work.99999"
+lock_holder trust
+cp "$D/run/ca.stamp" "$TMP/stamp.before"
+touch -t 202002030000 "$MU/0/cacerts-removed/$(chash "$A").0"
+tctl update-lists --force >/dev/null 2>&1 & _ul=$!
+sleep 3
+cmp -s "$TMP/stamp.before" "$D/run/ca.stamp" && pass || fail "trust: lock: nothing built while the holder has the lock"
+release_holder trust
+wait "$_ul"
+cmp -s "$TMP/stamp.before" "$D/run/ca.stamp" && fail "trust: lock: built after the release" || pass
+assert_eq "trust: lock: the stale work folder removed" "" "$(ls -d "$D"/run/ca.work.* 2>/dev/null)"
+
+# The supervisor picks up a change within a pass; with DNS-over-TLS it
+# restarts Unbound (a reload does not make it read the bundle again).
+store "$F" 0; store "$G" 0; store "$J" 0; store "$K" 0; store "$L" 0; store "$M" 0; store "$N" 0
+ctl_stop_trust() { tctl stop >/dev/null 2>&1; }
+tdaemon() {
+    log_mark="$(wc -l < "$D/log/module.log")"
+    UNBOUND_CA_BUNDLE='' UNBOUND_CA_STORES="$TMP/nostore $CS" UNBOUND_MISC_USER="$MU" UNBOUND_POLL=1 UNBOUND_MAINT=2 UNBOUND_CACHE_SAVE=1 \
+        sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+    { wait_for 10 new_log_has "unbound: running" && wait_for 10 jump_present; } || fail "trust: the supervisor is up"
+}
+lacks() { ! in_bundle "$D/ca.pem" "$1"; }
+tctl settings-apply RESOLVER=quad9 >/dev/null
+tdaemon
+assert_eq "trust: the start's bundle is the copy" "$(cksum < "$D/ca.pem")" "$(cat "$D/run/ca.started" 2>/dev/null)"
+echo 7 > "$STUB_STATE/ub.cached"
+in_bundle "$D/ca.pem" "$F" && pass || fail "trust: DoT: the chroot copy holds F at first"
+r0="$(reloads)"; starts() { grep -c 'unbound: running' "$D/log/module.log"; }; s0="$(starts)"
+turn_off "$F"
+wait_for 10 lacks "$F" && pass || fail "trust: DoT: the chroot copy lacks F within 10 s"
+wait_for 20 eval '[ "$(starts)" = "$((s0 + 1))" ]' && pass || fail "trust: DoT: Unbound started again"
+wait_for 10 jump_present || fail "trust: DoT: the redirect back"
+assert_eq "trust: DoT: no reload for it" "$r0" "$(reloads)"
+assert_eq "trust: DoT: the saved cache loaded back" 7 "$(cat "$STUB_STATE/ub.cached")"
+new_log_has "cache: 7 answers kept" && pass || fail "trust: DoT: the load logged"
+new_log_has "trust: restarting Unbound so DNS-over-TLS uses the new bundle" && pass || fail "trust: DoT: logged"
+sleep 6
+assert_eq "trust: DoT: one restart only" "$((s0 + 1))" "$(starts)"
+
+# A list update rebuilds run/ca.pem first; the supervisor then finds the
+# chroot copy behind and restarts once.
+s1="$(starts)"
+turn_off "$G"
+tctl update-lists --force >/dev/null 2>&1
+wait_for 10 lacks "$G" && pass || fail "trust: after a list update: the chroot copy lacks G within 10 s"
+sleep 8
+assert_eq "trust: after a list update: one restart (the update's own reload is no start)" "$((s1 + 1))" "$(starts)"
+wait_for 10 jump_present
+
+# While a list update holds its lock, nothing is installed or restarted.
+lock_holder update
+s2="$(starts)"
+turn_off "$J"
+sleep 5
+assert_eq "trust: list update running: no restart" "$s2" "$(starts)"
+in_bundle "$D/ca.pem" "$J" && pass || fail "trust: list update running: the chroot copy unchanged"
+release_holder update
+wait_for 10 lacks "$J" && pass || fail "trust: after the list update: the chroot copy lacks J within 10 s"
+wait_for 20 eval '[ "$(starts)" = "$((s2 + 1))" ]' && pass || fail "trust: after the list update: one restart"
+wait_for 10 jump_present
+
+# A settings change under way (the apply lock) holds the restart off too:
+# its stop would save the cache from before the change, and the start load
+# it back.
+lock_holder apply
+s6="$(starts)"
+turn_off "$M"
+sleep 5
+assert_eq "trust: settings change running: no restart" "$s6" "$(starts)"
+in_bundle "$D/ca.pem" "$M" && pass || fail "trust: settings change running: the chroot copy unchanged"
+release_holder apply
+wait_for 10 lacks "$M" && pass || fail "trust: after the settings change: the chroot copy lacks M within 10 s"
+wait_for 20 eval '[ "$(starts)" = "$((s6 + 1))" ]' && pass || fail "trust: after the settings change: one restart"
+wait_for 10 jump_present
+sleep 3
+assert_eq "trust: after the settings change: still one restart" "$((s6 + 1))" "$(starts)"
+[ ! -e "$D/run/apply.lock" ] && [ ! -e "$D/run/update.lock" ] && pass || fail "trust: both locks released"
+
+# A copy that cannot be installed: no "updated" line, no restart; the next
+# pass tries again.
+mkdir "$D/ca.pem.tmp"    # the install's rename then fails
+log_mark="$(wc -l < "$D/log/module.log")"; s7="$(starts)"
+turn_off "$N"
+sleep 5
+new_log_has "trust: certificate bundle updated" && fail "trust: install failed: no 'updated' line" || pass
+assert_eq "trust: install failed: no restart" "$s7" "$(starts)"
+in_bundle "$D/ca.pem" "$N" && pass || fail "trust: install failed: the chroot copy unchanged"
+[ ! -e "$D/run/update.lock" ] && [ ! -e "$D/run/apply.lock" ] && pass || fail "trust: install failed: both locks released"
+rm -rf "$D/ca.pem.tmp"
+wait_for 10 lacks "$N" && pass || fail "trust: install works again: the chroot copy lacks N within 10 s"
+wait_for 20 eval '[ "$(starts)" = "$((s7 + 1))" ]' && pass || fail "trust: install works again: one restart"
+wait_for 10 jump_present
+
+tctl settings-apply RESOLVER=recursive >/dev/null
+sleep 3
+r3="$(reloads)"; s3="$(starts)"
+turn_off "$K"
+wait_for 10 lacks "$K" && pass || fail "trust: recursive: the chroot copy lacks K within 10 s"
+sleep 4
+assert_eq "trust: recursive: no reload" "$r3" "$(reloads)"
+assert_eq "trust: recursive: no restart" "$s3" "$(starts)"
+
+# The copy installed under the recursive resolver (no restart then) is not
+# what a DNS-over-TLS Unbound has read: switching to it by a reload (which
+# keeps the old TLS context) is followed by one restart.
+log_mark="$(wc -l < "$D/log/module.log")"; s5="$(starts)"
+tctl settings-apply RESOLVER=quad9 >/dev/null
+wait_for 20 eval '[ "$(starts)" = "$((s5 + 1))" ]' && pass || fail "trust: switched to DoT with a stale copy: Unbound restarted"
+assert_eq "trust: switched to DoT: one restart line" 1 "$(new_log_count 'trust: restarting')"
+new_log_has "trust: certificate bundle updated" && fail "trust: switched to DoT: no new 'updated' line" || pass
+wait_for 10 jump_present
+assert_eq "trust: the new start's bundle is the copy" "$(cksum < "$D/ca.pem")" "$(cat "$D/run/ca.started" 2>/dev/null)"
+sleep 4
+assert_eq "trust: switched to DoT: still one restart" "$((s5 + 1))" "$(starts)"
+
+# Unbound down: the copy is installed, no reload.
+cp "$D/custom.conf" "$TMP/custom.keep"; echo "BROKEN" >> "$D/custom.conf"
+log_mark="$(wc -l < "$D/log/module.log")"
+kill "$(cat "$STUB_STATE/unbound.pid")" 2>/dev/null
+wait_for 15 new_log_has "unbound: failed to start" || fail "trust: Unbound down: a failed start"
+r4="$(reloads)"
+turn_off "$L"
+wait_for 10 lacks "$L" && pass || fail "trust: Unbound down: the chroot copy lacks L within 10 s"
+assert_eq "trust: Unbound down: no reload" "$r4" "$(reloads)"
+new_log_has "trust: restarting" && fail "trust: Unbound down: no restart" || pass
+ctl_stop_trust; cp "$TMP/custom.keep" "$D/custom.conf"
+wait_for 10 daemon_gone
+tctl settings-apply RESOLVER=recursive >/dev/null
+fi
 
 done_testing

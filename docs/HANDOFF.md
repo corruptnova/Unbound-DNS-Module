@@ -1,20 +1,26 @@
 # Handoff: state of the work, and what is left
 
-Updated 2026-12-07 for the next agent working on this repository. It covers
-the working sessions of 2026-12-02 to 2026-12-07. Read the README for what
+Updated 2026-12-10 for the next agent working on this repository. It covers
+the working sessions of 2026-12-02 to 2026-12-10. Read the README for what
 the module does and `docs/DEVELOPMENT.md` for how it is built and how it
 works; this file is about where things stand.
 
 ## Where things stand
 
-- **main** is at `7ee6350` (PR #11), released as **v1.26.2-r17**
-  (published 2026-12-07 by the `release` workflow, emulator included).
-- r17 holds, since r16: the Blocked lookups page (PR #10), the main page's
-  Blocked tile (PR #11), the Settings page spacing fix (PR #9), and
-  `ci.yml` skipping pushes to main.
-- **Branch `claude/unbound-dns-kernelsu-module-0d5kfl`** is the working
-  branch, started again from main after each merged PR (#7 to #11).
-  `claude/affectionate-mccarthy-vhps8n` was used up to PR #6 and is merged.
+- **main** is at `09dc25c`, released as **v1.26.3-r1** (2026-12-09). The
+  daily `check-updates` run made it by itself: Unbound 1.26.2 -> 1.26.3,
+  curl 8.23.0 -> 8.24.0, everything else unchanged. A new Unbound resets
+  `MODULE_REVISION` to 1, so the next script-only release is r2. Its tests
+  and the emulator passed with the new Unbound.
+- Before that: **v1.26.2-r18** (2026-12-08) shipped local network names
+  (PR #13); **r17** (2026-12-07) the Blocked lookups page and its tile.
+- `CHANGELOG.md`'s `## Unreleased` holds the four hardening notes (limits,
+  trust store, spoofing defence, attestation), waiting for the next release.
+- **Branches:** `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #7 to #13)
+  and `claude/affectionate-mccarthy-vhps8n` (up to PR #6) are both fully
+  merged. The latter was fast-forwarded to main on 2026-12-10 and is in use
+  again, for the hardening work (see "Hardening: built, waiting for the
+  owner's review"); it is not in a pull request yet.
 - No open pull requests. No scheduled tasks or PR subscriptions are left
   running.
 
@@ -124,7 +130,15 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     setting `LOCAL_NAMES`; `module/lib/localnames.sh` forwards the local
     zones to the network's DNS on Wi-Fi/Ethernet at runtime; state in
     `run/localnames`; `ctl.sh diag` prints a `local names:` line; WebUI
-    switch; an emulator stage turns Wi-Fi off and on. Not yet released.
+    switch; an emulator stage turns Wi-Fi off and on. PR #13 (`a52d726`).
+25. **Release r18** (2026-12-08, by the owner): `MODULE_REVISION` bumped to
+    18 (`eb82865`), then published by running `check-updates` by hand,
+    which publishes whenever `versions.env` names a version with no release
+    yet; its notes came from `## Unreleased`, renamed afterwards
+    (`a90063d`). A `release` run started before the bump failed harmlessly
+    ("a release with the same tag name already exists: v1.26.2-r17").
+26. **v1.26.3-r1** (`09dc25c`, 2026-12-09): the automatic upstream update
+    above.
 
 ## What is left
 
@@ -241,13 +255,133 @@ as new:
   the emptying are lost, as before this feature. If the lock stays busy
   for 10 s, the rotation waits for the next check.
 
-### Next up (the owner's choice, 2026-12-07)
+### Hardening: built, waiting for the owner's review (2026-12-10)
 
-In this order; each goes through a design the owner reviews first.
-1. **Hardening:** `unwanted-reply-threshold` in `module/conf/unbound.conf`;
-   honour CAs disabled in Android settings (`/data/misc/user/0/cacerts-removed`)
-   in `ca_bundle`; resource limits for curl and `unbound-anchor` in
-   `src/dropexec.c`; build provenance attestations for releases.
+Design `docs/superpowers/specs/2026-12-10-hardening-design.md`, plan
+`docs/superpowers/plans/2026-12-10-hardening.md`, all four parts on
+`claude/affectionate-mccarthy-vhps8n`. Nothing is pushed to a pull request
+yet: the work waits for the owner's review, then one PR for all four parts.
+1. **Spoofing defence.** `unwanted-reply-threshold: 10000000` in
+   `module/conf/unbound.conf`. When Unbound logs "unwanted reply total
+   reached threshold", the supervisor deletes the saved cache
+   (`run/cache.dump`) and logs "unbound: emptied its cache after a flood of
+   unwanted replies, a sign of a spoofing attempt; the saved copy is deleted
+   too". It reads `log/unbound.log` from `run/unwanted.pos` (that position
+   is what makes it log once). It never reads the rotated `.1`: it scans
+   before and after the copy, inside one lock. `run/unwanted.last` is only
+   for diag.
+2. **Trust store.** `ca_bundle` leaves out the certificates turned off in
+   Android's settings (`/data/misc/user/<n>/cacerts-removed`, any user).
+   State: `run/ca.stamp` (line 1: what the bundle was built from; line 2:
+   the cksum of the bundle built, so a `run/ca.pem` an older release
+   rewrote is rebuilt; an old one-line stamp rebuilds once), `run/ca.info`,
+   `run/ca.unmatched` (removed files not found in the system store, logged
+   once), `run/ca.started` (cksum of the bundle copy the running Unbound
+   started with; added in review, so a DNS-over-TLS Unbound is restarted
+   after a switch from recursive), and the `trust` lock
+   (`run/trust.lock`). Changes are picked up within a maintenance pass; a
+   DNS-over-TLS Unbound restarts once and loads the saved cache back, a
+   recursive one does not. `ca_tick` takes `apply`, then `update`, without
+   waiting, like the other restarts the supervisor starts on its own, and
+   restarts only when the install of the copy worked.
+3. **Limits.** `src/dropexec.c` sets them for curl, `unbound-anchor` and
+   `cmd notification post` (the probe does not go through `do_run`): core 0, CPU soft 120 s / hard 125 s, data 256 MiB, file size
+   128 MiB, open files 128; no `RLIMIT_AS` or `RLIMIT_NPROC`. Exit 152
+   reads "stopped: used too much CPU time", 153 "stopped: the download
+   grew too big".
+4. **Provenance.** Both `publish` jobs attest the zip and `update.json`,
+   then verify the zip, before `gh release create`.
+
+What the builder confirmed:
+- **Warning text:** "unwanted reply total reached threshold" is in Unbound
+  1.26.3, `services/outside_network.c`.
+- **AOSP format:** the removed copy is `getEncoded()` DER named
+  `<subject_hash_old>.<n>` (`TrustedCertificateStore.writeCertificate`).
+  PEM is accepted as a fallback.
+- **`base64 -d`** ignores line breaks in both BusyBox and toybox.
+- **Reload vs restart:** a reload does not make Unbound read
+  `tls-cert-bundle` again. Live test on 1.19.2 and the 1.26.3 source: a
+  reload rebuilds the outgoing TLS context only when `tls-service-key`
+  files change, and fast_reload only when the bundle path changes. Hence
+  the restart for DNS-over-TLS (owner decision; spec amended).
+- **CPU limit:** with equal soft and hard limits Linux sends SIGKILL (137)
+  at the hard limit before SIGXCPU (152), so the hard limit is 5 s above
+  the soft one (spec amended). The other limits are soft = hard.
+- **`RLIMIT_DATA` on the emulator:** CI ran the emulator with all five
+  limits in place (data at 256 MiB) and the bundled static curl, with 0
+  FAIL lines: list download, TLS trust stage, trust anchor checked with
+  IANA, and the notification posted with `cmd notification post`. The
+  limit is kept.
+- **Emulator trust stage:** CI passed it on a real Android image: a
+  download fails with the certificate's root turned off, the list names the
+  certificate, and it works again once turned back on.
+- **The action:** `actions/attest-build-provenance` v4.2.2, pinned to
+  a full commit hash in both workflows (the owner supplied hash and
+  version).
+  Its v4 inputs (`subject-path` as a list of paths) could not be checked
+  against its source from this session; the first release run shows
+  whether the attest and verify steps work.
+- **Not verified:** nothing runs the attest and verify steps before a
+  release. After the first release with them, run
+  `gh attestation verify unbound-dns-vX.zip --repo corruptnova/Unbound-DNS-Module`
+  once by hand.
+- **Immutable releases (open, for the owner).** GitHub's docs say that
+  with the setting on, a published release's assets and tag cannot change,
+  and that creating one also generates a release attestation
+  (docs.github.com, "Immutable releases"). They recommend creating the
+  release as a draft, attaching all assets, then publishing, and say a
+  release created as a draft first lets you attach assets before it
+  becomes immutable ("Managing releases in a repository"). They do not say
+  whether `gh release create TAG files...` does that in one call; the
+  `cli/cli` source was not read (out of this session's scope). Open: to
+  settle it, turn the setting on for a test release (or a scratch
+  repository), run `gh release create test-1 file --target SHA`, and see
+  whether it succeeds. If it fails, publish in three steps: `gh release
+  create --draft`, `gh release upload`, `gh release edit --draft=false`.
+  The setting is not changed.
+
+Review notes left for later. The final whole-branch review triaged each
+of these as safe to leave; none changes what a user gets in practice:
+
+- Spoofing scan: its temp file (`run/unwanted.tmp.<pid>`) is not cleaned by
+  `cache_leftovers` after a shutdown mid-scan; the new-bytes logic repeats
+  `_blocked_fold`'s; it forks a few times per pass even when the log has
+  not grown; lines Unbound writes between the rotation's second scan and
+  the emptying are neither copied nor scanned (milliseconds).
+- Wording and diag: with `CACHE_KEEP=0` the trip line still says "the saved
+  copy is deleted too"; a busy start logs "not loaded" even when there is
+  no dump; `run/unwanted.last` is not written in one step (a diag line can
+  blank for a moment); the `cache_save`/`cache_load` doc comments predate
+  the scan.
+- Blocked tally: `_blocked_fold` runs before the rotation's lock wait, so
+  blocked lines written in that window are not counted.
+- Trust store: an Unbound started with no chroot copy removes
+  `run/ca.started`, so a later switch to DNS-over-TLS by a reload gives no
+  restart (needs a phone with no system CA store); the DER writes of the
+  removed copies are not checked on a full /data (the bundle write fails
+  first and keeps the old bundle); `cksum < missing file` prints a shell
+  error into the supervisor's stderr (/dev/null).
+- Limits: the dropexec comment says "256 MiB of data (heap)", though since
+  Linux 4.7 `RLIMIT_DATA` also counts private writable mappings;
+  `limit()` dies with "setrlimit" without naming which limit.
+- Releases: verify runs right after attest, so a lagging attestation API
+  would fail that day's release visibly (retried the next day);
+  `gh attestation verify` could add `--signer-workflow`; the attest step has
+  no `name:`.
+- Tests: the list-update pickup test does not pin who rebuilt the bundle;
+  the "cache: 7 answers kept" check could match the daemon's first start;
+  the live test's skip note still says "reload"; no test for a non-numeric
+  `run/unwanted.pos`; tests leave `run/unwanted.*` for later tests;
+  `lock_holder` has no cleanup if a test aborts (bounded at 120 s); the
+  install-failure test relies on `mv` refusing a directory over a file;
+  some "nothing happened" checks follow a fixed sleep (they can only pass
+  wrongly, and each is followed by a positive check).
+- Flaky tests: two release-gating flakes were fixed in the tests (the
+  failed-unforward local-names test now waits for the prove call;
+  `lock_holder` takes its lock with plain `mkdir`, never `-p`). One more
+  failed once, only under heavy artificial load (3 parallel test_ctl runs
+  plus 8 busy loops): "announced, DNSSEC on again: forwarded". Left alone;
+  look at its wait first if it shows up on CI.
 
 ### Ideas suggested earlier, not started
 
@@ -280,9 +414,14 @@ shellcheck -S warning -s dash -x module/ctl.sh module/lib/*.sh module/service.sh
 shellcheck -S warning -x -P scripts scripts/*.sh tests/emulator/smoke.sh
 ```
 
-Counts on main (2026-12-07, r17): blocklist 21, cacheage 8, ctl 808,
-dropexec 63, install 29, signatures 9, live Unbound 55 (58 where loopback
-has `::1`, as on CI), and the WebUI test passes.
+Counts on CI for main (2026-12-09, v1.26.3-r1): blocklist 21, cacheage 8,
+ctl 964, dropexec 82, install 29, signatures 9, live Unbound 70 (fewer
+where loopback has no `::1`), and the WebUI test passes.
+
+Counts on the hardening branch (last full runs): blocklist 21, cacheage 8,
+ctl 1063, dropexec 88, install 29, signatures 9, live Unbound 69, and the
+WebUI test passes. CI on the branch's last commit passed every job,
+including the emulator (2026-12-10).
 
 - `tests/stubs/` fakes Android tools and the module's binaries
   (`tests/stubs/bin/unbound`, `unbound-control`, `dropexec`, `curl`). They
@@ -308,10 +447,14 @@ has `::1`, as on CI), and the WebUI test passes.
   About 40 min. A merge commit on main gets no run of its own; a release
   builds and tests main again before publishing.
 - `check-updates` (daily, main only) pins new upstream versions whose
-  signatures check out, then builds and publishes. It uses the
+  signatures check out, then builds and publishes. It publishes whenever
+  `versions.env` names a version that has no release yet, also with no
+  upstream change (run by hand after a bump, as for r18). It uses the
   `## Unreleased` notes when there is no section for the new version.
 - `release` (tag `v*` or manual) builds, tests and publishes the version in
-  `versions.env`; notes come from the CHANGELOG section of that version.
+  `versions.env`; notes come from the CHANGELOG section of that version
+  (else `## Unreleased`). It fails at the end if that version is already
+  released, so bump first.
 - To release by hand: bump `MODULE_REVISION` in `versions.env`, rename
   `## Unreleased` to `## v<unbound>-r<rev>` in `CHANGELOG.md` (see
   `9ce0d9d`), get it onto main (a PR, or a fast-forward when the owner
@@ -325,9 +468,10 @@ has `::1`, as on CI), and the WebUI test passes.
 ### The owner's preferences seen so far
 
 - Open a PR, merge or release only when asked. They usually merge PRs
-  themselves (#6 to #11); they asked for r14 to be merged and released in
+  themselves (#6 to #13); they asked for r14 to be merged and released in
   one go, for r16 to be released straight from main, and for r17's bump to
-  ride in its PR and be released once they merged it.
+  ride in its PR and be released once they merged it. They bumped and
+  released r18 themselves.
 - Plain, short wording in user-facing text. Changelog entries are one or
   two lines about what changed for the user; the how and why go in the
   commit message.
@@ -357,7 +501,10 @@ has `::1`, as on CI), and the WebUI test passes.
   `blocked.pos` (how far the supervisor has read `log/unbound.log` for the
   blocked-lookups tally, which is `log/blocked`); `localnames` (what is
   forwarded to the network's DNS: servers, zones, announced domains and the
-  reason when off) and `localnames.reload`.
+  reason when off) and `localnames.reload`. Hardening adds `unwanted.pos`
+  and `unwanted.last` (the spoofing-flood scan of `log/unbound.log`), and
+  `ca.stamp`, `ca.info`, `ca.unmatched`, `ca.started` and `trust.lock` (the
+  trust store bundle; see "Hardening" above).
 - Switching upstream at runtime: `upstream_network` =
   `forward_add +i . ADDRS` + `set_option val-permissive-mode: yes`;
   `upstream_restore` = `forward_remove +i .` (recursive) or
@@ -377,5 +524,6 @@ has `::1`, as on CI), and the WebUI test passes.
   `B`/`A` lines; `lists_merge` (`module/lib/lists.sh`) and
   `module/lib/merge.awk` dedupe across lists, drop subdomains of blocked
   names, and apply the allowlist and list exceptions.
-- `src/dropexec.c` runs curl and `unbound-anchor` unprivileged and
-  provides `probe` (one DNS question, asked again every second).
+- `src/dropexec.c` runs curl and `unbound-anchor` unprivileged, under fixed
+  resource limits, and provides `probe` (one DNS question, asked again
+  every second).
