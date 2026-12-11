@@ -29,7 +29,7 @@ assert_fails "missing signature refused" verify proj "$TMP/proj.tar.gz" "$TMP/no
 assert_fails "project without a pinned key refused" verify other "$TMP/proj.tar.gz" "$TMP/good.asc"
 
 # The pinned keys parse and have the fingerprints listed in keys/README.md.
-for k in unbound openssl expat curl; do
+for k in unbound openssl expat curl libevent; do
     fpr="$(gpg --batch --with-colons --import-options show-only --import "$REPO_DIR/keys/$k.asc" 2>/dev/null \
         | awk -F: '$1 == "fpr" { print $10; exit }')"
     spaced="$(printf '%s' "$fpr" | sed 's/..../& /g; s/ $//')"

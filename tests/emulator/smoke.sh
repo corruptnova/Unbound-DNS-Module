@@ -306,6 +306,34 @@ cache_kept() { sh_dev "tail -n +$(( ${n0:-0} + 1 )) /data/adb/unbound/log/module
 wait_until 30 "saved cache loaded at the start" cache_kept
 wait_until 30 "redirect back after the restart" redirect_active
 
+say "four threads and back (Unbound built with libevent: no file descriptor limit)"
+# After the cache test: a reload that changes the thread count empties the
+# cache (reload_keep_cache refuses it).
+sh_dev "$MOD/bin/unbound -V" | grep -q 'libevent' && ok "Unbound is linked with libevent" \
+    || bad "Unbound not linked with libevent: $(sh_dev "$MOD/bin/unbound -V" | grep -i 'linked')"
+u0="$(sh_dev "wc -l < /data/adb/unbound/log/unbound.log" | tr -dc 0-9)"
+m0="$(sh_dev "wc -l < /data/adb/unbound/log/module.log" | tr -dc 0-9)"
+since() { sh_dev "tail -n +$(( ${2:-0} + 1 )) /data/adb/unbound/log/$1.log"; }
+pid0="$(ctl status | sed -n 's/.*"pid":\([0-9]*\).*/\1/p')"
+out="$(ctl settings-apply THREADS=4)"
+echo "$out" | grep -q '"applied":true' && ok "four threads" || bad "four threads: $out"
+wait_until 30 "resolves with four threads" resolves www.debian.org
+since unbound "$u0" | grep -q 'too many file descriptors' \
+    && bad "Unbound still warns about file descriptors" || ok "no file descriptor warning with four threads"
+pid1="$(ctl status | sed -n 's/.*"pid":\([0-9]*\).*/\1/p')"
+out="$(ctl settings-apply THREADS=1)"
+echo "$out" | grep -q '"applied":true' && ok "back to one thread" || bad "back to one thread: $out"
+wait_until 30 "resolves with one thread again" resolves www.kernel.org
+pid2="$(ctl status | sed -n 's/.*"pid":\([0-9]*\).*/\1/p')"
+if [ -n "$pid0" ] && [ "$pid1" = "$pid0" ] && [ "$pid2" = "$pid0" ]; then
+    ok "the same Unbound throughout: reloaded, not restarted"
+else
+    bad "Unbound restarted while changing threads ($pid0 -> $pid1 -> $pid2)"
+    echo "--- module log since"; since module "$m0"
+    echo "--- unbound log since"; since unbound "$u0" | grep -v 'server stats\|histogram\|lower(secs)\|^.*info:  *[0-9]'
+    sh_dev "logcat -d -b crash 2>/dev/null | tail -n 60" || true
+fi
+
 say "IPv6 to DNS servers off: Unbound still listens on ::1"
 # The phone's IPv6 DNS is redirected to [::1]:5335 (ip6tables), with IPv6
 # to servers off too. Port 5335 is 14D7; ::1 as /proc/net/udp6 shows it.

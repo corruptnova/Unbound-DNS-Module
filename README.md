@@ -136,5 +136,5 @@ releases and how the module works.
 
 ## License
 
-MIT (`LICENSE`). The zip includes the licenses of Unbound, OpenSSL, expat and
-curl.
+MIT (`LICENSE`). The zip includes the licenses of Unbound, OpenSSL, expat,
+libevent and curl.
