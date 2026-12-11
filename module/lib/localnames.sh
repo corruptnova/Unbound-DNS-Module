@@ -432,10 +432,18 @@ _ln_make() {
             # Forwarded first: Unbound's own zone shadows it until it is
             # lifted. Not while a reload from elsewhere may have dropped the
             # forward: the next pass makes every zone again after it.
-            if [ "$_lm_lift" = 1 ] && _ln_builtin "$_lm_z" && [ ! -f "$RUN/localnames.reload" ] \
-                    && [ "$(ubctl local_zone_remove "$_lm_z" 2>/dev/null)" != ok ]; then
-                _ln_gone && return 0
-                _la_err=1
+            if [ "$_lm_lift" = 1 ] && _ln_builtin "$_lm_z" && [ ! -f "$RUN/localnames.reload" ]; then
+                if [ "$(ubctl local_zone_remove "$_lm_z" 2>/dev/null)" != ok ]; then
+                    _ln_gone && return 0
+                    _la_err=1
+                elif [ -f "$RUN/localnames.reload" ] && ! _ln_back "$_lm_z"; then
+                    # Marked just before the lift: the reload may have
+                    # landed first, and the lift taken the reloaded
+                    # Unbound's own zone, which nothing forwards. Put back
+                    # until the next pass makes every zone again.
+                    _ln_gone && return 0
+                    _la_err=1
+                fi
             fi
         else
             _ln_gone && return 0

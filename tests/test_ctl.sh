@@ -1490,6 +1490,21 @@ assert_eq "local names: a reload mid-change: nothing lifted until every zone is 
     "$(calls_after "$_m" | awk '/^unbound-control reload$/ { on = 1; next } on && /^dumpsys/ { exit } on' \
         | grep '^unbound-control local_zone_remove')"
 
+# A reload from elsewhere that lands just before a lift (after the check for
+# run/localnames.reload) would leave that zone lifted on the reloaded
+# Unbound, which forwards nothing: the lift is checked again after it, and
+# the zone put back, until the supervisor makes every zone again.
+ln_ctl 0; wait_for 10 eval 'no_zones && lifted_none' || fail "local names: a reload before a lift: off first"
+echo 168.192.in-addr.arpa. > "$STUB_STATE/reload-before-lift"
+_m="$(calls_mark)"; log_mark="$(wc -l < "$D/log/module.log")"; ln_ctl 1
+wait_for 15 eval 'new_log_has "cache: cleared" && zones_are 192.168.2.1 && lifted_all' && pass \
+    || fail "local names: a reload before a lift: every zone forwarded and lifted after it ($(lifted_now))"
+assert_eq "local names: a reload before a lift: the zone put back before it is forwarded again" \
+    "unbound-control local_zone 168.192.in-addr.arpa. static" \
+    "$(calls_after "$_m" | awk '/^unbound-control local_zone_remove 168\.192\.in-addr\.arpa\.$/ { on = 1; next }
+        on && /^unbound-control forward_add \+i 168\.192\.in-addr\.arpa\. / { exit }
+        on && /^unbound-control local_zone 168\.192\.in-addr\.arpa\. static$/ { print; exit }')"
+
 # Zones custom.conf sets itself (a forward-zone, stub-zone, local-zone or
 # domain-insecure for it) are left alone: not lifted, forwarded, removed or
 # put back. Here a forward of lan, as the shipped custom.conf's example

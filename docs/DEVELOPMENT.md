@@ -137,7 +137,9 @@ order is fail-closed: forward first, then lift; put the zones back before
 the forward goes. What is applied is kept in `run/localnames`, and the
 supervisor redoes it after a reload, which drops it. Each reload also
 marks `run/localnames.reload` before it starts, and nothing is lifted
-while that is there. A domain the network announces (DHCP domain) is
+while that is there. The marker is checked again after each lift: if it
+appeared meanwhile, the reload may have landed first, so the zone is put
+back until the supervisor's next pass makes every zone again. A domain the network announces (DHCP domain) is
 forwarded too, only if `dropexec prove` asks the running Unbound and gets
 NXDOMAIN with the AD bit: DNSSEC then proves the name does not exist
 publicly. Each change flushes the local zones from the cache. A zone that

@@ -19,6 +19,9 @@
 # asked to forward ZONE (once). $STUB_STATE/reload-at ZONE: once ZONE is
 # forwarded, and before that call answers, Unbound is reloaded from
 # elsewhere (Clear DNS cache), a reload that takes 2 s to answer (once).
+# $STUB_STATE/reload-before-lift ZONE: when asked to lift ZONE, Unbound is
+# reloaded from elsewhere first (Clear DNS cache, to the end), so the lift
+# lands on the reloaded Unbound, which forwards nothing (once).
 # $STUB_STATE/fail-call holds an extended regex: a command whose words
 # ("forward_add +i lan. 192.168.1.1") match it fails (Unbound stays up,
 # nothing changes), until the file is removed.
@@ -142,7 +145,13 @@ case "$1" in
             fi
         fi
         echo ok ;;
-    local_zone_remove) up && line_drop ub.lifted "$2" && echo "$2" >> "$STUB_STATE/ub.lifted" && echo ok ;;
+    local_zone_remove)
+        if [ "$(cat "$STUB_STATE/reload-before-lift" 2>/dev/null)" = "$2" ]; then
+            rm -f "$STUB_STATE/reload-before-lift"
+            sh "$UNBOUND_MODDIR/ctl.sh" cache-clear >/dev/null 2>&1
+            pid="$(cat "$STUB_STATE/unbound.pid" 2>/dev/null)"
+        fi
+        up && line_drop ub.lifted "$2" && echo "$2" >> "$STUB_STATE/ub.lifted" && echo ok ;;
     local_zone) up && line_drop ub.lifted "$2" && echo ok ;;
     set_option) up && [ ! -f "$STUB_STATE/set-option-fails" ] && echo ok ;;
     insecure_remove|flush_zone|flush_negative) up && echo ok ;;
