@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-compile Unbound (+ OpenSSL, expat, curl) for one Android ABI.
+# Cross-compile Unbound (+ OpenSSL, expat, libevent, curl) for one Android ABI.
 #
 #   scripts/build.sh <arm64-v8a|armeabi-v7a|x86_64|all>
 #
@@ -10,7 +10,7 @@
 #                      pinned NDK is downloaded into .cache)
 #   JOBS               parallel make jobs (default: nproc)
 #   <NAME>_SRC_DIR     use an already-extracted source tree for NAME
-#                      (OPENSSL, EXPAT, UNBOUND, CURL) instead of the pinned
+#                      (OPENSSL, EXPAT, LIBEVENT, UNBOUND, CURL) instead of the pinned
 #                      tarball. For local experiments only; CI never sets it.
 set -euo pipefail
 
@@ -140,6 +140,32 @@ build_expat() {
     touch "$DEPS/.expat-$EXPAT_VERSION"
 }
 
+# libevent: Unbound's builtin mini-event handles at most 1024 file
+# descriptors, which 2 or more threads go past (Unbound then cuts its
+# outgoing ports and warns at every start and reload).
+build_libevent() {
+    [ -f "$DEPS/.libevent-$LIBEVENT_VERSION" ] && return
+    local src
+    src="$(prepare_src libevent \
+        "https://github.com/libevent/libevent/releases/download/release-$LIBEVENT_VERSION/libevent-$LIBEVENT_VERSION.tar.gz" \
+        "$LIBEVENT_SHA256")"
+    log "[$ABI] building libevent $LIBEVENT_VERSION"
+    (
+        cd "$src"
+        # Unbound only needs the event core; its TLS goes through OpenSSL
+        # directly.
+        ./configure --host="$(abi_host "$ABI")" --prefix="$DEPS" --libdir="$DEPS/lib" \
+            --disable-shared --enable-static --with-pic \
+            --disable-openssl --disable-samples \
+            --disable-libevent-regress --disable-debug-mode \
+            >"$BUILD/libevent-configure.log" 2>&1 \
+            || { tail -40 "$BUILD/libevent-configure.log"; die "libevent configure failed"; }
+        make -j"$JOBS" >"$BUILD/libevent-build.log" 2>&1 && make install >>"$BUILD/libevent-build.log" 2>&1 \
+            || { tail -40 "$BUILD/libevent-build.log"; die "libevent build failed"; }
+    )
+    touch "$DEPS/.libevent-$LIBEVENT_VERSION"
+}
+
 build_unbound() {
     local src
     src="$(prepare_src unbound \
@@ -155,7 +181,7 @@ build_unbound() {
             --with-rootkey-file=/data/adb/unbound/var/root.key \
             --with-pidfile= \
             --with-username=inet \
-            --with-ssl="$DEPS" --with-libexpat="$DEPS" \
+            --with-ssl="$DEPS" --with-libexpat="$DEPS" --with-libevent="$DEPS" \
             --disable-shared --enable-static --disable-rpath --disable-flto \
             --disable-gost --without-pythonmodule --without-pyunbound \
             --with-pthreads \
@@ -163,6 +189,7 @@ build_unbound() {
             || { tail -40 "$BUILD/unbound-configure.log"; die "Unbound configure failed"; }
         make -j"$JOBS" unbound unbound-control unbound-anchor >"$BUILD/unbound-build.log" 2>&1 \
             || { tail -40 "$BUILD/unbound-build.log"; die "Unbound build failed"; }
+        if grep -q '^#define USE_MINI_EVENT' config.h; then die "Unbound was built without libevent"; fi
         install -m 0755 unbound unbound-control unbound-anchor "$OUT/"
     )
 }
@@ -209,6 +236,7 @@ build_abi() {
     setup_toolchain
     build_openssl
     build_expat
+    build_libevent
     build_unbound
     build_curl
     build_dropexec
@@ -217,6 +245,7 @@ build_abi() {
     cp "$BUILD/src/unbound/LICENSE" "$OUT/licenses/unbound.txt"
     cp "$BUILD/src/openssl/LICENSE.txt" "$OUT/licenses/openssl.txt"
     cp "$BUILD/src/curl/COPYING" "$OUT/licenses/curl.txt"
+    cp "$BUILD/src/libevent/LICENSE" "$OUT/licenses/libevent.txt"
     if [ -f "$BUILD/src/expat/COPYING" ]; then
         cp "$BUILD/src/expat/COPYING" "$OUT/licenses/expat.txt"
     else
@@ -225,7 +254,7 @@ build_abi() {
     {
         echo "abi=$ABI"
         echo "ndk=$NDK_VERSION api=$ANDROID_API"
-        echo "unbound=$UNBOUND_VERSION openssl=$OPENSSL_VERSION expat=$EXPAT_VERSION curl=$CURL_VERSION"
+        echo "unbound=$UNBOUND_VERSION openssl=$OPENSSL_VERSION expat=$EXPAT_VERSION libevent=$LIBEVENT_VERSION curl=$CURL_VERSION"
     } > "$OUT/BUILDINFO"
     log "[$ABI] done: $(cd "$OUT" && du -ch unbound unbound-control unbound-anchor curl dropexec | tail -1)"
 }

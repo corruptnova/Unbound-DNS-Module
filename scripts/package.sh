@@ -61,7 +61,7 @@ cat > "$DIST/changelog.md" <<EOF
 ## $VERSION
 
 - Unbound $UNBOUND_VERSION ([release notes](https://nlnetlabs.nl/projects/unbound/download/))
-- OpenSSL $OPENSSL_VERSION, expat $EXPAT_VERSION, curl $CURL_VERSION
+- OpenSSL $OPENSSL_VERSION, expat $EXPAT_VERSION, libevent $LIBEVENT_VERSION, curl $CURL_VERSION
 - Built with Android NDK $NDK_VERSION for API $ANDROID_API+ ($(echo "$ABIS" | tr ' ' ','))
 EOF
 if [ -f "$ROOT_DIR/CHANGELOG.md" ]; then

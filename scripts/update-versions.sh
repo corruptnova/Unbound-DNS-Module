@@ -37,6 +37,8 @@ latest_openssl() {
     latest https://github.com/openssl/openssl "s|.*refs/tags/openssl-\(${series//./\\.}\.[0-9]*\)$|\1|p"
 }
 latest_expat() { latest https://github.com/libexpat/libexpat 's|.*refs/tags/R_\([0-9]*\)_\([0-9]*\)_\([0-9]*\)$|\1.\2.\3|p'; }
+# Stable releases only (2.2 is still alpha).
+latest_libevent() { latest https://github.com/libevent/libevent 's|.*refs/tags/release-\([0-9]*\.[0-9]*\.[0-9]*-stable\)$|\1|p'; }
 latest_curl() { latest https://github.com/curl/curl 's|.*refs/tags/curl-\([0-9]*\)_\([0-9]*\)_\([0-9]*\)$|\1.\2.\3|p'; }
 
 tarball_url() {
@@ -44,6 +46,7 @@ tarball_url() {
         UNBOUND) echo "https://nlnetlabs.nl/downloads/unbound/unbound-$2.tar.gz" ;;
         OPENSSL) echo "https://github.com/openssl/openssl/releases/download/openssl-$2/openssl-$2.tar.gz" ;;
         EXPAT)   echo "https://github.com/libexpat/libexpat/releases/download/R_${2//./_}/expat-$2.tar.xz" ;;
+        LIBEVENT) echo "https://github.com/libevent/libevent/releases/download/release-$2/libevent-$2.tar.gz" ;;
         CURL)    echo "https://curl.se/download/curl-$2.tar.xz" ;;
     esac
 }
@@ -66,13 +69,14 @@ declare -A NEW
 NEW[UNBOUND]="$(latest_unbound)"
 NEW[OPENSSL]="$(latest_openssl)"
 NEW[EXPAT]="$(latest_expat)"
+NEW[LIBEVENT]="$(latest_libevent)"
 NEW[CURL]="$(latest_curl)"
-for n in UNBOUND OPENSSL EXPAT CURL; do
+for n in UNBOUND OPENSSL EXPAT LIBEVENT CURL; do
     [ -n "${NEW[$n]}" ] || die "could not determine the latest $n version"
 done
 
 if [ "$MODE" = --check ]; then
-    for n in UNBOUND OPENSSL EXPAT CURL; do
+    for n in UNBOUND OPENSSL EXPAT LIBEVENT CURL; do
         printf '%-8s pinned %-8s latest %s\n' "$n" "$(get "${n}_VERSION")" "${NEW[$n]}"
     done
     exit 0
@@ -82,7 +86,7 @@ before="$(cat "$FILE")"
 summary=()
 unbound_changed=0
 deps_changed=0
-for n in UNBOUND OPENSSL EXPAT CURL; do
+for n in UNBOUND OPENSSL EXPAT LIBEVENT CURL; do
     old="$(get "${n}_VERSION")"
     new="${NEW[$n]}"
     [ "$MODE" = --fill ] && new="$old"

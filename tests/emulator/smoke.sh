@@ -296,6 +296,18 @@ pid1="$(ctl status | sed -n 's/.*"pid":\([0-9]*\).*/\1/p')"
 [ -n "$pid0" ] && [ "$pid1" = "$pid0" ] && ok "the same Unbound throughout: reloaded, not restarted" \
     || bad "Unbound restarted for DNSSEC ($pid0 -> $pid1)"
 
+say "four threads, with no file descriptor limit (Unbound built with libevent)"
+sh_dev "$MOD/bin/unbound -V" | grep -q 'libevent' && ok "Unbound is linked with libevent" \
+    || bad "Unbound not linked with libevent: $(sh_dev "$MOD/bin/unbound -V" | grep -i 'linked')"
+n0="$(sh_dev "wc -l < /data/adb/unbound/log/unbound.log" | tr -dc 0-9)"
+out="$(ctl settings-apply THREADS=4)"
+echo "$out" | grep -q '"applied":true' && ok "four threads" || bad "four threads: $out"
+wait_until 30 "resolves with four threads" resolves www.debian.org
+sh_dev "tail -n +$(( ${n0:-0} + 1 )) /data/adb/unbound/log/unbound.log" | grep -q 'too many file descriptors' \
+    && bad "Unbound still warns about file descriptors" || ok "no file descriptor warning with four threads"
+out="$(ctl settings-apply THREADS=1)"
+echo "$out" | grep -q '"applied":true' && ok "back to one thread" || bad "back to one thread: $out"
+
 say "the cache kept across a restart"
 # The lookups just above are in the cache: saved at the stop, loaded at the
 # start (the bundled Unbound's own dump format, aged and loaded back).

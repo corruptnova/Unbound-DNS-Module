@@ -4,6 +4,10 @@ Notes for module revisions. Releases list the bundled versions on top of
 these notes. Keep each entry to a line or two about what changed for the
 user; the how and why belong in the commit message.
 
+## Unreleased
+
+- Unbound is built with libevent: with 2 or more threads it no longer logs "too many file descriptors requested" at every start and reload, or cuts its outgoing ports.
+
 ## v1.26.3-r2
 
 - Downloads and trust anchor updates run with fixed limits (CPU, memory, file size, open files); going over one says so instead of "download failed".
