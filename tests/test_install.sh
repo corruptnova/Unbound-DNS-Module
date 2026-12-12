@@ -83,6 +83,31 @@ stage; : > "$TMP/ui.log"
 ( PATH=/usr/bin:/bin; . "$MODPATH/customize.sh" ) && pass || fail "customize without getevent"
 assert_not_contains "no prompt without getevent" "Vol+" "$(cat "$TMP/ui.log")"
 
+# --- hot install (KernelSU, KernelSU-Next, FinaSU): no reboot -----------------------
+# hot_vars: the two variables customize.sh leaves for the installer.
+hot_vars() {
+    ( . "$MODPATH/customize.sh" >/dev/null
+      printf '%s|%s' "${MODULE_HOT_INSTALL_REQUEST:-}" "${MODULE_HOT_RUN_SCRIPT:-}" )
+}
+stage; ARCH=arm64 API=34; : > "$TMP/ui.log"; : > "$STUB_STATE/events"
+assert_eq "hot install asked for" "true|hotinstall.sh" \
+    "$(BOOTMODE=true KSU_HAS_HOT_INSTALL=true hot_vars)"
+assert_contains "hot install: no reboot text" "Unbound starts now: no reboot needed." "$(cat "$TMP/ui.log")"
+assert_contains "hot install: reboot if asked" "(If KernelSU asks for a reboot, reboot.)" "$(cat "$TMP/ui.log")"
+assert_not_contains "hot install: no after-reboot text" "After reboot" "$(cat "$TMP/ui.log")"
+[ -x "$MODPATH/hotinstall.sh" ] && pass || fail "hotinstall.sh executable"
+
+# Magisk, APatch or an older KernelSU: no hot install, reboot as before.
+stage; : > "$TMP/ui.log"
+assert_eq "no hot install without KSU_HAS_HOT_INSTALL" "|" "$(BOOTMODE=true hot_vars)"
+assert_contains "reboot text without hot install" "After reboot" "$(cat "$TMP/ui.log")"
+assert_not_contains "no no-reboot text without hot install" "no reboot needed" "$(cat "$TMP/ui.log")"
+
+# Installed from recovery: nothing is running to take over.
+stage; : > "$TMP/ui.log"
+assert_eq "no hot install from recovery" "|" "$(BOOTMODE=false KSU_HAS_HOT_INSTALL=true hot_vars)"
+assert_contains "reboot text from recovery" "After reboot" "$(cat "$TMP/ui.log")"
+
 # A zip missing one binary for the device's ABI is refused.
 stage
 rm "$MODPATH/bin/arm64-v8a/curl"

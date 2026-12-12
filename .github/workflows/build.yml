@@ -47,7 +47,7 @@ jobs:
         run: |
           shellcheck -S warning -x -P scripts scripts/*.sh tests/emulator/smoke.sh
           shellcheck -S warning -s dash -x module/ctl.sh module/lib/*.sh module/service.sh \
-            module/action.sh module/uninstall.sh module/customize.sh \
+            module/action.sh module/uninstall.sh module/customize.sh module/hotinstall.sh \
             tests/*.sh tests/stubs/getprop tests/stubs/getevent tests/stubs/inotifyd tests/stubs/iptables tests/stubs/iptables-save tests/stubs/settings tests/stubs/dumpsys tests/stubs/cmd tests/stubs/bin/*
       - name: Shell tests (busybox ash)
         # CI=true kept through sudo: the live test fails, not skips, its

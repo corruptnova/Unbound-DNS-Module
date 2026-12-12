@@ -4,6 +4,10 @@ Notes for module revisions. Releases list the bundled versions on top of
 these notes. Keep each entry to a line or two about what changed for the
 user; the how and why belong in the commit message.
 
+## Unreleased
+
+- No reboot needed on KernelSU v3.3.2+, KernelSU-Next and FinaSU: a new install or an update starts right away (an update replaces the running version; apps use the network's DNS for those few seconds). Magisk and APatch still need a reboot.
+
 ## v1.26.3-r3
 
 - New setting, Hide server name (Settings → Resolver): for networks that block encrypted DNS by the server's name. The certificate is still checked. Works with Cloudflare and Quad9, not ControlD.

@@ -24,7 +24,7 @@ rm -rf "$MODPATH/bin/arm64-v8a" "$MODPATH/bin/armeabi-v7a" "$MODPATH/bin/x86_64"
 
 set_perm_recursive "$MODPATH" 0 0 0755 0644
 set_perm_recursive "$MODPATH/bin" 0 0 0755 0755
-for f in ctl.sh service.sh action.sh uninstall.sh lib/notify.sh; do
+for f in ctl.sh service.sh action.sh uninstall.sh hotinstall.sh lib/notify.sh; do
     set_perm "$MODPATH/$f" 0 0 0755
 done
 
@@ -112,7 +112,18 @@ choose_resolver() {
 choose_resolver
 
 ui_print "- Settings and blocklists live in /data/adb/unbound"
-ui_print "- After reboot all DNS goes to Unbound on this phone."
+# KernelSU, KernelSU-Next and FinaSU can apply the module at once (hot
+# install): they put this version in place of the old one and run
+# hotinstall.sh, which replaces the running supervisor with this version's.
+# Nothing here needs a boot: no system files, sepolicy or post-fs-data.
+if [ "${BOOTMODE:-false}" = true ] && [ "${KSU_HAS_HOT_INSTALL:-}" = true ]; then
+    export MODULE_HOT_INSTALL_REQUEST=true MODULE_HOT_RUN_SCRIPT=hotinstall.sh
+    ui_print "- Unbound starts now: no reboot needed."
+    ui_print "  (If KernelSU asks for a reboot, reboot.)"
+    ui_print "- All DNS then goes to Unbound on this phone."
+else
+    ui_print "- After reboot all DNS goes to Unbound on this phone."
+fi
 ui_print "  Private DNS is switched off while the module runs"
 ui_print "  (it would bypass Unbound) and restored on removal."
 ui_print "- Add blocklists and change settings in the module's WebUI."
