@@ -2,7 +2,7 @@
 
 const KEYS = ['RESOLVER', 'CACHE_SIZE', 'CACHE_MIN_TTL', 'CACHE_MAX_TTL', 'PREFETCH', 'SERVE_EXPIRED',
   'CACHE_KEEP', 'THREADS', 'DNSSEC', 'DNSSEC_PERMISSIVE', 'QNAME_MIN', 'REBIND_PROTECT', 'UPSTREAM_IPV6',
-  'LOCAL_NAMES', 'BLOCK_ANSWER', 'LOG_LEVEL', 'NETWORK_FALLBACK', 'NOTIFY'];
+  'LOCAL_NAMES', 'BLOCK_ANSWER', 'LOG_LEVEL', 'NETWORK_FALLBACK', 'NOTIFY', 'HIDE_SNI'];
 
 const form = $('settings-form');
 let loaded = null; // last state read from ctl.sh: {settings, forwarders, anchor, ...}
@@ -57,6 +57,7 @@ function refreshUi() {
   $('apply-summary').textContent = `${c.length} unsaved change${c.length === 1 ? '' : 's'}`;
   $('custom-servers').hidden = cur.RESOLVER !== 'custom';
   field('DNSSEC_PERMISSIVE').disabled = cur.DNSSEC !== '1';
+  field('HIDE_SNI').disabled = cur.RESOLVER === 'recursive';
   $('dnssec-off-warning').hidden = cur.DNSSEC === '1';
 }
 

@@ -9,7 +9,7 @@ CA_IN_CHROOT="$DATA/ca.pem"
 # with local addresses, and the local names (localnames.sh) forward them.
 LOCAL_FIXED="lan. home.arpa. internal. home. localdomain."
 
-SETTING_KEYS="RESOLVER CACHE_SIZE CACHE_MIN_TTL CACHE_MAX_TTL PREFETCH SERVE_EXPIRED CACHE_KEEP THREADS DNSSEC DNSSEC_PERMISSIVE QNAME_MIN REBIND_PROTECT UPSTREAM_IPV6 BLOCK_ANSWER LOG_LEVEL NETWORK_FALLBACK NOTIFY LOG_BLOCKED LOCAL_NAMES"
+SETTING_KEYS="RESOLVER CACHE_SIZE CACHE_MIN_TTL CACHE_MAX_TTL PREFETCH SERVE_EXPIRED CACHE_KEEP THREADS DNSSEC DNSSEC_PERMISSIVE QNAME_MIN REBIND_PROTECT UPSTREAM_IPV6 BLOCK_ANSWER LOG_LEVEL NETWORK_FALLBACK NOTIFY LOG_BLOCKED LOCAL_NAMES HIDE_SNI"
 
 setting_default() {
     case "$1" in
@@ -18,7 +18,7 @@ setting_default() {
         CACHE_MIN_TTL) echo 0 ;;
         CACHE_MAX_TTL) echo 86400 ;;
         PREFETCH|SERVE_EXPIRED|CACHE_KEEP|DNSSEC|QNAME_MIN|UPSTREAM_IPV6|NETWORK_FALLBACK|NOTIFY|LOCAL_NAMES) echo 1 ;;
-        DNSSEC_PERMISSIVE|REBIND_PROTECT|LOG_BLOCKED) echo 0 ;;
+        DNSSEC_PERMISSIVE|REBIND_PROTECT|LOG_BLOCKED|HIDE_SNI) echo 0 ;;
         THREADS) echo 1 ;;
         BLOCK_ANSWER) echo nxdomain ;;
         LOG_LEVEL) echo 1 ;;
@@ -41,7 +41,7 @@ setting_valid() {
         CACHE_SIZE) case "$2" in small|medium|large) return 0 ;; esac ;;
         CACHE_MIN_TTL) num_in "$2" 0 3600 && return 0 ;;
         CACHE_MAX_TTL) num_in "$2" 60 604800 && return 0 ;;
-        PREFETCH|SERVE_EXPIRED|CACHE_KEEP|DNSSEC|DNSSEC_PERMISSIVE|QNAME_MIN|REBIND_PROTECT|UPSTREAM_IPV6|NETWORK_FALLBACK|NOTIFY|LOG_BLOCKED|LOCAL_NAMES)
+        PREFETCH|SERVE_EXPIRED|CACHE_KEEP|DNSSEC|DNSSEC_PERMISSIVE|QNAME_MIN|REBIND_PROTECT|UPSTREAM_IPV6|NETWORK_FALLBACK|NOTIFY|LOG_BLOCKED|LOCAL_NAMES|HIDE_SNI)
             case "$2" in 0|1) return 0 ;; esac ;;
         THREADS) num_in "$2" 1 4 && return 0 ;;
         BLOCK_ANSWER) case "$2" in nxdomain|null) return 0 ;; esac ;;
@@ -165,6 +165,13 @@ write_options_conf() {
         for _wo_pd in $LOCAL_FIXED; do echo "    private-domain: \"${_wo_pd%.}\""; done
         if [ -s "$CA_IN_CHROOT" ]; then
             echo "    tls-cert-bundle: \"$CA_IN_CHROOT\""
+        fi
+        # Some networks cut TLS connections whose hello names a known DNS
+        # server (SNI). Without it the certificate is still checked against
+        # the name after "#"; servers that pick their certificate by the name
+        # (ControlD, NextDNS) then fail.
+        if [ "$_resolver" != recursive ] && [ "$(opt HIDE_SNI)" = 1 ]; then
+            echo "    tls-use-sni: no"
         fi
         if [ "$_resolver" != recursive ]; then
             echo "forward-zone:"

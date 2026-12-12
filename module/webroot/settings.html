@@ -36,6 +36,8 @@
           <textarea id="forwarders" rows="3" spellcheck="false" autocapitalize="off"
             placeholder="9.9.9.9 dns.quad9.net&#10;2620:fe::fe dns.quad9.net"></textarea>
         </div>
+        <label class="toggle"><span>Hide server name<span class="muted small block">For networks that block encrypted DNS. When Unbound connects to the server, it normally says which one it wants by name (SNI), and some firewalls cut connections to known DNS servers by that name. With this on, the name isn't sent. The server's certificate is still checked, so it stays as secure. Works with Cloudflare and Quad9; ControlD and servers that need the name (NextDNS, for one) stop working.</span></span>
+          <span class="switch"><input type="checkbox" name="HIDE_SNI"><span></span></span></label>
         <p class="muted small">With a forwarder, your network no longer sees your lookups, but that provider sees all of them. DNSSEC is still checked on the phone.</p>
       </section>
 

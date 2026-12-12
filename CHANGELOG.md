@@ -4,6 +4,11 @@ Notes for module revisions. Releases list the bundled versions on top of
 these notes. Keep each entry to a line or two about what changed for the
 user; the how and why belong in the commit message.
 
+## Unreleased
+
+- New setting, Hide server name (Settings → Resolver): for networks that block encrypted DNS by the server's name. The certificate is still checked. Works with Cloudflare and Quad9, not ControlD.
+- When encrypted DNS cannot resolve on a network, the notice now says the network may be blocking it, and suggests Hide server name or Recursive.
+
 ## v1.26.3-r2
 
 - Unbound is built with libevent: with 2 or more threads it no longer logs "too many file descriptors requested" at every start and reload, or cuts its outgoing ports.
