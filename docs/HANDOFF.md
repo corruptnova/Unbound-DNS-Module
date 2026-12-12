@@ -160,23 +160,22 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 
 ## What is left
 
-### Waiting on the owner's decision
+### Decided by the owner
 
-- **Repository description and topics** are empty on GitHub. Proposed
-  description: "KernelSU, Magisk and APatch module that runs Unbound on
-  Android as a private, DNSSEC-validating resolver for every app, with
-  blocklists and a WebUI." Topics: kernelsu, magisk, apatch, android, root,
-  unbound, dns, dnssec, dns-over-tls, adblock, blocklist, privacy. Set only
-  if the owner asks (`gh api -X PATCH repos/OWNER/REPO -f description=...`,
-  `gh api -X PUT repos/OWNER/REPO/topics -f 'names[]=...'`).
-- **Immutable releases**: whether to turn the setting on (see the end of
-  "Hardening (PR #14)").
+- **Repository description and topics** are set on GitHub (description:
+  "Unbound DNS for rooted Android: recursive resolving with DNSSEC,
+  optional DNS-over-TLS, blocklists and a WebUI."; topics: adblock,
+  android, apatch, blocklist, dns, dns-over-tls, dnssec, kernelsu, magisk,
+  privacy, root, unbound). Nothing left to decide.
+- **Immutable releases** stay off: the owner decided not to turn the
+  setting on. Do not enable it.
 
-### After the r2 release
+### After the r3 release
 
-- Check the attestation by hand once:
-  `gh attestation verify unbound-dns-v1.26.3-r2.zip --repo corruptnova/Unbound-DNS-Module`.
-  The attest and verify steps run for the first time with r2.
+- r3 is the first release whose publish job verifies the attestation of
+  `update.json` as well as the zip. Check both by hand once:
+  `gh attestation verify unbound-dns-v1.26.3-r3.zip --repo corruptnova/Unbound-DNS-Module`
+  and the same for `update.json`.
 
 ### Test gaps
 
@@ -350,7 +349,7 @@ What the builder confirmed:
   release. After the first release with them, run
   `gh attestation verify unbound-dns-vX.zip --repo corruptnova/Unbound-DNS-Module`
   once by hand.
-- **Immutable releases (open, for the owner).** GitHub's docs say that
+- **Immutable releases (decided 2026-12-12: stay off).** Kept for reference. GitHub's docs say that
   with the setting on, a published release's assets and tag cannot change,
   and that creating one also generates a release attestation
   (docs.github.com, "Immutable releases"). They recommend creating the
