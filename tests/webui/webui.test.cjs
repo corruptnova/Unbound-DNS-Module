@@ -264,6 +264,20 @@ function check(name, ok, detail = '') {
         await page.waitForFunction(() => document.getElementById('status-text').textContent === 'Protecting all DNS', null, { timeout: 20000 });
         check('protecting again once Unbound resolves', true);
 
+        // The Network card follows the status card at once, not at its own
+        // slower poll: Unbound stopping and starting (a hot install's takeover).
+        await page.waitForFunction(() => document.getElementById('net-line').textContent === 'Wi-Fi · all good', null, { timeout: 20000 });
+        await run('sh /data/adb/modules/unbound-dns/ctl.sh stop');
+        await page.waitForFunction(() => document.getElementById('status-text').textContent === 'Not running', null, { timeout: 15000 });
+        check('network card: follows Unbound stopping', await page.waitForFunction(
+          () => document.getElementById('net-line').textContent.endsWith('Unbound is not running'), null, { timeout: 6000 },
+        ).then(() => true, () => false));
+        await run('sh /data/adb/modules/unbound-dns/ctl.sh start');
+        await page.waitForFunction(() => document.getElementById('status-text').textContent === 'Protecting all DNS', null, { timeout: 20000 });
+        check('network card: follows Unbound starting', await page.waitForFunction(
+          () => document.getElementById('net-line').textContent === 'Wi-Fi · all good', null, { timeout: 6000 },
+        ).then(() => true, () => false));
+
         // Names from the data directory are rendered as text, never HTML.
         const sources = path.join(env.UNBOUND_DATA, 'lists/sources.list');
         fs.appendFileSync(sources, 'aaaaaaaaaaaa\t0\t<img src=x onerror="window.__pwned=1">\thttps://evil.example/x\n');

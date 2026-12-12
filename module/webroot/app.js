@@ -141,6 +141,10 @@ function refreshStatus() {
   return statusRead;
 }
 
+// netKey: the status fields the Network card's line also shows.
+const netKey = (s) => [s.running, s.redirect_enabled, s.redirect_active, s.bypassed,
+  s.network_dns, s.health_error, s.resolver, s.private_dns].join('|');
+
 async function readStatus() {
   try {
     const s = await ctlJson('status');
@@ -150,6 +154,9 @@ async function readStatus() {
     // A list update finished. Compare the finish time, not just the
     // "updating" flag: a quick update can start and end between two polls.
     if (prev && !s.updating && (prev.updating || prev.last_update !== s.last_update)) refreshLists();
+    // What the Network card's line depends on changed (Unbound started or
+    // stopped, the redirect, a fallback): read it now, not at its next poll.
+    if (prev && netKey(prev) !== netKey(s)) refreshNetwork();
   } catch (e) {
     $('status-dot').className = 'dot bad';
     $('status-text').textContent = 'Cannot reach the module';
