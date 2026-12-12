@@ -33,6 +33,15 @@ wait_until() {
     done
     bad "$what (after ${s}s)"; return 1
 }
+# wait_quietly SECONDS CMD...: like wait_until, but a timeout is not a failure.
+wait_quietly() {
+    local s="$1" start=$SECONDS; shift
+    while [ $((SECONDS - start)) -lt "$s" ]; do
+        "$@" >/dev/null 2>&1 && return 0
+        sleep 1
+    done
+    return 1
+}
 fatal() { dump_logs; echo "emulator smoke test: stopping, nothing after this can pass"; exit 1; }
 
 net_diag() {
@@ -188,7 +197,17 @@ say "local names follow Wi-Fi (the supervisor applies it on its next pass)"
 ln_line() { ctl diag | grep '^local names:'; }
 ln_asking() { ln_line | grep -q '^local names: asking [^ ]'; }
 ln_off() { ln_line | grep -q '^local names: off ('; }
-if wait_until 60 "local names: asking the Wi-Fi's DNS server" ln_asking; then
+ln_mobile() { ln_line | grep -q '^local names: off (mobile data)'; }
+# Some boots come up on the emulated mobile network with Wi-Fi not yet
+# connected; that is the runner, not the module. Turn Wi-Fi on and give it a
+# minute. Still on mobile data then: skip this stage with a note. On Wi-Fi
+# but not asking its server: a failure.
+sh_dev "svc wifi enable" || true
+if ! wait_quietly 60 ln_asking && ln_mobile; then
+    echo "note: the emulator stayed on mobile data, not Wi-Fi; skipped the local names checks"
+    ln_line
+    net_diag
+elif wait_until 60 "local names: asking the Wi-Fi's DNS server" ln_asking; then
     ln_line
     sh_dev "svc wifi disable"
     wait_until 60 "local names: off once Wi-Fi is off" ln_off
