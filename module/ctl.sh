@@ -32,6 +32,7 @@ usage: ctl.sh <command> [args]
 
   status                     JSON status
   start | stop | restart     control the supervisor / Unbound
+  takeover                   after a hot install: replace the running supervisor
   redirect on|off|toggle     send all DNS to Unbound, or not
   lists                      JSON of blocklists and allowlist
   list-add URL [NAME]        add an https blocklist URL
@@ -640,13 +641,19 @@ cmd_redirect() {
     else echo "redirect: off"; fi
 }
 
-cmd_stop() {
+# stop_daemon SECONDS: ask the supervisor to stop and wait for it at most
+# SECONDS. Returns 1 if it is still running then.
+stop_daemon() {
     touch "$RUN/stop"
-    if daemon_running; then
-        kill "$(cat "$RUN/daemon.pid")" 2>/dev/null
-        _t=0
-        while daemon_running && [ "$_t" -lt 20 ]; do sleep 1; _t=$((_t + 1)); done
-    fi
+    daemon_running || return 0
+    kill "$(cat "$RUN/daemon.pid")" 2>/dev/null
+    _t=0
+    while daemon_running && [ "$_t" -lt "$1" ]; do sleep 1; _t=$((_t + 1)); done
+    ! daemon_running
+}
+
+cmd_stop() {
+    stop_daemon 20
     # Whatever happened above, leave the phone with working DNS.
     all_down
     rm -f "$RUN/daemon.pid"
@@ -661,6 +668,22 @@ cmd_start() {
     echo started
 }
 
+# cmd_takeover: after a hot install (hotinstall.sh), replace the supervisor
+# of the old version, still running, with this version's. The old one saves
+# the cache as it stops Unbound, so it gets longer than a stop; one that
+# still runs then is killed. The new one starts from a clean slate either way.
+cmd_takeover() {
+    leave_app_cgroups                   # started by the installer, in the manager's cgroups
+    if ! stop_daemon "${UNBOUND_TAKEOVER_WAIT:-60}"; then
+        kill -9 "$(cat "$RUN/daemon.pid")" 2>/dev/null
+        log "install: the old supervisor did not stop; killed it"
+    fi
+    all_down
+    rm -f "$RUN/daemon.pid"
+    cmd_start >/dev/null
+    log "install: the new version took over without a reboot"
+}
+
 [ -d "$RUN" ] || setup_data >/dev/null 2>&1
 
 cmd="${1:-help}"
@@ -672,6 +695,7 @@ case "$cmd" in
     daemon) leave_app_cgroups; daemon_main ;;
     start) cmd_start ;;
     stop) cmd_stop ;;
+    takeover) cmd_takeover ;;
     restart)
         touch "$RUN/restart"
         stop_unbound

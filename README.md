@@ -32,7 +32,9 @@ release is published whenever Unbound or one of its libraries updates.
 1. Download the zip from [Releases](../../releases/latest) and install it in
    your root manager.
 2. Choose a resolver when asked (Vol+ = next, Vol− = choose; no key for 10 s
-   keeps Recursive or your current choice). Reboot.
+   keeps Recursive or your current choice). On KernelSU v3.3.2 or newer,
+   KernelSU-Next or FinaSU it starts right away; on Magisk and APatch,
+   reboot.
 3. Add blocklists in the WebUI. Nothing is blocked until you do.
 
 **Check a download.** GitHub shows a SHA-256 for each file on the release

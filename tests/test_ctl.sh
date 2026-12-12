@@ -2950,6 +2950,60 @@ ctl stop >/dev/null
 wait_for 10 daemon_gone
 rm -f "$STUB_STATE/nosave"
 
+# --- hot install: the new version's supervisor takes over ------------------------
+# supervisors: how many supervisors (ctl.sh daemon) of this test run.
+supervisors() {
+    _sn=0
+    for _c in /proc/[0-9]*/cmdline; do
+        case "$(tr '\0' ' ' 2>/dev/null < "$_c")" in
+            *"$MOD/ctl.sh daemon"*) _sn=$((_sn + 1)) ;;
+        esac
+    done
+    echo "$_sn"
+}
+dpid() { cat "$D/run/daemon.pid" 2>/dev/null; }
+new_dpid() { _np="$(dpid)"; [ -n "$_np" ] && [ "$_np" != "$1" ] && [ -d "/proc/$_np" ]; }
+log_mark="$(wc -l < "$D/log/module.log")"
+
+# Fresh install: nothing running, it starts one.
+ctl takeover >/dev/null 2>&1
+wait_for 10 jump_present && pass || fail "takeover: fresh: redirect on"
+[ -n "$(dpid)" ] && [ -d "/proc/$(dpid)" ] && pass || fail "takeover: fresh: a supervisor runs"
+new_log_has "install: the new version took over without a reboot" && pass \
+    || fail "takeover: logged (log: $(tail -n 3 "$D/log/module.log"))"
+
+# Update: the running (old) supervisor stops, a new one starts, one only.
+old="$(dpid)"
+ctl takeover >/dev/null 2>&1
+wait_for 30 new_dpid "$old" && pass || fail "takeover: update: a new supervisor"
+[ -d "/proc/$old" ] && fail "takeover: update: the old supervisor is gone" || pass
+wait_for 10 jump_present && pass || fail "takeover: update: redirect back on"
+assert_eq "takeover: update: one supervisor" 1 "$(supervisors)"
+assert_contains "takeover: update: status" '"redirect_active":true' "$(ctl status)"
+
+# An old supervisor that does not stop is killed after UNBOUND_TAKEOVER_WAIT.
+ctl stop >/dev/null; wait_for 10 daemon_gone
+sh -c 'trap "" TERM; while :; do sleep 1; done; :' ctl.sh & _stuck=$!
+echo "$_stuck" > "$D/run/daemon.pid"
+log_mark="$(wc -l < "$D/log/module.log")"
+UNBOUND_TAKEOVER_WAIT=2 ctl takeover >/dev/null 2>&1
+wait_for 10 eval '! [ -d "/proc/$_stuck" ] || grep -q "^[^(]*([^)]*) Z " "/proc/$_stuck/stat"' && pass \
+    || fail "takeover: stuck: the old supervisor killed"
+kill -9 "$_stuck" 2>/dev/null; wait "$_stuck" 2>/dev/null   # never hang on a failure
+wait_for 10 new_dpid "$_stuck" && pass || fail "takeover: stuck: a new supervisor"
+new_log_has "install: the old supervisor did not stop; killed it" && pass || fail "takeover: stuck: logged"
+wait_for 10 jump_present && pass || fail "takeover: stuck: redirect on"
+ctl stop >/dev/null; wait_for 10 daemon_gone
+
+# hotinstall.sh, as KernelSU runs it: returns at once, the takeover goes on.
+_t0="$(date +%s)"
+_hout="$(sh "$MOD/hotinstall.sh" 2>&1)"
+[ $(( $(date +%s) - _t0 )) -lt 2 ] && pass || fail "hotinstall.sh returns at once"
+assert_eq "hotinstall.sh says so" "- Starting Unbound" "$_hout"
+wait_for 10 jump_present && pass || fail "hotinstall.sh: Unbound running"
+[ -d "/proc/$(dpid)" ] && pass || fail "hotinstall.sh: a supervisor runs"
+ctl stop >/dev/null; wait_for 10 daemon_gone
+
 # --- disabling in the manager is noticed at once (inotifyd watches the folder) ---
 if command -v toybox >/dev/null 2>&1; then
     UNBOUND_POLL=60 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &

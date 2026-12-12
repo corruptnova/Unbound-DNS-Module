@@ -27,6 +27,9 @@ happens at boot: it mounts no `system/` files, has no `sepolicy.rule`,
   **not** run `service.sh`. It enables the module even when the old version
   was disabled. It falls back to "reboot to apply" in safe mode, for
   metamodules, or when the folder cannot be replaced, and says so.
+- **FinaSU** (a KernelSU fork, Tyler's manager) has the same in 2.0.0
+  (`userspace/ksud/src/hot_install.rs`, `KSU_HAS_HOT_INSTALL=true` in its
+  installer), with the same 30 s limit for the script.
 - **Magisk and APatch** have no such feature. A module could start its
   daemon itself from `customize.sh`, but it would run from
   `modules_update`, which moves at the next boot, while the manager puts the
