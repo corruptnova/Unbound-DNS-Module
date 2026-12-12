@@ -207,6 +207,9 @@ function check(name, ok, detail = '') {
         check('network card: what Unbound asks', (await page.textContent('#net-kv')).includes('Recursive'));
         check('network card: recent events', (await page.locator('#net-events li').count()) > 0);
         check('network card: no encrypted check with Recursive', await page.isHidden('#net-check'));
+        // The card saves its state from its toggle event: wait for that
+        // before reloading, or a slow runner reloads first.
+        await page.waitForFunction(() => document.getElementById('net-details').open && localStorage.getItem('unbound.netOpen') === '1', null, { timeout: 10000 });
         await page.reload();
         await page.waitForFunction(() => document.getElementById('net-line').textContent.includes('·'), null, { timeout: 20000 });
         check('network card: still open after a reload', await page.$eval('#net-details', (d) => d.open));
