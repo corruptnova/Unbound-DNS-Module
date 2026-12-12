@@ -659,6 +659,8 @@ health_report() {
     if [ "$(cat "$RUN/health.error" 2>/dev/null)" != "$_hm" ]; then
         printf '%s\n' "$_hm" > "$RUN/health.error"
         log "health: $_hm"
+        # Why encrypted DNS fails, for the Network card (netcheck.sh).
+        [ "$(opt RESOLVER)" = recursive ] || netcheck_start
     fi
 }
 

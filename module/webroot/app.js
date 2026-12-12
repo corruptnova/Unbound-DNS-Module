@@ -157,6 +157,121 @@ async function readStatus() {
   }
 }
 
+// --- the Network card ---------------------------------------------------------
+// Collapsed, one line (ctl.sh network's summary); open, the details. The
+// open state is remembered.
+
+const NET_OPEN_KEY = 'unbound.netOpen';
+const TLS_WORDS = {
+  ok: 'works', cut: 'cut off during the handshake', port: 'no connection', cert: 'certificate not valid',
+};
+
+function clockTime(ts) {
+  return new Date(ts * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
+function li(level, text) {
+  const e = document.createElement('li');
+  const d = document.createElement('span');
+  d.className = `dot ${level}`;
+  d.setAttribute('aria-hidden', 'true');
+  e.append(d, document.createTextNode(text));
+  return e;
+}
+
+function renderNetwork(n) {
+  $('net-dot').className = `dot ${n.summary.level}`;
+  $('net-line').textContent = n.summary.text;
+
+  const kv = $('net-kv');
+  kv.textContent = '';
+  const row = (k, v) => {
+    const dt = document.createElement('dt'); dt.textContent = k;
+    const dd = document.createElement('dd'); dd.textContent = v;
+    kv.append(dt, dd);
+  };
+  const net = n.network;
+  row('Connected to', net.dns ? `${net.type} · its DNS ${net.dns.split(' ').join(', ')}` : net.type);
+  const u = n.upstream;
+  const asks = {
+    own: u.want === 'Recursive' ? 'the internet\'s DNS servers itself (Recursive)' : u.want,
+    network: `the network's DNS${u.network_dns ? ` (${u.network_dns.split(' ').join(', ')})` : ''}${u.since ? `, since ${clockTime(u.since)}` : ''}`,
+    held: `nothing: apps use the network's DNS without blocking${u.since ? `, since ${clockTime(u.since)}` : ''}`,
+    off: 'nothing: the redirect is off',
+    down: 'nothing: Unbound is not running',
+  }[u.now] || u.now;
+  row('Unbound asks', asks);
+  if (u.now !== 'own') row('Settings ask for', u.want);
+  if (n.local_names) row('Local names', n.local_names);
+
+  const notes = $('net-notes');
+  notes.textContent = '';
+  const note = (cls, text) => {
+    const p = document.createElement('p'); p.className = cls ? `notice ${cls}` : 'muted small'; p.textContent = text; notes.append(p);
+  };
+  if (net.captive) note('warn', 'This network wants you to sign in (a captive portal). DNS may fail until you do.');
+  if (n.private_dns && !['off', 'null', ''].includes(n.private_dns)) note('warn', 'Private DNS is on in Android\'s settings. Apps\' DNS goes around Unbound, so nothing is blocked.');
+  if (n.spoof_last && Date.now() / 1000 - n.spoof_last < 86400) {
+    note('warn', `At ${clockTime(n.spoof_last)}, Unbound got a flood of forged replies, a sign that someone tried to poison its cache. It emptied the cache (and the saved copy) to be safe. If this keeps happening on one network, avoid it or use an encrypted resolver.`);
+  }
+  if (net.vpn) note('', 'A VPN is on. Apps whose traffic goes through it may use the VPN\'s DNS instead of Unbound.');
+  if (net.nat64) note('', 'IPv6-only network: IPv4 reaches the internet through NAT64.');
+
+  // The encrypted DNS check: shown with an encrypted resolver, or a check of one.
+  const c = n.check;
+  const show = u.want !== 'Recursive' || (c && c.resolver !== 'recursive');
+  $('net-check').hidden = !show;
+  const list = $('net-checks');
+  list.textContent = '';
+  if (c && show) {
+    for (const sv of c.servers) {
+      const who = `${sv.addr} (${sv.name})`;
+      list.append(li(sv.named === 'port' && sv.bare !== 'ok' ? 'bad' : 'ok', `Port ${sv.port} on ${who}: ${sv.named === 'port' && sv.bare !== 'ok' ? 'no connection' : 'reachable'}`));
+      list.append(li(sv.named === 'ok' ? 'ok' : 'bad', `With the server's name: ${TLS_WORDS[sv.named] || sv.named}`));
+      if (sv.bare !== '-') list.append(li(sv.bare === 'ok' ? 'ok' : 'bad', `Without the name: ${TLS_WORDS[sv.bare] || sv.bare}`));
+    }
+    if (c.clock === null) list.append(li('', 'Phone clock: could not be checked'));
+    else if (Math.abs(c.clock) <= 300) list.append(li('ok', 'Phone clock: right'));
+    else list.append(li('bad', `Phone clock: ${Math.round(Math.abs(c.clock) / 60)} min ${c.clock > 0 ? 'ahead' : 'behind'}`));
+  }
+  $('net-verdict').textContent = c ? c.text : 'Not checked yet on this network.';
+  $('net-check-when').textContent = n.check_running ? 'Checking…'
+    : (c ? `Checked ${ago(c.time)}${n.check_current ? '' : ', on an earlier network'}` : '');
+  $('net-check-btn').disabled = n.check_running;
+  $('net-fix').hidden = !(c && n.check_current && c.verdict === 'sni' && !n.hide_sni);
+
+  const ev = $('net-events');
+  ev.textContent = '';
+  for (const e of n.events) {
+    const item = document.createElement('li');
+    item.textContent = `${e.time.slice(11, 16)} · ${e.text}`;
+    item.title = e.time;
+    ev.append(item);
+  }
+  if (!n.events.length) ev.append(Object.assign(document.createElement('li'), { textContent: 'Nothing yet.' }));
+}
+
+let netRead = null;
+function refreshNetwork() {
+  if (netRead) return netRead;
+  netRead = ctlJson('network').then(renderNetwork).catch((e) => {
+    $('net-dot').className = 'dot bad';
+    $('net-line').textContent = `Network: ${e.message}`;
+  }).finally(() => { netRead = null; });
+  return netRead;
+}
+
+async function netCheck() {
+  $('net-check-when').textContent = 'Checking…';
+  $('net-check-btn').disabled = true;
+  try {
+    await ctl('netcheck');
+  } catch (e) {
+    toast(e.message, true);
+  }
+  await refreshNetwork();
+}
+
 // --- lists --------------------------------------------------------------------
 
 function sourceItem(src) {
@@ -242,7 +357,7 @@ async function act(fn, okMsg) {
   } finally {
     state.busy = false;
     document.body.classList.remove('busy');
-    await Promise.all([refreshLists(), refreshStatus()]);
+    await Promise.all([refreshLists(), refreshStatus(), refreshNetwork()]);
   }
 }
 
@@ -359,9 +474,24 @@ function init() {
     });
   }
 
+  const nd = $('net-details');
+  nd.open = localStorage.getItem(NET_OPEN_KEY) === '1';
+  nd.addEventListener('toggle', () => {
+    localStorage.setItem(NET_OPEN_KEY, nd.open ? '1' : '0');
+    if (nd.open) refreshNetwork();
+  });
+  $('net-check-btn').addEventListener('click', netCheck);
+  $('net-fix-btn').addEventListener('click', () => act(async () => {
+    const r = await ctlResult('settings-apply', 'HIDE_SNI=1');
+    if (!r.ok) throw new Error(r.error || 'Not applied');
+    await netCheck();
+  }, 'Hide server name is on'));
+
   refreshStatus();
   refreshLists();
+  refreshNetwork();
   setInterval(() => { if (!document.hidden && !state.busy && !statusRead) refreshStatus(); }, 3000);
+  setInterval(() => { if (!document.hidden && !state.busy) refreshNetwork(); }, 15000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshStatus(); });
 }
 

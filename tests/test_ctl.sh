@@ -940,6 +940,8 @@ ctl settings-apply RESOLVER=quad9 >/dev/null
 wait_for 10 sh -c "sh '$MOD/ctl.sh' status | grep -q 'the network may block encrypted DNS'" && pass \
     || fail "encrypted: the network may block encrypted DNS: $(ctl status)"
 assert_contains "encrypted: hiding the server name suggested" "Hide server name" "$(ctl status)"
+wait_for 20 grep -q "network check: " "$D/log/module.log" && pass \
+    || fail "encrypted and cannot resolve: the network is checked"
 ctl settings-apply HIDE_SNI=1 >/dev/null
 wait_for 10 sh -c "! sh '$MOD/ctl.sh' status | grep -q 'Hide server name'" && pass \
     || fail "server name hidden: not suggested again: $(ctl status)"

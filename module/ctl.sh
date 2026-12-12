@@ -23,6 +23,7 @@ UNBOUND_MODDIR="${UNBOUND_MODDIR:-$(cd "${0%/*}" && pwd)}"
 . "$LIB_DIR/cachesave.sh"
 . "$LIB_DIR/blocked.sh"
 . "$LIB_DIR/localnames.sh"
+. "$LIB_DIR/netcheck.sh"
 umask 022
 
 usage() {
@@ -57,6 +58,8 @@ usage: ctl.sh <command> [args]
                              the built-in one
   log [module|unbound] [N]   last N log lines (default 200)
   diag                       troubleshooting report (paste it into a bug report)
+  network                    JSON for the WebUI's Network card
+  netcheck                   check what the network lets through (JSON)
   stats-reset                start the query statistics from zero
   cache-clear                empty Unbound's DNS cache
   blocked                    blocked lookups recorded (JSON)
@@ -748,6 +751,11 @@ case "$cmd" in
         cmd_stop >/dev/null
         private_dns_restore ;;
     diag) cmd_diag ;;
+    network) network_json ;;
+    netcheck)
+        lock_wait netcheck 60 || die "a network check is still running"
+        netcheck_run; unlock netcheck
+        netcheck_json; echo ;;
     stats-reset) stats_reset && printf '{"ok":true}\n' ;;
     cache-clear) run_locked apply 60 _do_cache_clear ;;
     blocked) blocked_fold; blocked_json ;;

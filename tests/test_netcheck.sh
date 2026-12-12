@@ -1,0 +1,161 @@
+#!/bin/sh
+# The Network card: "ctl.sh netcheck" and "ctl.sh network", against fake
+# curl (tests/stubs/bin/curl: $STUB_STATE/tls/HOST) and dumpsys.
+. "${TESTS_DIR:-$(dirname "$0")}/lib.sh"
+
+MOD="$TMP/module"
+cp -R "$REPO_DIR/module" "$MOD"
+mkdir -p "$MOD/bin"
+cp "$TESTS_DIR"/stubs/bin/* "$MOD/bin/"
+printf 'abi=x86_64\nunbound=1.26.2 openssl=3.5.9\n' > "$MOD/bin/BUILDINFO"
+printf 'id=unbound-dns\nversion=v1.26.2-r1\ndescription=x\n' > "$MOD/module.prop"
+
+export STUB_STATE="$TMP/state"
+export UNBOUND_MODDIR="$MOD" UNBOUND_DATA="$TMP/data" UNBOUND_APPDATA="$TMP/appdata" UNBOUND_USERDATA="$TMP/userdata"
+export UNBOUND_NO_BUSYBOX_REEXEC=1 UNBOUND_CA_BUNDLE="$TMP/ca.pem"
+export PATH="$TESTS_DIR/stubs:$PATH"
+mkdir -p "$STUB_STATE/tls" "$STUB_STATE/settings" "$TMP/data/run" "$TMP/data/log"
+echo off > "$STUB_STATE/settings/private_dns_mode"
+echo fake > "$TMP/ca.pem"
+echo ' /192.0.2.53 ' > "$STUB_STATE/dns-servers"
+D="$UNBOUND_DATA"
+ctl() { sh "$MOD/ctl.sh" "$@"; }
+tls() { echo "$2" > "$STUB_STATE/tls/$1"; }
+reset_tls() { rm -f "$STUB_STATE/tls/"*; }
+
+# A fake running Unbound: a process whose command line names it.
+sh -c 'sleep 300; :' unbound >/dev/null 2>&1 &
+UBP=$!
+trap 'kill $UBP 2>/dev/null; rm -rf "$TMP"' EXIT
+echo "$UBP" > "$D/run/unbound.pid"
+
+# --- the check -----------------------------------------------------------------------
+ctl settings-apply RESOLVER=quad9 >/dev/null
+j="$(ctl netcheck)"
+assert_json "netcheck json" "$j"
+assert_contains "gets through" '"verdict":"ok"' "$j"
+assert_contains "one server per name, IPv4 first" '"servers":[{"addr":"9.9.9.9","port":853,"name":"dns.quad9.net","named":"ok","bare":"-"}]' "$j"
+assert_contains "with the name, at its address" "curl --connect-to dns.quad9.net:853:9.9.9.9:853" "$(cat "$STUB_STATE/calls.log")"
+assert_contains "as Unbound's user, the CA bundle on fd 3" "dropexec run 3003 3003 3003 $MOD/bin/curl -q -s --connect-timeout 4 --max-time 5 -o /dev/null --cacert /proc/self/fd/3" \
+    "$(cat "$STUB_STATE/calls.log")"
+assert_contains "clock right" '"clock":0' "$j"
+assert_contains "said in a sentence" "Encrypted DNS gets through on this network." "$j"
+assert_contains "logged" "network check: ok" "$(cat "$D/log/module.log")"
+
+tls dns.quad9.net cut
+j="$(ctl netcheck)"
+assert_contains "cut by name" '"verdict":"sni"' "$j"
+assert_contains "tried without the name" '"named":"cut","bare":"ok"' "$j"
+assert_contains "suggests hiding the name" "Hide server name should get through." "$j"
+ctl settings-apply HIDE_SNI=1 >/dev/null
+j="$(ctl netcheck)"
+assert_contains "name hidden: Unbound's way gets through" '"verdict":"ok"' "$j"
+
+tls dns.quad9.net port; tls 9.9.9.9 port
+assert_contains "nothing connects" '"verdict":"port"' "$(ctl netcheck)"
+tls dns.quad9.net cert; tls 9.9.9.9 cut
+ctl settings-apply HIDE_SNI=0 >/dev/null
+j="$(ctl netcheck)"
+assert_contains "certificate not valid" '"verdict":"intercept"' "$j"
+assert_contains "intercepted: said" "intercepts encrypted connections" "$j"
+reset_tls
+
+date -u -d @$(( $(date +%s) - 3600 )) '+%a, %d %b %Y %H:%M:%S GMT' > "$STUB_STATE/http-date" 2>/dev/null \
+    || busybox date -u -d @$(( $(date +%s) - 3600 )) '+%a, %d %b %Y %H:%M:%S GMT' > "$STUB_STATE/http-date"
+j="$(ctl netcheck)"
+assert_contains "clock an hour ahead" '"verdict":"clock"' "$j"
+assert_contains "clock: by how much" '"clock":36' "$j"
+rm -f "$STUB_STATE/http-date"
+
+ctl settings-apply "RESOLVER=custom" "FORWARDERS=2001:db8::1@8853#a.example,192.0.2.1@8853#a.example,192.0.2.2#b.example,192.0.2.3#c.example" >/dev/null
+j="$(ctl netcheck)"
+assert_contains "custom: first IPv4 of the first name, its port" '{"addr":"192.0.2.1","port":8853,"name":"a.example"' "$j"
+assert_contains "custom: the second name" '{"addr":"192.0.2.2","port":853,"name":"b.example"' "$j"
+assert_not_contains "custom: two servers at most" "c.example" "$j"
+tls a.example cut; tls b.example ok
+assert_contains "one server gets through: ok" '"verdict":"ok"' "$(ctl netcheck)"
+reset_tls
+
+ctl settings-apply RESOLVER=recursive >/dev/null
+j="$(ctl netcheck)"
+assert_contains "recursive: nothing to try" '"verdict":"recursive","text":"Recursive: there are no encrypted servers to check.","servers":[]' "$j"
+
+# --- the card ------------------------------------------------------------------------
+# What the supervisor logs when it applies settings (not running here).
+printf '%s settings: applied (RESOLVER=recursive PREFETCH=0)\n%s settings: applied (PREFETCH=1)\n' \
+    "$(date '+%Y-%m-%d %H:%M:%S')" "$(date '+%Y-%m-%d %H:%M:%S')" >> "$D/log/module.log"
+j="$(ctl network)"
+assert_json "network json" "$j"
+assert_contains "all good" '"summary":{"level":"ok","text":"Wi-Fi · all good"}' "$j"
+assert_contains "the network's DNS" '"dns":"192.0.2.53"' "$j"
+assert_contains "what Unbound asks" '"upstream":{"now":"own","since":0,"want":"Recursive"' "$j"
+assert_contains "the check is shown" '"check":{"time":' "$j"
+assert_contains "events, newest first" '"events":[{"time":' "$j"
+assert_contains "events: the newest first" "settings: applied (RESOLVER=recursive PREFETCH=0)" "$(printf '%s' "$j" | sed 's/.*"events":\[{[^}]*"text":"\([^"]*\)".*/\1/')"
+assert_not_contains "events: other settings left out" "applied (PREFETCH=1)" "$j"
+assert_contains "events: checks" "network check: recursive" "$j"
+
+echo CELLULAR > "$STUB_STATE/transport"
+assert_contains "mobile data" '"text":"Mobile data · all good"' "$(ctl network)"
+echo "WIFI|VPN" > "$STUB_STATE/transport"
+j="$(ctl network)"
+assert_contains "a VPN" '"type":"Wi-Fi (VPN)"' "$j"
+assert_contains "a VPN: flagged" '"vpn":true' "$j"
+echo WIFI > "$STUB_STATE/transport"
+
+echo 'NOT_METERED&INTERNET&CAPTIVE_PORTAL' > "$STUB_STATE/caps"
+j="$(ctl network)"
+assert_contains "sign-in page" '"summary":{"level":"warn","text":"Wi-Fi · sign in to this network"}' "$j"
+assert_contains "not validated" '"captive":true,"validated":false' "$j"
+echo 'NOT_METERED&INTERNET&VALIDATED' > "$STUB_STATE/caps"
+assert_contains "validated" '"captive":false,"validated":true' "$(ctl network)"
+
+echo 2001:db8:64::/96 > "$STUB_STATE/nat64"
+assert_contains "IPv6-only with NAT64" '"nat64":true' "$(ctl network)"
+rm -f "$STUB_STATE/nat64"
+
+echo hostname > "$STUB_STATE/settings/private_dns_mode"
+assert_contains "Private DNS left on" '"text":"Wi-Fi · Private DNS is on and bypasses Unbound"' "$(ctl network)"
+echo off > "$STUB_STATE/settings/private_dns_mode"
+
+# A flood of forged replies (unwanted-reply-threshold): a sign of cache poisoning.
+_t=$(( $(date +%s) - 600 ))
+echo "$_t" > "$D/run/unwanted.last"
+printf '%s unbound: emptied its cache after a flood of unwanted replies, a sign of a spoofing attempt; the saved copy is deleted too\n' \
+    "$(date '+%Y-%m-%d %H:%M:%S')" >> "$D/log/module.log"
+j="$(ctl network)"
+assert_contains "poisoning attempt: in the line" '"summary":{"level":"warn","text":"Wi-Fi · possible cache poisoning attempt: cache emptied"}' "$j"
+assert_contains "poisoning attempt: when" "\"spoof_last\":$_t," "$j"
+assert_contains "poisoning attempt: an event" "emptied its cache after a flood of unwanted replies" "$j"
+echo $(( $(date +%s) - 90000 )) > "$D/run/unwanted.last"
+assert_contains "poisoning attempt over a day ago: all good again" '"text":"Wi-Fi · all good"' "$(ctl network)"
+rm -f "$D/run/unwanted.last"
+assert_contains "no poisoning attempt seen" '"spoof_last":0,' "$(ctl network)"
+
+# In the network DNS fallback, with an encrypted resolver cut by name.
+ctl settings-apply RESOLVER=quad9 >/dev/null
+tls dns.quad9.net cut
+ctl netcheck >/dev/null
+echo "$UBP 192.0.2.53" > "$D/run/netdns"
+j="$(ctl network)"
+assert_contains "fallback: why, in a few words" '"summary":{"level":"warn","text":"Wi-Fi · network'"'"'s DNS: encrypted DNS blocked by name"}' "$j"
+assert_contains "fallback: since when" '"now":"network","since":' "$j"
+assert_contains "fallback: the servers it asks" '"network_dns":"192.0.2.53"' "$j"
+assert_contains "fallback: the check is for this network" '"check_current":true' "$j"
+echo 101 > "$STUB_STATE/default-network"
+j="$(ctl network)"
+assert_contains "another network: the check is not for it" '"check_current":false' "$j"
+assert_contains "another network: no reason given" '"text":"Wi-Fi · network'"'"'s DNS"}' "$j"
+echo 100 > "$STUB_STATE/default-network"
+: > "$D/run/bypass"
+assert_contains "held off" '"summary":{"level":"bad","text":"Wi-Fi · not blocking: Unbound cannot resolve here"}' "$(ctl network)"
+rm -f "$D/run/bypass" "$D/run/netdns"
+
+echo none > "$STUB_STATE/default-network"
+assert_contains "no network" '"text":"No network"' "$(ctl network)"
+echo 100 > "$STUB_STATE/default-network"
+
+kill "$UBP" 2>/dev/null; wait "$UBP" 2>/dev/null
+assert_contains "Unbound down" '"summary":{"level":"bad","text":"Wi-Fi · Unbound is not running"}' "$(ctl network)"
+
+done_testing

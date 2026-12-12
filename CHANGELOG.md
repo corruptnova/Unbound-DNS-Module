@@ -8,6 +8,7 @@ user; the how and why belong in the commit message.
 
 - New setting, Hide server name (Settings → Resolver): for networks that block encrypted DNS by the server's name. The certificate is still checked. Works with Cloudflare and Quad9, not ControlD.
 - When encrypted DNS cannot resolve on a network, the notice now says the network may be blocking it, and suggests Hide server name or Recursive.
+- A Network card on the main page: one line saying what matters (collapsed by default); open, it shows the network, what Unbound asks right now, recent events, and an encrypted DNS check that tells you why encrypted DNS fails (blocked port, blocked server name, intercepted connections or a wrong clock), with a button for Hide server name when it helps. It also flags a likely cache poisoning attempt.
 
 ## v1.26.3-r2
 

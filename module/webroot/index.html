@@ -35,6 +35,28 @@
       <div id="warnings"></div>
     </section>
 
+    <section class="card" id="net-card" aria-labelledby="net-title">
+      <details id="net-details">
+        <summary><h2 id="net-title" class="status-line"><span class="dot" id="net-dot" aria-hidden="true"></span><span id="net-line">Network</span></h2></summary>
+        <dl class="kv" id="net-kv"></dl>
+        <div id="net-notes"></div>
+        <div class="net-check" id="net-check">
+          <div class="row">
+            <span class="item-title">Encrypted DNS check</span>
+            <button type="button" class="btn text" id="net-check-btn">Check now</button>
+          </div>
+          <ul class="checks" id="net-checks"></ul>
+          <p class="small" id="net-verdict"></p>
+          <p class="muted small" id="net-check-when"></p>
+          <div class="row gap wrap" id="net-fix" hidden><button type="button" class="btn" id="net-fix-btn">Turn on Hide server name</button></div>
+        </div>
+        <div>
+          <span class="item-title">Recent</span>
+          <ul class="events muted small" id="net-events"></ul>
+        </div>
+      </details>
+    </section>
+
     <section class="card" aria-labelledby="lists-title">
       <div class="row">
         <h2 id="lists-title">Blocklists</h2>

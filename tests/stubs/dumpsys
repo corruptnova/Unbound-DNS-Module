@@ -6,7 +6,9 @@
 # starts with the default's), and must never be read. $STUB_STATE/ssid: the
 # default network's Wi-Fi name, which Android lists before its link.
 # $STUB_STATE/transport: the default network's transports (default WIFI);
-# $STUB_STATE/domains: its Domains (default "null", as Android prints none).
+# $STUB_STATE/domains: its Domains (default "null", as Android prints none);
+# $STUB_STATE/caps: its Capabilities (default NOT_METERED); $STUB_STATE/nat64:
+# a NAT64 prefix to list.
 # The other networks list other transports and domains, which must not be read.
 echo "dumpsys $*" >> "$STUB_STATE/calls.log"
 [ "$1" = connectivity ] || exit 1
@@ -19,10 +21,13 @@ lp() { printf '{InterfaceName: %s LinkAddresses: [ 10.0.2.16/24 ] DnsAddresses: 
 echo "  NetworkAgentInfo{network{${net}0}  handle{1}  ni{WIFI CONNECTED extra: }  lp{$(lp wlan1 ' /192.0.2.99 ' decoy.example)}  nc{[ Transports: WIFI ]}}"
 tr="$(cat "$STUB_STATE/transport" 2>/dev/null || echo WIFI)"
 dom="$(cat "$STUB_STATE/domains" 2>/dev/null || echo null)"
+caps="$(cat "$STUB_STATE/caps" 2>/dev/null || echo NOT_METERED)"
 ssid=""; [ -f "$STUB_STATE/ssid" ] && ssid="\"$(cat "$STUB_STATE/ssid")\""
 if [ -f "$STUB_STATE/dns-servers" ]; then
-    echo "  NetworkAgentInfo{network{$net}  handle{2}  ni{WIFI CONNECTED extra: $ssid}  lp{$(lp wlan0 "$(cat "$STUB_STATE/dns-servers")" "$dom")}  nc{[ Transports: $tr Capabilities: NOT_METERED ]}}"
+    echo "  NetworkAgentInfo{network{$net}  handle{2}  ni{WIFI CONNECTED extra: $ssid}  lp{$(lp wlan0 "$(cat "$STUB_STATE/dns-servers")" "$dom")}  nc{[ Transports: $tr Capabilities: $caps ]}}"
 else
-    echo "  NetworkAgentInfo{network{$net}  handle{2}  ni{WIFI CONNECTED extra: $ssid}  lp{{InterfaceName: wlan0 LinkAddresses: [ ] Domains: $dom}}  nc{[ Transports: $tr Capabilities: NOT_METERED ]}}"
+    echo "  NetworkAgentInfo{network{$net}  handle{2}  ni{WIFI CONNECTED extra: $ssid}  lp{{InterfaceName: wlan0 LinkAddresses: [ ] Domains: $dom}}  nc{[ Transports: $tr Capabilities: $caps ]}}"
 fi
 echo "  NetworkAgentInfo{network{$((net + 1))}  handle{3}  ni{MOBILE CONNECTED extra: }  lp{$(lp rmnet0 ' /192.0.2.99 ')}  nc{[ Transports: CELLULAR ]}}"
+[ -f "$STUB_STATE/nat64" ] && echo "  Nat64Prefix: $(cat "$STUB_STATE/nat64")"
+exit 0

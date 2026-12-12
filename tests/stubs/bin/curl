@@ -1,9 +1,15 @@
 #!/bin/sh
 # Fake curl: serves $STUB_STATE/www/<basename of URL>; STUB_CURL_FAIL=1 fails; curl.tls: a certificate failure.
-out=""; url=""
+# With -w (the network check's TLS handshakes): $STUB_STATE/tls/<host of the
+# URL> says how it goes: ok (the default), cut, port or cert. With -D -
+# (the clock check): a Date header, $STUB_STATE/http-date or now.
+out=""; url=""; wout=""; dump=""
 while [ $# -gt 0 ]; do
     case "$1" in
         -o) out="$2"; shift 2 ;;
+        -w) wout="$2"; shift 2 ;;
+        -D) dump="$2"; shift 2 ;;
+        --connect-to) echo "curl --connect-to $2" >> "$STUB_STATE/calls.log"; shift 2 ;;
         --cacert) [ -r "$2" ] || { echo "curl: (77) cannot read CA file $2" >&2; exit 77; }; shift 2 ;;
         --proto|--proto-redir|--connect-timeout|--max-time|--retry|--retry-delay|--max-filesize|--user-agent) shift 2 ;;
         -*) shift ;;
@@ -11,6 +17,19 @@ while [ $# -gt 0 ]; do
     esac
 done
 echo "curl $url" >> "$STUB_STATE/calls.log"
+if [ "$dump" = - ]; then
+    printf 'HTTP/1.1 200 OK\r\ndate: %s\r\n\r\n' "$(cat "$STUB_STATE/http-date" 2>/dev/null || date -u '+%a, %d %b %Y %H:%M:%S GMT')"
+    exit 0
+fi
+if [ -n "$wout" ]; then
+    host="${url#https://}"; host="${host%/*}"; host="${host%:*}"; host="${host#[}"; host="${host%]}"
+    case "$(cat "$STUB_STATE/tls/$host" 2>/dev/null || echo ok)" in
+        ok) printf '0.010 0.020'; exit 28 ;;
+        cut) printf '0.010 0.000000'; exit 35 ;;
+        cert) printf '0.010 0.000000'; exit 60 ;;
+        *) printf '0.000000 0.000000'; exit 7 ;;
+    esac
+fi
 if [ -f "$STUB_STATE/curl.fail" ]; then
     echo "curl: (22) The requested URL returned error: 404" >&2; exit 22
 fi
