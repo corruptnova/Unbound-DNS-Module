@@ -137,6 +137,21 @@ To check a network by hand, as root (exit 35 means the name was cut off):
 --connect-to dns.quad9.net:853:9.9.9.9:853 https://dns.quad9.net:853/`,
 then the same with `example.com` as the name.
 
+**Network card.** `ctl.sh network` gives the WebUI's Network card
+everything as JSON, including its one collapsed line (`summary`), from
+`dumpsys connectivity` (`netdns_read` also reads the default network's
+transports and capabilities), run/netdns and run/bypass, module.log and
+the last check. `ctl.sh netcheck` (`lib/netcheck.sh`) checks the
+encrypted servers the way the by-hand check above does, as Unbound's
+user with the CA bundle on fd 3: at most two servers (one per TLS name,
+IPv4 first), with the name and, when that fails or Hide server name is
+on, without it; plus the phone's clock against the Date header of
+https://1.1.1.1/. It writes run/netcheck with the network id, and the
+card ignores a check from another network. The supervisor starts it in
+the background whenever the "cannot resolve" message changes with an
+encrypted resolver. Tests: `tests/test_netcheck.sh` (fake curl answers
+per host from `$STUB_STATE/tls/HOST`).
+
 **Local network names.** With `LOCAL_NAMES=1`, on Wi-Fi or Ethernet (not
 VPN), the supervisor sends the local zones (`lan.`, `home.arpa.`,
 `internal.`, `home.`, `localdomain.` and the private reverse zones) to the

@@ -9,7 +9,9 @@
 # use IPv6 (ipv6_upstream), never link-local ones. Returns 0 when there is
 # at least one. Also sets _nd_lan (1 when its transports include WIFI or
 # ETHERNET and not VPN), _nd_vpn (1 when they include VPN) and _nd_domains
-# (the domains it announces, space-separated; Android prints "null" for none).
+# (the domains it announces, space-separated; Android prints "null" for none),
+# _nd_tr (its transports, space-separated: WIFI, CELLULAR, VPN...) and
+# _nd_caps (its capabilities, "&"-separated, as Android prints them).
 #
 # Android lists each network as one line, "NetworkAgentInfo{network{100} ...
 # ni{WIFI CONNECTED extra: "<Wi-Fi name>"} ... lp{{... DnsAddresses: [
@@ -26,6 +28,7 @@
 # Android prints inside nc{} after the transports could still pass for them.
 netdns_read() {
     _nd_net=""; _nd_none=0; _nd_dns=""; _nd_list=""; _nd_n=0; _nd_seen=0; _nd_lan=0; _nd_vpn=0; _nd_domains=""
+    _nd_tr=""; _nd_caps=""
     _nd_out="$(dumpsys connectivity 2>/dev/null | sed -n \
         -e 's/^[[:space:]]*Active default network:[[:space:]]*/adn /p' \
         -e '/ lp{/s/^/nai /p')"
@@ -66,14 +69,19 @@ EOT
         esac
         case "$_nd_l" in
             *" nc{[ Transports: "*)
-                _nd_tr="${_nd_l##*" nc{[ Transports: "}"; _nd_tr="${_nd_tr%%"]"*}"
+                _nd_trs="${_nd_l##*" nc{[ Transports: "}"; _nd_trs="${_nd_trs%%"]"*}"
+                # Its capabilities ("&"-separated), for the Network card.
+                case "$_nd_trs" in
+                    *"Capabilities: "*) _nd_caps="${_nd_trs#*"Capabilities: "}"; _nd_caps="${_nd_caps%%" "*}" ;;
+                esac
                 _nd_vpn=0; _nd_wired=0
-                _nd_tr="$_nd_tr|"
-                while [ -n "$_nd_tr" ]; do
-                    _nd_t="${_nd_tr%%|*}"; _nd_tr="${_nd_tr#*|}"
+                _nd_trs="$_nd_trs|"
+                while [ -n "$_nd_trs" ]; do
+                    _nd_t="${_nd_trs%%|*}"; _nd_trs="${_nd_trs#*|}"
                     # "WIFI|VPN Capabilities: ..." or "WIFI VPN": words up to the capabilities.
                     for _nd_w in $_nd_t; do
                         case "$_nd_w" in *:) break 2 ;; VPN) _nd_vpn=1 ;; WIFI|ETHERNET) _nd_wired=1 ;; esac
+                        _nd_tr="${_nd_tr:+$_nd_tr }$_nd_w"
                     done
                 done
                 [ "$_nd_wired" = 1 ] && [ "$_nd_vpn" = 0 ] && _nd_lan=1 ;;

@@ -197,6 +197,48 @@ function check(name, ok, detail = '') {
         await page.waitForFunction(() => document.getElementById('status-text').textContent === 'Protecting all DNS', null, { timeout: 15000 });
         check('redirect turned back on', true);
 
+        // The Network card: one line, collapsed until opened; it stays as left.
+        await page.waitForFunction(() => document.getElementById('net-line').textContent === 'Wi-Fi · all good', null, { timeout: 20000 });
+        check('network card: one line when all is well', await page.isVisible('#net-dot.ok'));
+        check('network card: collapsed at first', !(await page.$eval('#net-details', (d) => d.open)));
+        check('network card: details hidden when collapsed', await page.isHidden('#net-kv'));
+        await page.click('#net-details summary');
+        await page.waitForFunction(() => document.getElementById('net-kv').textContent.includes('Unbound asks'), null, { timeout: 10000 });
+        check('network card: what Unbound asks', (await page.textContent('#net-kv')).includes('Recursive'));
+        check('network card: recent events', (await page.locator('#net-events li').count()) > 0);
+        check('network card: no encrypted check with Recursive', await page.isHidden('#net-check'));
+        await page.reload();
+        await page.waitForFunction(() => document.getElementById('net-line').textContent.includes('·'), null, { timeout: 20000 });
+        check('network card: still open after a reload', await page.$eval('#net-details', (d) => d.open));
+        await shot(page, 'network-card-light', page.locator('#net-card'));
+        // An encrypted resolver on a network that cuts it by the server's
+        // name: the check says so, and offers Hide server name.
+        await run('sh /data/adb/modules/unbound-dns/ctl.sh settings-apply RESOLVER=quad9');
+        fs.mkdirSync(path.join(STATE, 'tls'), { recursive: true });
+        fs.writeFileSync(path.join(STATE, 'tls/dns.quad9.net'), 'cut\n');
+        await page.click('#net-check-btn');
+        await page.waitForFunction(() => document.getElementById('net-verdict').textContent.includes("by the server's name"), null, { timeout: 20000 });
+        check('check: cut with the name', (await page.textContent('#net-checks')).includes("With the server's name: cut off"));
+        check('check: works without it', (await page.textContent('#net-checks')).includes('Without the name: works'));
+        check('check: the fix offered', await page.isVisible('#net-fix-btn'));
+        await shot(page, 'network-check-sni-light', page.locator('#net-check'));
+        await page.click('#net-fix-btn');
+        await page.waitForFunction(() => document.getElementById('net-verdict').textContent.includes('gets through'), null, { timeout: 30000 });
+        check('fix: Hide server name turned on', fs.readFileSync(path.join(env.UNBOUND_DATA, 'settings.conf'), 'utf8').includes('HIDE_SNI=1'));
+        check('fix: no longer offered', await page.isHidden('#net-fix-btn'));
+        fs.rmSync(path.join(STATE, 'tls'), { recursive: true, force: true });
+        await run('sh /data/adb/modules/unbound-dns/ctl.sh settings-apply RESOLVER=recursive HIDE_SNI=0');
+        // A flood of forged replies made Unbound empty its cache.
+        fs.writeFileSync(path.join(env.UNBOUND_DATA, 'run/unwanted.last'), `${Math.floor(Date.now() / 1000) - 60}\n`);
+        await page.click('#net-details summary');
+        await page.click('#net-details summary');
+        await page.waitForFunction(() => document.getElementById('net-notes').textContent.includes('poison'), null, { timeout: 20000 });
+        check('poisoning attempt: explained', (await page.textContent('#net-notes')).includes('emptied the cache'));
+        check('poisoning attempt: in the line', (await page.textContent('#net-line')).includes('possible cache poisoning attempt'));
+        fs.rmSync(path.join(env.UNBOUND_DATA, 'run/unwanted.last'));
+        await page.click('#net-details summary');
+        check('network card: closed again', !(await page.$eval('#net-details', (d) => d.open)));
+
         // Unbound runs but cannot resolve on this network (most lookups fail
         // and so does its probe): the redirect is held off, and the page
         // says why until Unbound resolves again.
@@ -213,6 +255,8 @@ function check(name, ok, detail = '') {
         await page.waitForFunction(() => document.getElementById('status-text').textContent === 'Network DNS fallback', null, { timeout: 20000 });
         check('network DNS fallback: amber dot', await page.isVisible('#status-dot.warn'));
         check('network DNS fallback: says blocking still works', (await page.textContent('#status-sub')).includes('Blocking still works'));
+        await page.waitForFunction(() => document.getElementById('net-line').textContent.startsWith("Wi-Fi · network's DNS"), null, { timeout: 25000 });
+        check('network card: the fallback in its line', await page.isVisible('#net-dot.warn'));
         await shot(page, 'network-dns-fallback-light', page.locator('#status-text'));
         // Unbound resolves again; leaving that network is looked at at once.
         fs.writeFileSync(path.join(STATE, 'probe'), '3\n');

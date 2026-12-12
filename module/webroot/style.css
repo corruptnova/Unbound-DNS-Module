@@ -650,3 +650,18 @@ details > summary + * { margin-top: 0; }
 /* --- blocked lookups --------------------------------------------------------- */
 .blk-time { flex: none; width: 4.6em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .blk-count { flex: none; color: var(--md-on-surface-variant); font-variant-numeric: tabular-nums; }
+
+/* --- the Network card ------------------------------------------------------------- */
+#net-card summary h2 { margin: 0; min-width: 0; }
+#net-line { overflow: hidden; text-overflow: ellipsis; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; font-size: 14px; line-height: 20px; }
+.kv dt { color: var(--md-on-surface-variant); }
+.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+#net-notes { display: flex; flex-direction: column; gap: 8px; }
+#net-notes:empty { display: none; }
+.net-check { display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--md-outline-variant); border-radius: 12px; padding: 8px 12px 12px; }
+.net-check p { margin: 0; }
+.checks, .events { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; font-size: 14px; line-height: 20px; }
+.checks li { display: flex; align-items: baseline; gap: 8px; }
+.checks .dot { width: 8px; height: 8px; box-shadow: none; transform: translateY(-1px); }
+.events { margin-top: 4px; font-size: 12px; line-height: 18px; }
