@@ -11,4 +11,11 @@ grep -q -- '--with-libevent="$DEPS"' "$REPO_DIR/scripts/build.sh" && pass || fai
 grep -q 'LIBEVENT' "$REPO_DIR/scripts/update-versions.sh" && pass || fail "update-versions.sh keeps libevent current"
 [ -f "$REPO_DIR/keys/libevent.asc" ] && pass || fail "libevent's release key is pinned"
 
+# Releases attest both published files; each is verified before publishing.
+for wf in release.yml check-updates.yml; do
+    f="$REPO_DIR/.github/workflows/$wf"
+    grep -q 'for f in dist/\*.zip dist/update.json; do' "$f" && grep -q 'gh attestation verify "\$f"' "$f" && pass \
+        || fail "$wf verifies the attestation of the zip and of update.json"
+done
+
 done_testing

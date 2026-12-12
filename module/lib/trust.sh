@@ -149,7 +149,9 @@ ca_info() {
 # or a list update runs (the apply and update locks, taken without waiting
 # as for every restart the supervisor starts on its own; busy means the next
 # pass tries again). A copy that cannot be installed is not logged as done
-# and does not restart anything; the next pass tries again. Returns 0.
+# and does not restart anything; the next pass tries again. An Unbound that
+# started with no copy counts as stale once there is one, and options.conf is
+# written again before the restart when it does not name the copy. Returns 0.
 ca_tick() {
     _ct="$(ca_bundle)" || return 0
     _ct_new=0; cmp -s "$_ct" "$CA_IN_CHROOT" || _ct_new=1
@@ -157,10 +159,17 @@ ca_tick() {
     if [ -s "$RUN/ca.started" ] && [ "$(cksum < "$CA_IN_CHROOT" 2>/dev/null)" != "$(cat "$RUN/ca.started")" ]; then
         _ct_stale=1
     fi
+    # An Unbound that started with no copy (start_unbound then leaves no
+    # ca.started) has read no bundle at all.
+    if [ -s "$CA_IN_CHROOT" ] && [ ! -e "$RUN/ca.started" ] && unbound_running; then
+        _ct_stale=1
+    fi
     [ "$_ct_new" = 1 ] || [ "$_ct_stale" = 1 ] || return 0
     _ct_note="trust: certificate bundle updated"
     _ct_c="$(_ca_counts)" && _ct_note="$_ct_note: $_ct_c"
-    if [ "$(opt RESOLVER)" = recursive ] || ! { unbound_running && ubctl status >/dev/null 2>&1; }; then
+    # Without the locks only when no Unbound runs: one that runs but does not
+    # answer unbound-control for a moment (a reload) is restarted all the same.
+    if [ "$(opt RESOLVER)" = recursive ] || ! unbound_running; then
         if [ "$_ct_new" = 1 ] && install_ca_bundle; then
             log "$_ct_note"
         fi
@@ -173,6 +182,8 @@ ca_tick() {
         return 0
     fi
     [ "$_ct_new" = 1 ] && log "$_ct_note"
+    # options.conf written while there was no copy does not name it.
+    grep -q '^[[:space:]]*tls-cert-bundle:' "$OPTIONS_CONF" 2>/dev/null || write_options_conf
     log "trust: restarting Unbound so DNS-over-TLS uses the new bundle"
     touch "$RUN/restart"
     stop_unbound

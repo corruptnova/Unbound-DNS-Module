@@ -58,9 +58,9 @@ node tests/webui/webui.test.cjs  # the WebUI, in Chromium (Playwright)
   `## Unreleased` in `CHANGELOG.md` first.
 - Both publish jobs (**release** and **check-updates**) attest the zip and
   `update.json` with `actions/attest-build-provenance`, then run
-  `gh attestation verify` on the zip for this repository. If that fails,
-  the job fails and nothing is published. Nothing runs these steps before
-  a release, so after the next one, verify the zip by hand.
+  `gh attestation verify` on each of the two for this repository. If one
+  fails, the job fails and nothing is published. Nothing runs these steps
+  before a release, so after the next one, verify both by hand.
 
 ## How it works
 
@@ -234,7 +234,10 @@ keep the old bundle. The restart takes the `apply` and `update` locks (busy: nex
 saves the cache and has the supervisor start Unbound the normal way, which
 loads it back. `run/ca.started` keeps the `cksum` of the bundle the running
 Unbound started with, so a DNS-over-TLS Unbound that started on an older copy
-(installed under recursive, then switched by a reload) is restarted too.
+(installed under recursive, then switched by a reload) is restarted too;
+one that started with no copy (no `ca.started`) counts as stale once there
+is one. Before the restart, `options.conf` is written again if it lacks the
+`tls-cert-bundle` line (written while there was no copy).
 
 **Files** (all under `/data/adb/unbound`):
 - `settings.conf`, `custom.conf`, `forwarders.list` and `lists/`: what the
