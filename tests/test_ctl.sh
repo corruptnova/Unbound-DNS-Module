@@ -2633,6 +2633,28 @@ release_holder unwanted
 wait_for 15 test -f "$D/log/unbound.log.1" && pass || fail "spoofing: busy: rotated once the lock is free"
 ctl stop >/dev/null 2>&1
 rm -f "$D/log/unbound.log" "$D/log/unbound.log.1"
+# A warning Unbound writes after the last scan but before the log is emptied
+# (copy, then empty) is still found, and kept in the rotated copy.
+rm -f "$D/run/unwanted.pos" "$D/run/unwanted.last" "$D/log/unbound.log.1"
+{ _n=0; while [ "$_n" -lt 9000 ]; do echo "Dec 10 12:00:00 unbound[4242:0] info: ordinary filler line number $_n padding padding"; _n=$((_n + 1)); done; } > "$D/log/unbound.log"
+log_mark="$(wc -l < "$D/log/module.log")"
+(
+    . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/daemon.sh"; . "$MOD/lib/blocked.sh"; . "$MOD/lib/cachesave.sh"
+    # Right after the second scan is when the warning arrives.
+    eval "$(sed -n '/^_unwanted_scan_locked() {/,/^}/p' "$MOD/lib/cachesave.sh" | sed 's/^_unwanted_scan_locked()/_real_scan()/')"
+    _sc=0
+    _unwanted_scan_locked() {
+        _real_scan; _r=$?
+        _sc=$((_sc + 1))
+        [ "$_sc" = 2 ] && ub_warn
+        return "$_r"
+    }
+    rotate_logs
+)
+grep -q 'unwanted reply total reached threshold' "$D/log/unbound.log.1" && pass || fail "spoofing: a late warning: kept in the rotated copy"
+new_log_has "emptied its cache after a flood of unwanted replies" && pass || fail "spoofing: a late warning: found"
+case "$(cat "$D/run/unwanted.last" 2>/dev/null)" in ''|*[!0-9]*) fail "spoofing: a late warning: the time kept" ;; *) pass ;; esac
+rm -f "$D/log/unbound.log" "$D/log/unbound.log.1" "$D/run/unwanted.pos"
 # The troubleshooting report.
 assert_contains "diag: spoofing defence" "spoofing defence: Unbound emptied its cache after a flood of unwanted replies" "$(ctl diag)"
 ctl stop >/dev/null 2>&1
@@ -2641,10 +2663,13 @@ rm -f "$D/log/unbound.log" "$D/log/unbound.log.1"
 # supervisor starts; one a live process is writing stays.
 sh -c 'exit 0' & _dead=$!; wait "$_dead"
 : > "$D/run/cache.dump.tmp.$_dead"; : > "$D/run/cache.dump.tmp.$$"
+: > "$D/run/unwanted.tmp.$_dead"; : > "$D/run/unwanted.tmp.$$"
 cache_up
 [ ! -e "$D/run/cache.dump.tmp.$_dead" ] && pass || fail "a cut-short save's leftover deleted"
 [ -e "$D/run/cache.dump.tmp.$$" ] && pass || fail "a save under way left alone"
-rm -f "$D/run/cache.dump.tmp.$$"
+[ ! -e "$D/run/unwanted.tmp.$_dead" ] && pass || fail "a cut-short spoofing scan's leftover deleted"
+[ -e "$D/run/unwanted.tmp.$$" ] && pass || fail "a spoofing scan under way left alone"
+rm -f "$D/run/cache.dump.tmp.$$" "$D/run/unwanted.tmp.$$"
 ctl stop >/dev/null
 # A start that fails leaves no mark of an earlier Unbound: one that gets
 # its pid later (pids repeat across reboots) must not save before loading.
@@ -3066,7 +3091,7 @@ store "$F" 0; store "$G" 0; store "$J" 0; store "$K" 0; store "$L" 0; store "$M"
 ctl_stop_trust() { tctl stop >/dev/null 2>&1; }
 tdaemon() {
     log_mark="$(wc -l < "$D/log/module.log")"
-    UNBOUND_CA_BUNDLE='' UNBOUND_CA_STORES="$TMP/nostore $CS" UNBOUND_MISC_USER="$MU" UNBOUND_POLL=1 UNBOUND_MAINT=2 UNBOUND_CACHE_SAVE=1 \
+    UNBOUND_CA_BUNDLE='' UNBOUND_CA_STORES="${TSTORES:-$TMP/nostore $CS}" UNBOUND_MISC_USER="$MU" UNBOUND_POLL=1 UNBOUND_MAINT=2 UNBOUND_CACHE_SAVE=1 \
         sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
     { wait_for 10 new_log_has "unbound: running" && wait_for 10 jump_present; } || fail "trust: the supervisor is up"
 }
@@ -3163,6 +3188,41 @@ wait_for 10 jump_present
 assert_eq "trust: the new start's bundle is the copy" "$(cksum < "$D/ca.pem")" "$(cat "$D/run/ca.started" 2>/dev/null)"
 sleep 4
 assert_eq "trust: switched to DoT: still one restart" "$((s5 + 1))" "$(starts)"
+
+# An Unbound that started with no copy at all (Android's store not found
+# yet), under the recursive resolver: once the store is there and the copy
+# installed, a switch to DNS-over-TLS by a reload is followed by one restart.
+LATER="$TMP/later-store"
+nocopy_daemon() {    # RESOLVER: a supervisor started with no store and no copy
+    ctl_stop_trust; wait_for 10 daemon_gone
+    tctl settings-apply "RESOLVER=$1" >/dev/null
+    rm -rf "$LATER"; mkdir -p "$LATER"
+    rm -f "$D/ca.pem" "$D/run/ca.pem" "$D/run/ca.stamp" "$D/run/ca.started"
+    TSTORES="$LATER" tdaemon
+}
+nocopy_daemon recursive
+[ ! -e "$D/run/ca.started" ] && [ ! -e "$D/ca.pem" ] && pass || fail "trust: no store: the start read no bundle"
+cp "$CS"/* "$LATER/"
+wait_for 10 test -s "$D/ca.pem" && pass || fail "trust: no store: the copy installed once the store is there"
+wait_for 10 jump_present
+log_mark="$(wc -l < "$D/log/module.log")"; s9="$(starts)"
+tctl settings-apply RESOLVER=quad9 >/dev/null
+wait_for 20 eval '[ "$(starts)" = "$((s9 + 1))" ]' && pass || fail "trust: started without a copy, switched to DoT: Unbound restarted"
+wait_for 10 jump_present
+assert_eq "trust: started without a copy: now started with it" "$(cksum < "$D/ca.pem")" "$(cat "$D/run/ca.started" 2>/dev/null)"
+
+# The same with DNS-over-TLS from the start: options.conf, written while
+# there was no copy, has no tls-cert-bundle line; the restart for the copy
+# writes it first, or DNS-over-TLS could not check any certificate.
+nocopy_daemon quad9
+assert_not_contains "trust: no copy: options.conf without the bundle (test setup)" "tls-cert-bundle" "$(cat "$D/options.conf")"
+s10="$(starts)"
+cp "$CS"/* "$LATER/"
+wait_for 20 eval '[ "$(starts)" = "$((s10 + 1))" ]' && pass || fail "trust: copy installed: Unbound restarted"
+assert_contains "trust: copy installed: options.conf names the bundle" "tls-cert-bundle: \"$D/ca.pem\"" "$(cat "$D/options.conf")"
+wait_for 10 jump_present
+ctl_stop_trust; wait_for 10 daemon_gone
+tdaemon
 
 # Unbound down: the copy is installed, no reload.
 cp "$D/custom.conf" "$TMP/custom.keep"; echo "BROKEN" >> "$D/custom.conf"

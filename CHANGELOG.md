@@ -9,6 +9,10 @@ user; the how and why belong in the commit message.
 - New setting, Hide server name (Settings → Resolver): for networks that block encrypted DNS by the server's name. The certificate is still checked. Works with Cloudflare and Quad9, not ControlD.
 - When encrypted DNS cannot resolve on a network, the notice now says the network may be blocking it, and suggests Hide server name or Recursive.
 - A Network card on the main page: one line saying what matters (collapsed by default); open, it shows the network, what Unbound asks right now, recent events, and an encrypted DNS check that tells you why encrypted DNS fails (blocked port, blocked server name, intercepted connections or a wrong clock), with a button for Hide server name when it helps. It also flags a likely cache poisoning attempt.
+- Fix: switching from Recursive to an encrypted resolver could leave DNS-over-TLS failing certificate checks until the next restart, when Unbound had started before the phone's certificates were copied.
+- Fix: a spoofing warning Unbound logged at the moment its log was rotated could be missed, so a saved cache from before the flood could come back.
+- Leftovers of interrupted spoofing scans are cleaned up at start.
+- Releases verify the attestation of update.json as well as the zip.
 
 ## v1.26.3-r2
 

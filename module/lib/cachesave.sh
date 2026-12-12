@@ -148,6 +148,16 @@ unwanted_scan() {
     return "$_uwq"
 }
 
+# unwanted_found FILE: FILE ("-": stdin) has Unbound's warning; then the
+# saved cache goes, and it is logged and its time kept. 0 when it was there.
+unwanted_found() {
+    grep -qF 'unwanted reply total reached threshold' "$1" || return 1
+    cache_forget
+    log "unbound: emptied its cache after a flood of unwanted replies, a sign of a spoofing attempt; the saved copy is deleted too"
+    now > "$UNWANTED_LAST"
+    return 0
+}
+
 # _unwanted_scan_locked: the same for a caller that holds the unwanted lock
 # (the lock is not re-entrant). 0 when it found the warning, else 1.
 _unwanted_scan_locked() {
@@ -164,10 +174,7 @@ _unwanted_scan_locked() {
         _uwc="$(wc -c < "$_uwf")"
         if [ -z "$(tail -c 1 "$_uwf")" ]; then _uwk="$_uwc"
         else _uwk="$((_uwc - $(tail -n 1 "$_uwf" | wc -c)))"; fi
-        if [ "$_uwk" -gt 0 ] && head -c "$_uwk" "$_uwf" | grep -qF 'unwanted reply total reached threshold'; then
-            cache_forget
-            log "unbound: emptied its cache after a flood of unwanted replies, a sign of a spoofing attempt; the saved copy is deleted too"
-            now > "$UNWANTED_LAST"
+        if [ "$_uwk" -gt 0 ] && head -c "$_uwk" "$_uwf" | unwanted_found -; then
             _uwr=0
         fi
         rm -f "$_uwf"
@@ -194,11 +201,11 @@ cache_forget() {
     return 0
 }
 
-# cache_leftovers: at the supervisor's start, the files of saves and loads
-# cut short (the phone shut down meanwhile) go; one a live process is
-# writing stays.
+# cache_leftovers: at the supervisor's start, the files of saves, loads and
+# spoofing scans cut short (the phone shut down meanwhile) go; one a live
+# process is writing stays.
 cache_leftovers() {
-    for _clf in "$CACHE_DUMP".tmp.*; do
+    for _clf in "$CACHE_DUMP".tmp.* "$RUN"/unwanted.tmp.*; do
         [ -e "$_clf" ] || continue
         alive "${_clf##*.}" || rm -f "$_clf"
     done

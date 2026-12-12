@@ -785,10 +785,20 @@ rotate_logs() {
         _unwanted_scan_locked
         if ublog_filter < "$UBLOG" > "$UBLOG.1.tmp" && mv -f "$UBLOG.1.tmp" "$UBLOG.1"; then
             _unwanted_scan_locked
+            # What Unbound wrote after that scan is taken just before the
+            # emptying, scanned, and kept in the copy.
+            _rl_p="$(cat "$UNWANTED_POS" 2>/dev/null)"
+            case "$_rl_p" in ''|*[!0-9]*) _rl_p=0 ;; esac
+            tail -c +"$((_rl_p + 1))" "$UBLOG" > "$RUN/ublog.tail" 2>/dev/null
             if : > "$UBLOG"; then
                 _blocked_setpos 0
                 unwanted_setpos 0
+                if [ -s "$RUN/ublog.tail" ]; then
+                    ublog_filter < "$RUN/ublog.tail" >> "$UBLOG.1"
+                    unwanted_found "$RUN/ublog.tail" || :
+                fi
             fi
+            rm -f "$RUN/ublog.tail"
         fi
         unlock unwanted
         unlock blocked
