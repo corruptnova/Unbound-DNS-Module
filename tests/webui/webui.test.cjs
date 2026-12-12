@@ -285,8 +285,11 @@ function check(name, ok, detail = '') {
         check('settings page loads current resolver', (await page.inputValue('input[name=RESOLVER]:checked')) === 'recursive');
         check('apply bar hidden without changes', await page.isHidden('#apply-bar'));
         check('falling back to the network\'s DNS is on by default', await page.isChecked('input[name=NETWORK_FALLBACK]'));
+        check('hide server name off by default', !(await page.isChecked('input[name=HIDE_SNI]')));
+        check('hide server name unavailable with recursive', await page.isDisabled('input[name=HIDE_SNI]'));
         await page.check('input[name=RESOLVER][value=quad9]');
         check('apply bar appears on change', await page.isVisible('#apply-bar'));
+        check('hide server name available with an encrypted resolver', await page.isEnabled('input[name=HIDE_SNI]'));
         await shot(page, `settings-apply-${scheme}`);
         // Settings apply with a reload: Unbound keeps running, and its cache.
         const ubPid = () => fs.readFileSync(path.join(STATE, 'unbound.pid'), 'utf8').trim();

@@ -931,6 +931,21 @@ out="$(ctl settings-apply PREFETCH=0)"
 assert_contains "a setting applies while the redirect is held off" '"applied":true' "$out"
 assert_contains "setting kept" '"PREFETCH":"0"' "$(ctl settings | grep -o '"settings":{[^}]*}')"
 bypassed && pass || fail "still held off with the new Unbound"
+# Why it cannot resolve depends on the upstream: recursive needs DNS to any
+# server, DNS-over-TLS can be blocked on its own (by port or server name).
+st="$(ctl status)"
+assert_contains "recursive: the network may allow only its own DNS servers" "only to its own servers" "$st"
+assert_not_contains "recursive: encrypted DNS not blamed" "encrypted DNS" "$st"
+ctl settings-apply RESOLVER=quad9 >/dev/null
+wait_for 10 sh -c "sh '$MOD/ctl.sh' status | grep -q 'the network may block encrypted DNS'" && pass \
+    || fail "encrypted: the network may block encrypted DNS: $(ctl status)"
+assert_contains "encrypted: hiding the server name suggested" "Hide server name" "$(ctl status)"
+ctl settings-apply HIDE_SNI=1 >/dev/null
+wait_for 10 sh -c "! sh '$MOD/ctl.sh' status | grep -q 'Hide server name'" && pass \
+    || fail "server name hidden: not suggested again: $(ctl status)"
+assert_contains "server name hidden: recursive suggested" "choosing Recursive" "$(ctl status)"
+ctl settings-apply RESOLVER=recursive HIDE_SNI=0 >/dev/null
+bypassed && pass || fail "still held off after the resolver changes"
 # Falling back off: the redirect comes back, and the failure is reported.
 out="$(ctl settings-apply NETWORK_FALLBACK=0)"
 assert_contains "falling back can be turned off" '"applied":true' "$out"
@@ -1957,6 +1972,7 @@ rm -f "$STUB_STATE/iptables.nostring" "$STUB_STATE/ip6tables.nostring"
 json="$(ctl settings)"
 assert_json "settings json" "$json"
 assert_contains "default resolver" '"RESOLVER":"recursive"' "$json"
+assert_contains "server name sent by default" '"HIDE_SNI":"0"' "$json"
 assert_contains "anchor keys listed" '"id":20326' "$json"
 before_settings="$(cat "$D/settings.conf")"
 for bad in "RESOLVER=mullvad" "CACHE_SIZE=huge" "THREADS=9" "THREADS=1;id" "CACHE_MIN_TTL=-1" \
@@ -1981,6 +1997,15 @@ assert_contains "quad9 ipv6 server" 'forward-addr: 2620:fe::fe@853#dns.quad9.net
 assert_contains "ca bundle in chroot" "tls-cert-bundle: \"$D/ca.pem\"" "$opts"
 [ -s "$D/ca.pem" ] && pass || fail "ca.pem installed"
 assert_contains "status shows resolver" '"resolver":"quad9"' "$(ctl status)"
+assert_not_contains "server name sent by default" 'tls-use-sni' "$opts"
+assert_contains "hide server name: saved" '"applied":false' "$(ctl settings-apply HIDE_SNI=1)"
+assert_contains "hide server name: not sent" 'tls-use-sni: no' "$(cat "$D/options.conf")"
+assert_contains "hide server name: the certificate is still checked" 'forward-addr: 9.9.9.9@853#dns.quad9.net' "$(cat "$D/options.conf")"
+ctl settings-apply RESOLVER=recursive >/dev/null
+assert_not_contains "hide server name: nothing to hide when recursive" 'tls-use-sni' "$(cat "$D/options.conf")"
+ctl settings-apply RESOLVER=quad9 HIDE_SNI=0 >/dev/null
+assert_not_contains "hide server name off: sent again" 'tls-use-sni' "$(cat "$D/options.conf")"
+assert_fails "hide server name: only 0 or 1" ctl settings-apply HIDE_SNI=yes
 ctl settings-apply RESOLVER=controld >/dev/null
 assert_contains "controld server" 'forward-addr: 76.76.2.0@853#p0.freedns.controld.com' "$(cat "$D/options.conf")"
 ctl settings-apply RESOLVER=cloudflare >/dev/null

@@ -593,7 +593,18 @@ health_network() {
     [ "$_nd_none" != 1 ]
 }
 
-HEALTH_WHY="the network may let DNS through only to its own servers, or the phone's clock may be wrong"
+# health_why: the likely causes, for the upstream in use. DNS-over-TLS can be
+# blocked on its own (port 853, or the server's name in the TLS hello) where
+# plain DNS gets through, so Recursive is suggested then.
+health_why() {
+    if [ "$(opt RESOLVER)" = recursive ]; then
+        echo "the network may let DNS through only to its own servers, or the phone's clock may be wrong"
+    elif [ "$(opt HIDE_SNI)" = 1 ]; then
+        echo "the network may block encrypted DNS, or the phone's clock may be wrong; choosing Recursive in Settings may help"
+    else
+        echo "the network may block encrypted DNS, or the phone's clock may be wrong; turning on Hide server name in Settings, or choosing Recursive, may help"
+    fi
+}
 
 # health_report: Unbound cannot resolve. As NETWORK_FALLBACK says now (it
 # may have changed meanwhile): Unbound forwards to the network's DNS
@@ -631,7 +642,7 @@ health_report() {
         _h_said=""
         # What failed before does not count again.
         ub_counters && { _h_m="$_uc_m"; _h_f="$_uc_f"; _h_e="$_uc_e"; }
-        _hm="Unbound cannot resolve names on this network ($HEALTH_WHY), so the network's DNS servers answer. Blocking still works, but DNSSEC is off and the network sees your lookups."
+        _hm="Unbound cannot resolve names on this network ($(health_why)), so the network's DNS servers answer. Blocking still works, but DNSSEC is off and the network sees your lookups."
     elif [ "$(opt NETWORK_FALLBACK)" = 1 ]; then
         netdns_end
         echo "$_child" > "$RUN/bypass"
@@ -639,11 +650,11 @@ health_report() {
             log "health: $_hr_why; redirect held off"
             _h_said="$_hr_why"
         fi
-        _hm="Unbound cannot resolve names on this network ($HEALTH_WHY), so apps use the network's DNS, without blocking, until it can again."
+        _hm="Unbound cannot resolve names on this network ($(health_why)), so apps use the network's DNS, without blocking, until it can again."
     else
         netdns_end
         rm -f "$RUN/bypass"
-        _hm="Unbound cannot resolve names on this network ($HEALTH_WHY). DNS fails until it can again, as falling back to the network's DNS is off in Settings."
+        _hm="Unbound cannot resolve names on this network ($(health_why)). DNS fails until it can again, as falling back to the network's DNS is off in Settings."
     fi
     if [ "$(cat "$RUN/health.error" 2>/dev/null)" != "$_hm" ]; then
         printf '%s\n' "$_hm" > "$RUN/health.error"

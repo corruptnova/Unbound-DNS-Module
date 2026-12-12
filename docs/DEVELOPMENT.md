@@ -123,7 +123,19 @@ short-lived "test" Unbound on port 5336 checks from time to time whether
 the main one could resolve on its own again. If the network's servers fail
 too, the redirect is held off, so apps use the network's DNS without
 blocking. With the fallback setting off, DNS fails on such a network until
-Unbound can resolve.
+Unbound can resolve. The reason shown (`health_why`) depends on the
+resolver: with DNS-over-TLS it says the network may block encrypted DNS.
+
+**Hide server name.** Some networks let port 853 through but cut any TLS
+connection whose hello names a known DNS server (SNI). `HIDE_SNI=1` writes
+`tls-use-sni: no` to `options.conf` (encrypted resolvers only). Unbound
+still checks the certificate against the name after `#`. Cloudflare and
+Quad9 present a valid certificate without SNI; ControlD refuses the
+connection, and NextDNS-style servers that pick the account by name fail.
+To check a network by hand, as root (exit 35 means the name was cut off):
+`$BIN/dropexec run 3003 3003 3003 $BIN/curl -sk -o /dev/null
+--connect-to dns.quad9.net:853:9.9.9.9:853 https://dns.quad9.net:853/`,
+then the same with `example.com` as the name.
 
 **Local network names.** With `LOCAL_NAMES=1`, on Wi-Fi or Ethernet (not
 VPN), the supervisor sends the local zones (`lan.`, `home.arpa.`,
