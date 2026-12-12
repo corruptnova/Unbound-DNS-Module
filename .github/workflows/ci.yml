@@ -3,18 +3,29 @@ name: ci
 on:
   # Not main: what reaches it has passed here on its branch, and a release
   # (or the daily update check) builds and tests it again before publishing.
+  # No pull_request trigger: a pull request from a branch of this repository
+  # shows the push's checks, and a second trigger only added a skipped run
+  # per push. A pull request from a fork gets no run.
   push:
     branches-ignore: [main]
-  pull_request:
+    # Docs alone change nothing that is built or tested. CHANGELOG.md and
+    # keys/README.md are read by package.sh and test_signatures.sh.
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+      - 'LICENSE'
   workflow_dispatch:
+
+# A new push to a branch cancels that branch's run still in progress: only
+# the newest commit's result counts. release.yml and check-updates.yml have
+# no such group, so a publish is never cancelled.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
   build:
-    # A pull request from a branch of this repository was already built by
-    # the push (its checks show on the pull request): only one from a fork
-    # needs a run of its own.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     uses: ./.github/workflows/build.yml
