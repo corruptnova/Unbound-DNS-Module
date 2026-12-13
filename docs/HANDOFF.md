@@ -1,26 +1,26 @@
 # Handoff: state of the work, and what is left
 
-Updated 2026-12-11 for the next agent working on this repository. It covers
-the working sessions of 2026-12-02 to 2026-12-11. Read the README for what
+Updated 2026-12-13 for the next agent working on this repository. It covers
+the working sessions of 2026-12-02 to 2026-12-13. Read the README for what
 the module does and `docs/DEVELOPMENT.md` for how it is built and how it
 works; this file is about where things stand.
 
 ## Where things stand
 
-- **main** is at `52e6916` (PR #17). `versions.env` names **v1.26.3-r2**
-  (`MODULE_REVISION=2`), and `CHANGELOG.md`'s `## v1.26.3-r2` holds its
-  notes: the four hardening notes (PR #14), the local-names recheck fix
-  (PR #16) and the libevent build (PR #17). There is no `## Unreleased`
-  section until the next change.
-- The latest published release is **v1.26.3-r1** (2026-12-09), the
-  automatic upstream update (Unbound 1.26.2 -> 1.26.3, curl 8.23.0 ->
-  8.24.0). Before that: **v1.26.2-r18** (2026-12-08, local network names,
-  PR #13) and **r17** (2026-12-07, the Blocked lookups page and its tile).
-- r2 is released with the `release` workflow once this handoff's PR is
-  merged. If that has not happened, the daily `check-updates` run
-  (04:17 UTC) publishes it by itself, because `versions.env` names a
-  version with no release.
-- **Branches:** every `claude/*` branch on the remote is fully merged.
+- **main** is at `f7f9643` (PR #29). `versions.env` names **v1.26.3-r3**
+  (`MODULE_REVISION=3`), which is released. `CHANGELOG.md`'s
+  `## Unreleased` holds four lines for the next release: hot install
+  (PR #27), the two fixes of PR #28 and the clock note of PR #29. No
+  release is planned; the owner decides when.
+- The latest published release is **v1.26.3-r3** (2026-12-12, the
+  `release` workflow): Hide server name, the Network card and the review
+  fixes of PRs #21 to #23. Before that: **v1.26.3-r2** (2026-12-11:
+  hardening, the local-names recheck, libevent), **v1.26.3-r1**
+  (2026-12-09, the automatic upstream update: Unbound 1.26.2 -> 1.26.3,
+  curl 8.23.0 -> 8.24.0) and **v1.26.2-r18** (2026-12-08, local network
+  names).
+- **Branches:** every `claude/*` branch on the remote (17 on 2026-12-13)
+  is fully merged.
 - No scheduled tasks are left running.
 
 ## What was done
@@ -157,6 +157,51 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     signature is checked against `keys/libevent.asc`; `tests/test_build.sh`
     is new. Its CHANGELOG line was moved into `## v1.26.3-r2`, which had
     not been published yet.
+31. **Release r2** (2026-12-11, `release` workflow on main after PR #18,
+    the handoff update `540b3e3`).
+32. **Tests on any `sh`** (PR #19, `f4706d7`): the fake update-lock holder
+    in `test_ctl.sh` ends with `; :`, so bash and newer dash, which exec the
+    last command of `sh -c`, keep it a shell named `ctl.sh`.
+33. **Emulator waits for Wi-Fi** (PR #20, `fec7ce9`): the local names
+    stage turns Wi-Fi on and waits up to 60 s. It is skipped only when
+    Android itself says the default network is not Wi-Fi (tightened in
+    PR #23); Android on Wi-Fi with the module saying otherwise fails.
+34. **Hide server name** (PR #21, `bb2f648`): setting `HIDE_SNI` (default
+    0) writes `tls-use-sni: no` for an encrypted resolver; the certificate
+    is still checked. `health_why` in `daemon.sh` says the network may block
+    encrypted DNS and suggests this or Recursive.
+35. **Network card** (PR #22, `89cb1e6`; design
+    `2026-12-12-network-card-design.md`): `ctl.sh network` and `netcheck`
+    (`module/lib/netcheck.sh`), a collapsed card on the main page. The
+    supervisor starts a check (`netcheck_start`) when an encrypted resolver
+    cannot resolve. Tests: `tests/test_netcheck.sh`.
+36. **Review fixes** (PR #23, `352b347`), from a review of PRs #14 to #20:
+    an Unbound started with no CA copy counts as stale for DNS-over-TLS,
+    and options.conf is written again before that restart; the rotation
+    keeps and scans the tail of the log written after its last scan; scan
+    temp files are cleaned at start; releases verify `update.json`'s
+    attestation too.
+37. **Release r3** (PR #24, `7c137f2`; published 2026-12-12 by `release`).
+38. **CI** (PR #26, `78c1181`): see "CI and releases" below.
+39. **Hot install** (PR #27, `c27cf14`; design and plan
+    `2026-12-12-hot-install*`): on KernelSU, KernelSU-Next and FinaSU
+    (`KSU_HAS_HOT_INSTALL`), `customize.sh` asks for a hot install and
+    `hotinstall.sh` runs `ctl.sh takeover`: it stops the old supervisor
+    (`kill -9` after 60 s), cleans up with `all_down`, and starts this
+    version's. Magisk and APatch still need a reboot. The emulator cannot
+    run it; the owner confirmed it works on a Pixel 10 with FinaSU
+    (2026-12-13).
+40. **WebUI test wait** (PR #25, `9b44cf9`): the test waits for the Network
+    card to save its open state before reloading (it failed five CI runs).
+41. **Review fixes 2** (PR #28, `d997fdd`), from a review of PRs #19 to
+    #27: with no CA bundle the network check still sends the name but
+    checks no certificate (`ca=0`, `"certs":false`, said in its text)
+    instead of blaming the network; its handshakes offer no ALPN; blocked
+    lookups logged during a rotation are counted once (a second fold, then
+    the tail past it; `_blocked_count` split out of `_blocked_fold`).
+42. **Clock note** (PR #29, `f7f9643`): every check reads the time from
+    https://1.1.1.1/, whatever the resolver. The owner chose to keep it and
+    say so: the card now does, under the check's title.
 
 ## What is left
 
@@ -173,7 +218,8 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 ### After the r3 release
 
 - r3 is the first release whose publish job verifies the attestation of
-  `update.json` as well as the zip. Check both by hand once:
+  `update.json` as well as the zip, and it passed (release run
+  48975806517). A check by hand from outside GitHub is still not recorded:
   `gh attestation verify unbound-dns-v1.26.3-r3.zip --repo corruptnova/Unbound-DNS-Module`
   and the same for `update.json`.
 
@@ -182,6 +228,30 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 - The restart path's longer `apply_timeout` while DNS is held off is
   untested.
 - The fallback settings test checks the redirect only at the end.
+- Hot install (`hotinstall.sh`, `ctl.sh takeover`) runs only in the stubbed
+  tests: the emulator has no KernelSU. A change to it needs the owner's
+  phone.
+
+### Open, not looked into further
+
+- One CI failure is unexplained: "local names: a reload before a lift: off
+  first" (run 48826543838, PR #18's branch, 2026-12-11). Its 10 s wait for
+  the zones to be undone timed out; it passed in every run since.
+  `test_ctl.sh` prints no module log on a failure, so the log does not say
+  whether the runner was slow or the order wrong.
+- The emulator's Action button check failed once (run 48024669141,
+  2026-12-08) although the redirect did go off; the re-run passed. The
+  check now prints what `action.sh` said (`3a8c5c5`); it has not failed
+  since.
+- `setting_set` (`common.sh`) reads, changes and replaces `settings.conf`
+  without a lock: two commands writing settings at the same moment can
+  lose one change. No failure seen.
+- Local names say "off (mobile data)" for any default network that is not
+  Wi-Fi, Ethernet or a VPN, also one whose `dumpsys` line was not read.
+- DNS-over-TLS with no CA bundle fails closed: checked 2026-12-13 with
+  Unbound 1.19.2 against a self-signed server, which it refused with and
+  without `tls-cert-bundle`. So a phone with no bundle gets failing
+  DNS-over-TLS, never unchecked.
 
 ### Review findings, fixed
 
@@ -275,10 +345,12 @@ as new:
   after Clear or after switching the recording off (rotation counts and
   filters them out of the copy, `unbound.log.1`).
 - Rotation folds, copies and empties `unbound.log` under the `blocked`
-  lock, so no other fold or position change comes in between; Unbound
-  itself does not take that lock, so lines it writes between the copy and
-  the emptying are lost, as before this feature. If the lock stays busy
-  for 10 s, the rotation waits for the next check.
+  lock, so no other fold or position change comes in between. Unbound
+  itself does not take that lock: what it writes after the last scan is
+  taken as a tail just before the emptying, then scanned, kept in the copy
+  and its blocked lookups counted (PRs #23, #28). Only what it writes
+  between taking that tail and the emptying is lost. If the lock stays
+  busy for 10 s, the rotation waits for the next check.
 
 ### Hardening (PR #14, merged 2026-12-11; ships in r2)
 
@@ -367,31 +439,29 @@ What the builder confirmed:
 Review notes left for later. The final whole-branch review triaged each
 of these as safe to leave; none changes what a user gets in practice:
 
-- Spoofing scan: its temp file (`run/unwanted.tmp.<pid>`) is not cleaned by
-  `cache_leftovers` after a shutdown mid-scan; the new-bytes logic repeats
-  `_blocked_fold`'s; it forks a few times per pass even when the log has
-  not grown; lines Unbound writes between the rotation's second scan and
-  the emptying are neither copied nor scanned (milliseconds).
+- Spoofing scan: the new-bytes logic repeats `_blocked_fold`'s; it forks a
+  few times per pass even when the log has not grown. (Its temp file left
+  by a shutdown mid-scan, and the lines written between the rotation's
+  second scan and the emptying, were fixed in PR #23.)
 - Wording and diag: with `CACHE_KEEP=0` the trip line still says "the saved
   copy is deleted too"; a busy start logs "not loaded" even when there is
   no dump; `run/unwanted.last` is not written in one step (a diag line can
   blank for a moment); the `cache_save`/`cache_load` doc comments predate
   the scan.
-- Blocked tally: `_blocked_fold` runs before the rotation's lock wait, so
-  blocked lines written in that window are not counted.
-- Trust store: an Unbound started with no chroot copy removes
-  `run/ca.started`, so a later switch to DNS-over-TLS by a reload gives no
-  restart (needs a phone with no system CA store); the DER writes of the
-  removed copies are not checked on a full /data (the bundle write fails
-  first and keeps the old bundle); `cksum < missing file` prints a shell
-  error into the supervisor's stderr (/dev/null).
+- Blocked tally: fixed in PR #28 (the rotation folds again just before
+  emptying the log, and counts the tail it keeps).
+- Trust store: the DER writes of the removed copies are not checked on a
+  full /data (the bundle write fails first and keeps the old bundle);
+  `cksum < missing file` prints a shell error into the supervisor's stderr
+  (/dev/null). (An Unbound started with no chroot copy getting no restart
+  for DNS-over-TLS was fixed in PR #23.)
 - Limits: the dropexec comment says "256 MiB of data (heap)", though since
   Linux 4.7 `RLIMIT_DATA` also counts private writable mappings;
   `limit()` dies with "setrlimit" without naming which limit.
 - Releases: verify runs right after attest, so a lagging attestation API
   would fail that day's release visibly (retried the next day);
   `gh attestation verify` could add `--signer-workflow`; the attest step has
-  no `name:`.
+  no `name:`. (Verifying `update.json` too was added in PR #23.)
 - Tests: the list-update pickup test does not pin who rebuilt the bundle;
   the "cache: 7 answers kept" check could match the daemon's first start;
   the live test's skip note still says "reload"; no test for a non-numeric
@@ -438,14 +508,15 @@ shellcheck -S warning -s dash -x module/ctl.sh module/lib/*.sh module/service.sh
 shellcheck -S warning -x -P scripts scripts/*.sh tests/emulator/smoke.sh
 ```
 
-Counts on CI for main (2026-12-09, v1.26.3-r1): blocklist 21, cacheage 8,
-ctl 964, dropexec 82, install 29, signatures 9, live Unbound 70 (fewer
-where loopback has no `::1`), and the WebUI test passes.
+Counts on CI (PR #28's last commit, 2026-12-13): blocklist 21, build 7,
+cacheage 8, ctl 1113, dropexec 88, install 39, netcheck 61, signatures 10,
+live Unbound 74 (fewer where loopback has no `::1`), and the WebUI test
+passes. Every job passed, the emulator included; PR #29 too.
 
-Counts on the hardening branch (last full runs): blocklist 21, cacheage 8,
-ctl 1063, dropexec 88, install 29, signatures 9, live Unbound 69, and the
-WebUI test passes. CI on the branch's last commit passed every job,
-including the emulator (2026-12-10).
+- The shell tests expect root (CI runs them with `sudo`). As another user
+  about 39 `test_ctl.sh` checks fail on file owners (Unbound's uid 3003)
+  and on the supervisor starting; compare against a run of the old code
+  rather than reading those as new failures.
 
 - `tests/stubs/` fakes Android tools and the module's binaries
   (`tests/stubs/bin/unbound`, `unbound-control`, `dropexec`, `curl`). They
@@ -466,10 +537,15 @@ including the emulator (2026-12-10).
 
 ### CI and releases
 
-- `ci` (push to any branch but main, PRs from forks, manual) calls
-  `build.yml`: versions, test, builds for three ABIs, package, emulator.
-  About 40 min. A merge commit on main gets no run of its own; a release
-  builds and tests main again before publishing.
+- `ci` (push to any branch but main, manual) calls `build.yml`: versions,
+  test, builds for three ABIs, package, emulator. About 40 min. A merge
+  commit on main gets no run of its own; a release builds and tests main
+  again before publishing. Since PR #26: no `pull_request` trigger (a PR
+  from a branch here shows the push's checks; a PR from a fork gets no
+  run), a new push cancels the branch's run still in progress
+  (`concurrency`), and a push that changes only `docs/**`, `README.md` or
+  `LICENSE` gets no run. `release` and `check-updates` are never
+  cancelled.
 - `check-updates` (daily, main only) pins new upstream versions whose
   signatures check out, then builds and publishes. It publishes whenever
   `versions.env` names a version that has no release yet, also with no
@@ -492,10 +568,17 @@ including the emulator (2026-12-10).
 ### The owner's preferences seen so far
 
 - Open a PR, merge or release only when asked. They usually merge PRs
-  themselves (#6 to #13); they asked for r14 to be merged and released in
+  themselves (#6 to #29); they asked for r14 to be merged and released in
   one go, for r16 to be released straight from main, and for r17's bump to
   ride in its PR and be released once they merged it. They bumped and
   released r18 themselves.
+- PRs #28 and #29 were made in the owner's own checkout on their computer,
+  at their request, and pushed from there. That machine has no git
+  identity set, so those commits were made as
+  `corruptnova <1899147+corruptnova@users.noreply.github.com>` for each
+  commit only (`git -c user.name=... -c user.email=...`), at the owner's
+  word, without changing their git settings.
+- They test on a Pixel 10 with FinaSU (hot install confirmed there).
 - Plain, short wording in user-facing text. Changelog entries are one or
   two lines about what changed for the user; the how and why go in the
   commit message.
@@ -528,7 +611,12 @@ including the emulator (2026-12-10).
   reason when off) and `localnames.reload`. Hardening adds `unwanted.pos`
   and `unwanted.last` (the spoofing-flood scan of `log/unbound.log`), and
   `ca.stamp`, `ca.info`, `ca.unmatched`, `ca.started` and `trust.lock` (the
-  trust store bundle; see "Hardening" above).
+  trust store bundle; see "Hardening" above). The Network card adds
+  `netcheck` (the last check: `key=value` lines with `ca=`, one `server=`
+  line per server; `netcheck.sh`).
+- After a hot install, `ctl.sh takeover` replaces the running supervisor
+  of the old version with this one's (`hotinstall.sh`, run by the root
+  manager); `service.sh` still starts it at every boot.
 - Switching upstream at runtime: `upstream_network` =
   `forward_add +i . ADDRS` + `set_option val-permissive-mode: yes`;
   `upstream_restore` = `forward_remove +i .` (recursive) or
@@ -544,6 +632,8 @@ including the emulator (2026-12-10).
   `module/lib/localnames.sh` (`forward_add` for the local zones, Unbound's
   own `home.arpa.` and private reverse zones lifted meanwhile), also
   without a reload; see "Local network names" in `docs/DEVELOPMENT.md`.
+  `HIDE_SNI` (default 0) writes `tls-use-sni: no` for an encrypted
+  resolver (a reload applies it; the WebUI greys it out under Recursive).
 - Blocklists: `module/lib/blocklist.awk` parses any list format to
   `B`/`A` lines; `lists_merge` (`module/lib/lists.sh`) and
   `module/lib/merge.awk` dedupe across lists, drop subdomains of blocked
