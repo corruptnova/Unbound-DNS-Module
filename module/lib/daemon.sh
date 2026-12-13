@@ -1154,7 +1154,9 @@ daemon_main() {
                 elif redirect_missing "$_scope"; then
                     redirect_repair || _applied=0
                 fi
-                [ "$_applied" = 1 ] && redirect_v6_sync
+                if [ "$_applied" = 1 ]; then
+                    if [ "$_maint" = 1 ]; then redirect_v6_sync retry; else redirect_v6_sync; fi
+                fi
                 if [ "$_pd_done" = 0 ] && [ "$(getprop sys.boot_completed 2>/dev/null)" = 1 ]; then
                     private_dns_disable && _pd_done=1
                 fi

@@ -1,6 +1,9 @@
 #!/bin/sh
 # Fake iptables/ip6tables keeping rules as files under $STUB_STATE.
 # Supports: -w [N], -t TABLE, -N/-F/-X/-A/-I/-C/-D CHAIN [rule...]
+# Options (files in $STUB_STATE): ip6tables.nonat (the nat table fails),
+# ip6tables.nostring (no string match), ip6tables.nofilter (appends to the
+# filter table fail).
 name="${0##*/}"
 echo "$name $*" >> "$STUB_STATE/calls.log"
 case "$*" in *"-m string"*) [ -f "$STUB_STATE/$name.nostring" ] && exit 1 ;; esac
@@ -14,6 +17,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ "$table" = nat ] && [ -f "$STUB_STATE/$name.nonat" ] && exit 1
+[ "$table" = filter ] && [ "$op" = -A ] && [ -f "$STUB_STATE/$name.nofilter" ] && exit 1
 dir="$STUB_STATE/$name/$table"
 mkdir -p "$dir"
 f="$dir/$chain"

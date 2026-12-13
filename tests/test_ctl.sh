@@ -1989,6 +1989,22 @@ v6_block_present && fail "redirect off: no IPv6 reject" || pass
 ctl redirect on >/dev/null
 ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
 ctl stop >/dev/null
+
+# The reject cannot be built (no filter table): logged once, not on every
+# pass; a maintenance pass tries again and succeeds once the cause is gone.
+touch "$STUB_STATE/ip6tables.nofilter"
+log_mark="$(wc -l < "$D/log/module.log")"
+UNBOUND_POLL=1 UNBOUND_MAINT=2 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present || fail "v6 reject fails: redirect up"
+ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
+wait_for 10 new_log_has "could not reject IPv6 DNS" || fail "v6 reject fails: logged"
+_m="$(calls_mark)"; sleep 7
+assert_eq "v6 reject fails: logged once over several passes" 1 "$(new_log_count 'could not reject IPv6 DNS')"
+[ "$(calls_after "$_m" | grep -c '^ip6tables .*-N')" -le 4 ] && pass || fail "v6 reject fails: not retried on every pass"
+rm -f "$STUB_STATE/ip6tables.nofilter"
+wait_for 10 v6_block_present && pass || fail "v6 reject fails: built once the cause is gone"
+ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
+ctl stop >/dev/null
 rm -f "$STUB_STATE/ip6tables.nonat"
 
 # --- daemon: kernel without the string match -------------------------------------

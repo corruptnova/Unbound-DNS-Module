@@ -121,13 +121,21 @@ _v6_block_del() {
 # "blocked"; otherwise (or if even that fails) it stays "unsupported".
 _v6_none() {
     _chains_del ip6tables
-    if [ "$(opt NETWORK_FALLBACK)" = 0 ] && _v6_block_add; then
+    if [ "$(opt NETWORK_FALLBACK)" != 0 ]; then
+        _v6_block_del
+        rm -f "$RUN/v6.failed"
+        echo unsupported > "$RUN/redirect.v6"
+        log "redirect: IPv6 DNS not redirected (no IPv6 NAT)"
+    elif _v6_block_add; then
+        rm -f "$RUN/v6.failed"
         echo blocked > "$RUN/redirect.v6"
         log "redirect: IPv6 DNS rejected (no IPv6 NAT, falling back is off)"
     else
+        # Logged once; redirect_v6_sync tries again on maintenance passes.
         _v6_block_del
+        [ -f "$RUN/v6.failed" ] || log "redirect: could not reject IPv6 DNS (no IPv6 NAT); it is not redirected"
+        : > "$RUN/v6.failed"
         echo unsupported > "$RUN/redirect.v6"
-        log "redirect: IPv6 DNS not redirected (no IPv6 NAT)"
     fi
 }
 
@@ -177,7 +185,7 @@ redirect_remove() {
     _chains_del iptables
     _chains_del ip6tables
     _v6_block_del
-    rm -f "$RUN/redirect.v6" "$RUN/nat64.iptables" "$RUN/nat64.ip6tables" \
+    rm -f "$RUN/redirect.v6" "$RUN/v6.failed" "$RUN/nat64.iptables" "$RUN/nat64.ip6tables" \
         "$RUN/dot.iptables" "$RUN/dot.ip6tables"
 }
 
@@ -274,11 +282,13 @@ redirect_repair() {
     return 0
 }
 
-# redirect_v6_sync: without IPv6 NAT, make the IPv6 DNS handling match
-# NETWORK_FALLBACK now: rejected when off, left alone when on. Cheap when
-# there is nothing to change.
+# redirect_v6_sync [retry]: without IPv6 NAT, make the IPv6 DNS handling
+# match NETWORK_FALLBACK now: rejected when off, left alone when on. A reject
+# that could not be built is tried again only with "retry" (maintenance
+# passes). Cheap when there is nothing to change.
 redirect_v6_sync() {
     if _v6_is unsupported && [ "$(opt NETWORK_FALLBACK)" = 0 ]; then
+        [ ! -f "$RUN/v6.failed" ] || [ "${1:-}" = retry ] || return 0
         _v6_none
     elif _v6_is blocked && [ "$(opt NETWORK_FALLBACK)" != 0 ]; then
         _v6_none
