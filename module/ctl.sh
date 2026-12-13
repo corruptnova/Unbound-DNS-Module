@@ -681,13 +681,23 @@ cmd_start() {
 # still runs then is killed. The new one starts from a clean slate either way.
 cmd_takeover() {
     leave_app_cgroups                   # started by the installer, in the manager's cgroups
+    # With falling back off, the redirect stays through the switch-over: the
+    # marker tells both supervisors (the old one's exit, the new one's start).
+    : > "$RUN/takeover"
     if ! stop_daemon "${UNBOUND_TAKEOVER_WAIT:-60}"; then
         kill -9 "$(cat "$RUN/daemon.pid")" 2>/dev/null
         log "install: the old supervisor did not stop; killed it"
     fi
-    all_down
+    down_for_takeover
     rm -f "$RUN/daemon.pid"
     cmd_start >/dev/null
+    # The new supervisor removes the marker once its start is done; wait for
+    # that, then remove it here too in case it never got that far.
+    _t=0
+    while [ -f "$RUN/takeover" ] && [ "$_t" -lt 10 ]; do
+        sleep 1; _t=$((_t + 1))
+    done
+    rm -f "$RUN/takeover"
     log "install: the new version took over without a reboot"
 }
 

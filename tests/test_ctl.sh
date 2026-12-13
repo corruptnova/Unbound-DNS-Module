@@ -3134,6 +3134,36 @@ new_log_has "install: the old supervisor did not stop; killed it" && pass || fai
 wait_for 10 jump_present && pass || fail "takeover: stuck: redirect on"
 ctl stop >/dev/null; wait_for 10 daemon_gone
 
+# Falling back off: the redirect stays through the switch-over (no gap for
+# apps to reach the network's DNS), also when the old supervisor is killed.
+ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
+ctl start >/dev/null
+wait_for 10 jump_present || fail "fail closed: takeover: setup: redirect on"
+old="$(dpid)"
+_m="$(calls_mark)"; ctl takeover >/dev/null 2>&1
+wait_for 30 new_dpid "$old" && pass || fail "fail closed: takeover: a new supervisor"
+assert_eq "fail closed: takeover never removed the redirect" "" \
+    "$(calls_after "$_m" | grep -- '-t nat -D OUTPUT -j UNBOUND_DNS')"
+jump_present && pass || fail "fail closed: takeover: redirect on"
+[ -e "$D/run/takeover" ] && fail "fail closed: takeover: marker gone" || pass
+ctl stop >/dev/null; wait_for 10 daemon_gone
+jump_absent && pass || fail "fail closed: stop still removes the redirect"
+ctl start >/dev/null
+wait_for 10 jump_present || fail "fail closed: stuck: setup: redirect on"
+sh -c 'trap "" TERM; while :; do sleep 1; done; :' ctl.sh & _stuck=$!
+kill -9 "$(dpid)" 2>/dev/null; sleep 1
+echo "$_stuck" > "$D/run/daemon.pid"
+_m="$(calls_mark)"
+UNBOUND_TAKEOVER_WAIT=2 ctl takeover >/dev/null 2>&1
+kill -9 "$_stuck" 2>/dev/null; wait "$_stuck" 2>/dev/null   # never hang on a failure
+wait_for 10 new_dpid "$_stuck" && pass || fail "fail closed: stuck: a new supervisor"
+assert_eq "fail closed: stuck: never removed the redirect" "" \
+    "$(calls_after "$_m" | grep -- '-t nat -D OUTPUT -j UNBOUND_DNS')"
+jump_present && pass || fail "fail closed: stuck: redirect on"
+[ -e "$D/run/takeover" ] && fail "fail closed: stuck: marker gone" || pass
+ctl stop >/dev/null; wait_for 10 daemon_gone
+ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
+
 # hotinstall.sh, as KernelSU runs it: returns at once, the takeover goes on.
 _t0="$(date +%s)"
 _hout="$(sh "$MOD/hotinstall.sh" 2>&1)"

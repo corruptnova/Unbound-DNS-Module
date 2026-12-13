@@ -1073,13 +1073,26 @@ watch_start() {
     _watch=$!
 }
 
-# all_down: no redirect (first, so apps use the network's DNS at once), no
-# Unbound, no test Unbound, and nothing left to report.
+# all_down [keep]: no redirect (first, so apps use the network's DNS at once),
+# no Unbound, no test Unbound, and nothing left to report. "keep" leaves the
+# redirect in place.
 all_down() {
-    redirect_remove
+    [ "$1" = keep ] || redirect_remove
     stop_unbound
     test_unbound_stop
     health_clear
+}
+
+# takeover_keeps: a hot install is switching supervisors (run/takeover) and
+# falling back is off, so the redirect must stay across the switch-over. Never
+# when the module is disabled or removed.
+takeover_keeps() {
+    [ -f "$RUN/takeover" ] && ! module_off && fail_closed
+}
+
+# down_for_takeover: all_down, keeping the redirect during a takeover.
+down_for_takeover() {
+    if takeover_keeps; then all_down keep; else all_down; fi
 }
 
 daemon_main() {
@@ -1098,8 +1111,10 @@ daemon_main() {
     _pk_cur=""; _pk_since=0; _pk_done=0; _lists_late=""
 
     # Start from a clean slate: Unbound must be our own child, and rules
-    # left behind by an earlier run must not point at nothing.
-    all_down
+    # left behind by an earlier run must not point at nothing. A takeover
+    # keeps the redirect (if falling back is off) and is done with its marker.
+    down_for_takeover
+    rm -f "$RUN/takeover"
     # A fallback cut short (the phone shut down meanwhile) held the full
     # blocklist aside: it goes back, unless a list update has written a
     # newer one since (lists_rebuild drops it then). Without its count, the
@@ -1256,7 +1271,7 @@ daemon_main() {
         kill "$_watch" 2>/dev/null
         wait "$_watch" 2>/dev/null
     fi
-    all_down
+    down_for_takeover
     if module_off; then
         module_status               # the description alone, as installed
         private_dns_restore
