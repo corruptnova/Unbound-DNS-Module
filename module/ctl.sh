@@ -362,20 +362,26 @@ _do_settings_apply() {
     esac
     # Only read by the supervisor and this script, or set on the running
     # Unbound with unbound-control (LOG_BLOCKED; LOCAL_NAMES, by the
-    # supervisor, woken for it): saved without a reload.
-    _sup_only=1; _lb=0; _ln=0
+    # supervisor, woken for it): saved without a reload. NETWORK_FALLBACK
+    # too, which Unbound's configuration does not use: the supervisor,
+    # woken, makes the redirect follow it at once, also while Unbound is down.
+    _sup_only=1; _lb=0; _wake=0; _nf=0
     for _kv in "$@"; do
         case "${_kv%%=*}" in
             NOTIFY|CACHE_KEEP) ;;
             LOG_BLOCKED) _lb=1 ;;
-            LOCAL_NAMES) _ln=1 ;;
+            LOCAL_NAMES) _wake=1 ;;
+            NETWORK_FALLBACK) _wake=1; _nf=1 ;;
             *) _sup_only=0 ;;
         esac
     done
     if [ "$_sup_only" = 1 ]; then
         for _kv in "$@"; do _setting_save "${_kv%%=*}" "${_kv#*=}"; done
         [ "$(opt CACHE_KEEP)" = 1 ] || cache_forget
-        [ "$_ln" = 1 ] && wake_daemon
+        # Unbound cannot resolve: asked again at once, so that falling back
+        # (or failing) follows the new setting, as after a reload.
+        [ "$_nf" = 1 ] && [ -f "$RUN/health.error" ] && touch "$RUN/recheck"
+        [ "$_wake" = 1 ] && wake_daemon
         _lbok=true
         if [ "$_lb" = 1 ]; then
             write_options_conf
@@ -626,9 +632,10 @@ cmd_redirect() {
             if redirect_active; then _is=1; else _is=0; fi
             # Asked to look again (above): wait for that look too.
             [ "$_is" = "$_want" ] && { [ "$_want" = 0 ] || [ ! -f "$RUN/recheck" ]; } && break
-            # Without Unbound the redirect cannot come on; switching it off
-            # never depends on Unbound, so keep waiting for that.
-            [ "$_want" = 1 ] && ! unbound_running && break
+            # Without Unbound nothing is looked at, and the redirect comes
+            # on only with falling back off; switching it off never depends
+            # on Unbound, so keep waiting for that.
+            [ "$_want" = 1 ] && ! unbound_running && { [ "$_is" = 1 ] || ! fail_closed; } && break
             [ "$_want" = 1 ] && [ -f "$RUN/bypass" ] && [ ! -f "$RUN/recheck" ] && break
             sleep 1; _t=$((_t + 1))
         done

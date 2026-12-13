@@ -2007,6 +2007,46 @@ ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
 ctl stop >/dev/null
 rm -f "$STUB_STATE/ip6tables.nonat"
 
+# --- daemon: falling back off keeps the redirect while Unbound is down -----------
+# DNS then fails (nothing listens on Unbound's port) instead of going to the
+# network's servers. Only the supervisor reads the setting: saved without a
+# reload. The way out still works: the Action button, Stop, falling back on.
+sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present || fail "fail closed: redirect up"
+_m="$(calls_mark)"; _r="$(ctl settings-apply NETWORK_FALLBACK=0)"
+assert_contains "falling back off: applied" '"applied":true' "$_r"
+assert_eq "falling back off: no reload or restart" 0 "$(reloads_since "$_m")"
+log_mark="$(wc -l < "$D/log/module.log")"
+# Kept down: every start fails (written first, so no start can win the race).
+echo 1000 > "$STUB_STATE/start-fails"; kill "$(cat "$D/run/unbound.pid")"
+wait_for 10 eval 'ctl status | grep -q "\"running\":false"' || fail "fail closed: Unbound down"
+jump_present && pass || fail "fail closed: redirect kept while Unbound is down"
+wait_for 5 new_log_has 'redirect: kept while Unbound is not running (falling back is off)' && pass || fail "fail closed: logged"
+iptables -w -t nat -D OUTPUT -j UNBOUND_DNS                 # another app removed it
+wait_for 5 jump_present && pass || fail "fail closed: put back while Unbound is down"
+ctl redirect off >/dev/null; wait_for 10 jump_absent && pass || fail "fail closed: Action still turns the redirect off"
+_r="$(ctl redirect on)"; wait_for 10 jump_present && pass || fail "fail closed: redirect back on while Unbound is down"
+assert_eq "fail closed: redirect on says so while Unbound is down" "redirect: on" "$_r"
+ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
+wait_for 10 jump_absent && pass || fail "falling back on while Unbound is down: redirect removed"
+ctl settings-apply NETWORK_FALLBACK=0 >/dev/null; wait_for 10 jump_present || fail "fail closed again"
+ctl stop >/dev/null; jump_absent && pass || fail "fail closed: Stop removes the redirect"
+# So does disabling the module in the manager.
+sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present || fail "fail closed: redirect while Unbound cannot start"
+touch "$MOD/disable"
+wait_for 10 eval '[ ! -f "$D/run/daemon.pid" ]' || fail "fail closed: supervisor stops when the module is disabled"
+jump_absent && pass || fail "fail closed: disabling the module removes the redirect"
+rm -f "$MOD/disable"
+# At the start: in place before Unbound answers.
+rm -f "$STUB_STATE/start-fails"; echo 5 > "$STUB_STATE/start-delay"
+sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 3 jump_present && pass || fail "fail closed: redirect in place before Unbound answers"
+rm -f "$STUB_STATE/start-delay"
+wait_for 30 eval 'ctl status | grep -q "\"running\":true"' || fail "fail closed: Unbound up after the start"
+ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
+ctl stop >/dev/null
+
 # --- daemon: kernel without the string match -------------------------------------
 touch "$STUB_STATE/iptables.nostring" "$STUB_STATE/ip6tables.nostring"
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &

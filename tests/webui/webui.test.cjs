@@ -425,6 +425,23 @@ function check(name, ok, detail = '') {
         await page.waitForFunction(() => document.getElementById('toast').textContent === 'Applied', null, { timeout: 30000 });
         check('local names back on', !settingsFile().includes('LOCAL_NAMES='));
 
+        // Falling back to the network's DNS: read by the supervisor, so it
+        // too is saved without touching Unbound.
+        pidBefore = ubPid();
+        await page.evaluate(() => { window.busyTexts = []; });
+        await page.uncheck('input[name=NETWORK_FALLBACK]');
+        await clearToast();
+        await page.click('#apply-btn');
+        await page.waitForFunction(() => document.getElementById('toast').textContent === 'Applied', null, { timeout: 30000 });
+        check('falling back turned off', settingsFile().includes('NETWORK_FALLBACK=0'));
+        check('says saving for falling back', (await page.evaluate(() => window.busyTexts)).includes('Saving…'));
+        check('Unbound untouched for falling back', ubPid() === pidBefore);
+        await page.check('input[name=NETWORK_FALLBACK]');
+        await clearToast();
+        await page.click('#apply-btn');
+        await page.waitForFunction(() => document.getElementById('toast').textContent === 'Applied', null, { timeout: 30000 });
+        check('falling back on again', !settingsFile().includes('NETWORK_FALLBACK='));
+
         await page.check('input[name=RESOLVER][value=custom]');
         check('custom server box shown', await page.isVisible('#forwarders'));
         await page.fill('#forwarders', '1.2.3.4');

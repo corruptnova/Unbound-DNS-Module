@@ -131,7 +131,7 @@ async function act(text, args, okText, reread) {
 }
 
 // Settings only the supervisor reads apply without restarting Unbound.
-const NO_RESTART = ['NOTIFY', 'CACHE_KEEP', 'LOCAL_NAMES'];
+const NO_RESTART = ['NOTIFY', 'CACHE_KEEP', 'LOCAL_NAMES', 'NETWORK_FALLBACK'];
 
 async function apply() {
   const c = changes();

@@ -1040,6 +1040,30 @@ proc_alive() {
 # child_alive: our Unbound child is running.
 child_alive() { proc_alive "$_child"; }
 
+# fail_closed: falling back to the network's DNS is off and the redirect is
+# on, so apps' DNS must never reach the network's servers, not even while
+# Unbound is not running. Shell builtins only (its default, 1, is on).
+fail_closed() {
+    setting_var NETWORK_FALLBACK 1
+    [ "$_sv" = 0 ] || return 1
+    setting_var REDIRECT 1
+    [ "$_sv" = 1 ]
+}
+
+# redirect_tick: on each pass while the redirect is wanted: applied if it is
+# not; our rules that something else removed put back (the IPv4 jump on each
+# pass, everything on maintenance passes); IPv6 as NETWORK_FALLBACK says now.
+redirect_tick() {
+    _scope=dns; [ "$_maint" = 1 ] && _scope=all
+    if [ "$_applied" = 0 ]; then
+        redirect_apply && _applied=1
+    elif redirect_missing "$_scope"; then
+        redirect_repair || _applied=0
+    fi
+    [ "$_applied" = 1 ] || return 0
+    if [ "$_maint" = 1 ]; then redirect_v6_sync retry; else redirect_v6_sync; fi
+}
+
 # watch_start: run inotifyd (busybox or toybox) on the module folder; it
 # sleeps in the kernel until a file is created ("n") or renamed into it ("y").
 # The mask starts with a spare "n" because toybox 0.8.9 skips the first
@@ -1094,7 +1118,7 @@ daemon_main() {
     _poll="${UNBOUND_POLL:-30}"
     _maint_every="${UNBOUND_MAINT:-300}"
     _child=""; _applied=0; _pd_done=0; _backoff=5; _next_try=0; _bl_cleared=""
-    _sf_last=""; _sf_count=0
+    _sf_last=""; _sf_count=0; _kept_said=""
     watch_start
     uptime_now; _next_maint="$_now"
     _cs_next=$((_now + ${UNBOUND_CACHE_SAVE:-1800})); _cs_count=""
@@ -1115,14 +1139,26 @@ daemon_main() {
         if ! child_alive; then
             [ -n "$_child" ] && wait "$_child" 2>/dev/null
             _child=""
-            if [ "$_applied" = 1 ]; then
+            if fail_closed; then
+                # Falling back is off: while Unbound is down, apps' DNS fails
+                # (nothing listens on its port) instead of going to the
+                # network's servers. At the supervisor's start it goes in
+                # before Unbound first answers.
+                redirect_tick
+                if [ "$_applied" = 1 ] && [ -z "$_kept_said" ]; then
+                    log "redirect: kept while Unbound is not running (falling back is off)"
+                    _kept_said=1
+                fi
+            elif [ "$_applied" = 1 ]; then
                 redirect_remove; _applied=0
-                log "redirect: removed because Unbound is not running"
+                setting_var REDIRECT 1
+                if [ "$_sv" = 1 ]; then log "redirect: removed because Unbound is not running"
+                else log "redirect: off (turned off by user)"; fi
             fi
             if [ "$_now" -ge "$_next_try" ]; then
                 if start_unbound || { start_failed_again && blocklist_fallback; }; then
                     read -r _child < "$RUN/unbound.pid"
-                    _backoff=5; _bl_cleared=""; _sf_count=0
+                    _backoff=5; _bl_cleared=""; _sf_count=0; _kept_said=""
                     # The resolver it started with (see also settings.reloaded).
                     _ms_res="$(resolver_label "$(opt RESOLVER)")"
                     # A new Unbound (new settings, perhaps): ask it at once.
@@ -1141,7 +1177,6 @@ daemon_main() {
         if child_alive; then
             setting_var REDIRECT 1
             if [ "$_sv" = 1 ]; then
-                _scope=dns; [ "$_maint" = 1 ] && _scope=all
                 health_tick
                 [ "$_stop" = 1 ] && break       # stopping: no redirect for an Unbound about to go
                 if [ -f "$RUN/bypass" ]; then
@@ -1149,13 +1184,8 @@ daemon_main() {
                         redirect_remove; _applied=0
                         log "redirect: held off while Unbound cannot resolve"
                     fi
-                elif [ "$_applied" = 0 ]; then
-                    redirect_apply && _applied=1
-                elif redirect_missing "$_scope"; then
-                    redirect_repair || _applied=0
-                fi
-                if [ "$_applied" = 1 ]; then
-                    if [ "$_maint" = 1 ]; then redirect_v6_sync retry; else redirect_v6_sync; fi
+                else
+                    redirect_tick
                 fi
                 if [ "$_pd_done" = 0 ] && [ "$(getprop sys.boot_completed 2>/dev/null)" = 1 ]; then
                     private_dns_disable && _pd_done=1
