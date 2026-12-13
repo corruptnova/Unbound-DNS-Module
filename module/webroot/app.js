@@ -46,8 +46,14 @@ function renderStatus(s) {
 
   if (!s.running) {
     dot.className = 'dot bad';
-    text.textContent = s.daemon ? 'Starting… / not running' : 'Not running';
-    $('status-sub').textContent = 'Apps use the network\'s DNS while Unbound is down.';
+    if (s.redirect_active && s.redirect_enabled) {
+      // Falling back is off: the redirect stays while Unbound is down.
+      text.textContent = 'DNS blocked';
+      $('status-sub').textContent = 'Unbound is not running, and falling back to the network\'s DNS is off, so lookups fail until it runs again.';
+    } else {
+      text.textContent = s.daemon ? 'Starting… / not running' : 'Not running';
+      $('status-sub').textContent = 'Apps use the network\'s DNS while Unbound is down.';
+    }
   } else if (s.health_error && s.redirect_enabled) {
     // Still blocking through the network's DNS servers (amber), or not
     // blocking at all (red): held off, or DNS failing with falling back off.
@@ -90,7 +96,7 @@ function renderStatus(s) {
       ['Memory in use', mem(s.memory_kb)],
       ['Uptime', duration(s.uptime)],
       ['IPv6 DNS', !s.redirect_active ? '—'
-        : ({ ok: 'Redirected', unsupported: 'Not redirected' }[s.ipv6] || '—')],
+        : ({ ok: 'Redirected', unsupported: 'Not redirected', blocked: 'Blocked' }[s.ipv6] || '—')],
       ['Unbound', s.version || '—'],
     ].map(([k, v]) => el('div', {}, el('dt', {}, k), el('dd', {}, v))),
   );
@@ -205,7 +211,7 @@ function renderNetwork(n) {
     network: `the network's DNS${u.network_dns ? ` (${u.network_dns.split(' ').join(', ')})` : ''}${u.since ? `, since ${clockTime(u.since)}` : ''}`,
     held: `nothing: apps use the network's DNS without blocking${u.since ? `, since ${clockTime(u.since)}` : ''}`,
     off: 'nothing: the redirect is off',
-    down: 'nothing: Unbound is not running',
+    down: (state.status && state.status.redirect_active) ? 'nothing: DNS is blocked until Unbound runs' : 'nothing: Unbound is not running',
   }[u.now] || u.now;
   row('Unbound asks', asks);
   if (u.now !== 'own') row('Settings ask for', u.want);

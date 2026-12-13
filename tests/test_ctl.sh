@@ -1291,6 +1291,15 @@ assert_contains "Action: network DNS fallback explained" "so the network's DNS s
     "$(act 'redirect: on, network DNS fallback (Unbound cannot resolve here)')"
 assert_contains "Action: on explained" "All DNS goes to Unbound again." "$(act 'redirect: on')"
 assert_contains "Action: held off explained" "apps use the network's DNS until it can" "$(act 'redirect: held off')"
+# Falling back off and Unbound down: the redirect is on and DNS is blocked.
+act_down() { printf '#!/bin/sh\ncase "$1" in status) echo %s ;; *) echo "redirect: on" ;; esac\n' "'$1'" > "$TMP/act/ctl.sh"; sh "$TMP/act/action.sh"; }
+_blocked_msg="DNS is blocked until Unbound runs, as falling back to the network's DNS is off."
+assert_contains "Action: on, Unbound down, redirect kept: DNS blocked" "$_blocked_msg" \
+    "$(act_down '{"running":false,"redirect_enabled":true,"redirect_active":true}')"
+assert_not_contains "Action: on, Unbound down, redirect kept: not 'all DNS goes to Unbound'" "All DNS goes to Unbound again." \
+    "$(act_down '{"running":false,"redirect_enabled":true,"redirect_active":true}')"
+assert_contains "Action: on, Unbound running: as before" "All DNS goes to Unbound again." \
+    "$(act_down '{"running":true,"redirect_enabled":true,"redirect_active":true}')"
 
 # Waiting for a restart (settings), a hold counts only once the supervisor
 # has asked the new Unbound: before, that start may not even be over, and
@@ -2046,6 +2055,50 @@ rm -f "$STUB_STATE/start-delay"
 wait_for 30 eval 'ctl status | grep -q "\"running\":true"' || fail "fail closed: Unbound up after the start"
 ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
 ctl stop >/dev/null
+
+# --- daemon: falling back off says DNS is blocked while Unbound is down ----------
+# The module list, the notification and the Action button all say so; with
+# falling back on they say what they did before (tests above).
+export UNBOUND_NOTIFY_AFTER=3
+sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present || fail "say so: redirect up"
+ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
+n1="$(posts)"
+echo 1000 > "$STUB_STATE/start-fails"; kill "$(cat "$D/run/unbound.pid")"
+wait_desc 10 "⚠ Not running · DNS is blocked until Unbound runs (falling back is off)" "say so: module list while Unbound is down"
+wait_for 15 posted_more "$n1" && pass || fail "say so: Unbound that does not start is posted"
+assert_eq "say so: what is posted" \
+    "$(post_line "Unbound DNS is not running" "Unbound keeps failing to start, and falling back to the network's DNS is off, so DNS is blocked until it runs. The module's WebUI shows why.")" \
+    "$(last_post)"
+_a="$(sh "$MOD/action.sh")"                      # Action: redirect off
+assert_contains "say so: Action turns the redirect off" "Apps now use the network's DNS" "$_a"
+_a="$(sh "$MOD/action.sh")"                      # Action: redirect on again
+assert_contains "say so: Action back on, Unbound down" "DNS is blocked until Unbound runs, as falling back to the network's DNS is off." "$_a"
+# The switch turned on while Unbound is down: the old text again.
+ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
+wait_for 10 jump_absent || fail "say so: redirect removed with falling back on"
+wait_desc 10 "⚠ Not running · Unbound does not start, so apps use the network's DNS" "say so: module list with falling back on"
+ctl stop >/dev/null
+rm -f "$STUB_STATE/start-fails"
+# A hold from before, then the switch turned off while Unbound is down: the
+# redirect is applied and no hold is left to say "held off".
+export UNBOUND_HEALTH=1 UNBOUND_HEALTH_RETRY=1
+health_daemon
+echo none > "$STUB_STATE/probe"; counts 10 10
+wait_for 10 bypassed || fail "say so: held off"
+wait_for 10 jump_absent || fail "say so: redirect held off"
+echo 1000 > "$STUB_STATE/start-fails"; kill "$(cat "$D/run/unbound.pid")"
+wait_for 10 eval 'ctl status | grep -q "\"running\":false"' || fail "say so: Unbound down after the hold"
+[ -f "$D/run/bypass" ] || echo "note: no hold left by the down Unbound; the stale-hold check below is vacuous"
+ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
+wait_for 10 jump_present && pass || fail "say so: redirect applied once falling back is off"
+[ -f "$D/run/bypass" ] && fail "say so: no stale hold under fail closed" || pass
+assert_eq "say so: redirect on is not held off" "redirect: on" "$(ctl redirect on)"
+ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
+ctl stop >/dev/null
+rm -f "$STUB_STATE/start-fails"; echo 3 > "$STUB_STATE/probe"
+counts 0 0
+unset UNBOUND_NOTIFY_AFTER UNBOUND_HEALTH UNBOUND_HEALTH_RETRY
 
 # --- daemon: kernel without the string match -------------------------------------
 touch "$STUB_STATE/iptables.nostring" "$STUB_STATE/ip6tables.nostring"

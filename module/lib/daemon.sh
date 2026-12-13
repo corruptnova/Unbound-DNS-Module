@@ -866,7 +866,12 @@ thousands() {
 module_status_line() {
     _pk=""
     if ! child_alive; then
-        _ms="⚠ Not running · Unbound does not start, so apps use the network's DNS"
+        # fail_closed is called only here: it overwrites $_sv, read below.
+        if [ "$_applied" = 1 ] && fail_closed; then
+            _ms="⚠ Not running · DNS is blocked until Unbound runs (falling back is off)"
+        else
+            _ms="⚠ Not running · Unbound does not start, so apps use the network's DNS"
+        fi
         _pk=notrunning
         return 0
     fi
@@ -960,7 +965,11 @@ lists_late_check() {
 notify_problem() {
     case "$1" in
         notrunning) _nt="Unbound DNS is not running"
-            _nx="Unbound keeps failing to start, so apps use the network's DNS without blocking. The module's WebUI shows why." ;;
+            if [ "$_applied" = 1 ] && fail_closed; then
+                _nx="Unbound keeps failing to start, and falling back to the network's DNS is off, so DNS is blocked until it runs. The module's WebUI shows why."
+            else
+                _nx="Unbound keeps failing to start, so apps use the network's DNS without blocking. The module's WebUI shows why."
+            fi ;;
         netdns) _nt="Network DNS fallback"
             _nx="Unbound cannot resolve names on this network, so the network's DNS servers answer. Blocking still works, but DNSSEC is off and the network sees your lookups." ;;
         heldoff) _nt="Blocking is off on this network"
@@ -1158,7 +1167,8 @@ daemon_main() {
                 # Falling back is off: while Unbound is down, apps' DNS fails
                 # (nothing listens on its port) instead of going to the
                 # network's servers. At the supervisor's start it goes in
-                # before Unbound first answers.
+                # before Unbound first answers. A hold from before is over.
+                rm -f "$RUN/bypass"
                 redirect_tick
                 if [ "$_applied" = 1 ] && [ -z "$_kept_said" ]; then
                     log "redirect: kept while Unbound is not running (falling back is off)"

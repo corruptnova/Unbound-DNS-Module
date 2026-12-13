@@ -282,6 +282,34 @@ function check(name, ok, detail = '') {
           () => document.getElementById('net-line').textContent === 'Wi-Fi · all good', null, { timeout: 6000 },
         ).then(() => true, () => false));
 
+        // Falling back off and Unbound down: the redirect stays, so the page
+        // says DNS is blocked (not that apps use the network's DNS).
+        await run('sh /data/adb/modules/unbound-dns/ctl.sh settings-apply NETWORK_FALLBACK=0');
+        fs.writeFileSync(path.join(STATE, 'start-fails'), '1000\n');
+        process.kill(Number(fs.readFileSync(path.join(env.UNBOUND_DATA, 'run/unbound.pid'), 'utf8')));
+        await page.waitForFunction(() => document.getElementById('status-text').textContent === 'DNS blocked', null, { timeout: 20000 });
+        check('fail closed: status says DNS is blocked', true);
+        check('fail closed: sub text', (await page.textContent('#status-sub')).includes("falling back to the network's DNS is off"), await page.textContent('#status-sub'));
+        check('fail closed: red dot', await page.isVisible('#status-dot.bad'));
+        fs.writeFileSync(path.join(env.UNBOUND_DATA, 'run/redirect.v6'), 'blocked\n');
+        await page.waitForFunction(() => /IPv6 DNS\s*Blocked/.test(document.getElementById('stats').textContent), null, { timeout: 15000 }).catch(() => {});
+        await shot(page, 'dns-blocked-light', page.locator('#status-text'));
+        if (SHOTS) {
+          await page.emulateMedia({ colorScheme: 'dark' });
+          await shot(page, 'dns-blocked-dark', page.locator('#status-text'));
+          await page.emulateMedia({ colorScheme: 'light' });
+        }
+        await page.click('#net-details summary');
+        await page.waitForFunction(() => document.getElementById('net-kv').textContent.includes('DNS is blocked until Unbound runs'), null, { timeout: 15000 });
+        check('fail closed: Network card says DNS is blocked', true);
+        await page.click('#net-details summary');
+        check('fail closed: IPv6 tile reads Blocked', /IPv6 DNS\s*Blocked/.test(await page.textContent('#stats')), await page.textContent('#stats'));
+        await run('sh /data/adb/modules/unbound-dns/ctl.sh settings-apply NETWORK_FALLBACK=1');
+        fs.rmSync(path.join(STATE, 'start-fails'), { force: true });
+        await run('sh /data/adb/modules/unbound-dns/ctl.sh restart');
+        await page.waitForFunction(() => document.getElementById('status-text').textContent === 'Protecting all DNS', null, { timeout: 40000 });
+        check('fail closed: protecting again after restoring', true);
+
         // Names from the data directory are rendered as text, never HTML.
         const sources = path.join(env.UNBOUND_DATA, 'lists/sources.list');
         fs.appendFileSync(sources, 'aaaaaaaaaaaa\t0\t<img src=x onerror="window.__pwned=1">\thttps://evil.example/x\n');
@@ -342,6 +370,8 @@ function check(name, ok, detail = '') {
         const cards = [...document.querySelectorAll('main .card')].filter((c) => c.offsetParent !== null);
         return cards.slice(1).map((c, i) => Math.round(c.getBoundingClientRect().top - cards[i].getBoundingClientRect().bottom));
       });
+      check(`settings: the fall-back switch says DNS fails while Unbound is down (${scheme})`,
+        (await page.textContent('main')).includes('Off: DNS fails instead, also while Unbound is not running.'));
       check(`settings cards spaced apart (${scheme})`, gaps.length > 4 && gaps.every((g) => g >= 12), JSON.stringify(gaps));
       if (scheme === 'light') {
         check('settings page loads current resolver', (await page.inputValue('input[name=RESOLVER]:checked')) === 'recursive');
