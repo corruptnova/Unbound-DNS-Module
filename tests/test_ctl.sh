@@ -3138,6 +3138,80 @@ ctl stop >/dev/null
 wait_for 10 daemon_gone
 rm -f "$STUB_STATE/nosave"
 
+# --- a chain already in place is rebuilt without an empty moment --------------------
+# Its jump stays live meanwhile, so the new rules go in after the old ones,
+# which are then deleted: DNS never meets an empty chain, which would send it
+# to the network's servers. Where the rules cannot be listed it is flushed.
+# our_rules: what our chains hold now.
+our_rules() {
+    for _c in iptables/nat/UNBOUND_DNS ip6tables/nat/UNBOUND_DNS iptables/filter/UNBOUND_DOT \
+              ip6tables/filter/UNBOUND_DOT ip6tables/filter/UNBOUND_DNS6; do
+        echo "== $_c"; cat "$STUB_STATE/$_c" 2>/dev/null
+    done
+}
+# live_jumps: our jumps in OUTPUT now, as FAMILY/CHAIN words.
+live_jumps() {
+    for _f in iptables ip6tables; do
+        cat "$STUB_STATE/$_f/nat/OUTPUT" "$STUB_STATE/$_f/filter/OUTPUT" 2>/dev/null \
+            | sed -n "s|^-j \(UNBOUND_[A-Z0-9]*\)$|$_f/\1|p"
+    done | tr '\n' ' '
+}
+# flushed_live MARK LIVE: the calls after MARK that emptied one of our
+# chains while OUTPUT still jumped to it. LIVE: live_jumps at MARK.
+flushed_live() {
+    calls_after "$1" | awk -v live="$2" '
+        BEGIN { n = split(live, l, " "); for (i = 1; i <= n; i++) on[l[i]] = 1 }
+        $1 == "iptables" || $1 == "ip6tables" {
+            op = ""; t = ""; j = ""
+            for (i = 2; i < NF; i++) {
+                if ($i ~ /^-[ADFI]$/) { op = $i; t = $(i + 1) }
+                if ($i == "-j") j = $(i + 1)
+            }
+            if (t == "OUTPUT" && j ~ /^UNBOUND_/) {
+                if (op == "-D") delete on[$1 "/" j]
+                else if (op == "-I" || op == "-A") on[$1 "/" j] = 1
+            } else if (op == "-F" && (($1 "/" t) in on)) print
+        }'
+}
+rapply() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/redirect.sh"; redirect_apply ) >/dev/null 2>&1; }
+rremove() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/redirect.sh"; redirect_remove ) >/dev/null 2>&1; }
+rapply                                      # built afresh: the rules as they should be
+_want="$(our_rules)"
+# Rules of an older version, other ones, with their jumps in place.
+for _c in iptables/nat/UNBOUND_DNS ip6tables/nat/UNBOUND_DNS; do
+    printf '%s\n' '-m owner --uid-owner 4242 -j RETURN' '-p udp --dport 53 -j REDIRECT --to-ports 5335' > "$STUB_STATE/$_c"
+done
+for _c in iptables/filter/UNBOUND_DOT ip6tables/filter/UNBOUND_DOT; do
+    printf '%s\n' '-m owner --uid-owner 4242 -j RETURN' '-p tcp --dport 853 -j REJECT --reject-with tcp-reset' > "$STUB_STATE/$_c"
+done
+_live="$(live_jumps)"; _m="$(calls_mark)"
+rapply
+assert_eq "rebuild: no chain emptied while its jump was live" "" "$(flushed_live "$_m" "$_live")"
+assert_eq "rebuild: the new rules only, once each" "$_want" "$(our_rules)"
+# The IPv6 reject (no IPv6 NAT, falling back off), from before its NAT64 exemption.
+rremove; touch "$STUB_STATE/ip6tables.nonat"
+ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
+rapply
+_want="$(our_rules)"
+printf '%s\n' '-m owner --uid-owner 3003 -j RETURN' '-p udp --dport 53 -j REJECT' \
+    '-p tcp --dport 53 -j REJECT --reject-with tcp-reset' > "$STUB_STATE/ip6tables/filter/UNBOUND_DNS6"
+_live="$(live_jumps)"; _m="$(calls_mark)"
+rapply
+assert_eq "rebuild: IPv6 reject not emptied while its jump was live" "" "$(flushed_live "$_m" "$_live")"
+assert_eq "rebuild: the IPv6 reject holds the new rules only" "$_want" "$(our_rules)"
+rremove; rm -f "$STUB_STATE/ip6tables.nonat"
+ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
+# Rules that cannot be listed: flushed and filled, as before.
+rapply
+_want="$(our_rules)"
+touch "$STUB_STATE/iptables.nolist"
+printf '%s\n' '-p udp --dport 53 -j REDIRECT --to-ports 5335' > "$STUB_STATE/iptables/nat/UNBOUND_DNS"
+_m="$(calls_mark)"
+rapply
+calls_after "$_m" | grep -q -- '-t nat -F UNBOUND_DNS$' && pass || fail "rebuild without a listing: flushed"
+assert_eq "rebuild without a listing: the new rules only" "$_want" "$(our_rules)"
+rm -f "$STUB_STATE/iptables.nolist"; rremove
+
 # --- hot install: the new version's supervisor takes over ------------------------
 # supervisors: how many supervisors (ctl.sh daemon) of this test run.
 supervisors() {
@@ -3193,10 +3267,16 @@ ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
 ctl start >/dev/null
 wait_for 10 jump_present || fail "fail closed: takeover: setup: redirect on"
 old="$(dpid)"
-_m="$(calls_mark)"; ctl takeover >/dev/null 2>&1
+# The new supervisor rebuilds the chains it finds, their jumps live: never
+# by emptying one first, and with each rule once at the end.
+_rules0="$(our_rules)"; _live="$(live_jumps)"
+_m="$(calls_mark)"; log_mark="$(wc -l < "$D/log/module.log")"; ctl takeover >/dev/null 2>&1
 wait_for 30 new_dpid "$old" && pass || fail "fail closed: takeover: a new supervisor"
+wait_for 10 new_log_has 'redirect: on' || fail "fail closed: takeover: the new supervisor applies the redirect"
 assert_eq "fail closed: takeover never removed the redirect" "" \
     "$(calls_after "$_m" | grep -- '-t nat -D OUTPUT -j UNBOUND_DNS')"
+assert_eq "fail closed: takeover: no chain emptied while its jump was live" "" "$(flushed_live "$_m" "$_live")"
+assert_eq "fail closed: takeover: the chains hold each rule once" "$_rules0" "$(our_rules)"
 jump_present && pass || fail "fail closed: takeover: redirect on"
 [ -e "$D/run/takeover" ] && fail "fail closed: takeover: marker gone" || pass
 ctl stop >/dev/null; wait_for 10 daemon_gone
@@ -3206,12 +3286,16 @@ wait_for 10 jump_present || fail "fail closed: stuck: setup: redirect on"
 sh -c 'trap "" TERM; while :; do sleep 1; done; :' ctl.sh & _stuck=$!
 kill -9 "$(dpid)" 2>/dev/null; sleep 1
 echo "$_stuck" > "$D/run/daemon.pid"
-_m="$(calls_mark)"
+_rules0="$(our_rules)"; _live="$(live_jumps)"
+_m="$(calls_mark)"; log_mark="$(wc -l < "$D/log/module.log")"
 UNBOUND_TAKEOVER_WAIT=2 ctl takeover >/dev/null 2>&1
 kill -9 "$_stuck" 2>/dev/null; wait "$_stuck" 2>/dev/null   # never hang on a failure
 wait_for 10 new_dpid "$_stuck" && pass || fail "fail closed: stuck: a new supervisor"
+wait_for 10 new_log_has 'redirect: on' || fail "fail closed: stuck: the new supervisor applies the redirect"
 assert_eq "fail closed: stuck: never removed the redirect" "" \
     "$(calls_after "$_m" | grep -- '-t nat -D OUTPUT -j UNBOUND_DNS')"
+assert_eq "fail closed: stuck: no chain emptied while its jump was live" "" "$(flushed_live "$_m" "$_live")"
+assert_eq "fail closed: stuck: the chains hold each rule once" "$_rules0" "$(our_rules)"
 jump_present && pass || fail "fail closed: stuck: redirect on"
 [ -e "$D/run/takeover" ] && fail "fail closed: stuck: marker gone" || pass
 ctl stop >/dev/null; wait_for 10 daemon_gone

@@ -135,10 +135,12 @@ is missing, IPv6 DNS is rejected by the filter-table chain `UNBOUND_DNS6`
 (`run/redirect.v6` holds `blocked`, `ctl status` says `"ipv6":"blocked"`);
 a failed build is remembered in `run/v6.failed`, logged once and retried on
 maintenance passes. A hot install's takeover keeps the redirect too
-(`run/takeover`, `all_down keep`). Stop, a disabled or removed module and
-`REDIRECT=0` (the Action button) still remove everything. Changing the
-switch does not reload Unbound: it wakes the supervisor and asks for a
-health recheck.
+(`run/takeover`, `all_down keep`). A chain already in place, its jump live,
+is never emptied to be rebuilt: the new rules go in after the old ones,
+which are then deleted from the last up (`_chain_open` and `_chain_close` in
+`redirect.sh`). Stop, a disabled or removed module and `REDIRECT=0` (the
+Action button) still remove everything. Changing the switch does not reload
+Unbound: it wakes the supervisor and asks for a health recheck.
 
 **Hide server name.** Some networks let port 853 through but cut any TLS
 connection whose hello names a known DNS server (SNI). `HIDE_SNI=1` writes

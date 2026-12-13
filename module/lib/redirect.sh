@@ -41,15 +41,52 @@ exempt_uids() {
 
 _ipt() { "$@" 2>/dev/null; }
 
-# Only our own chains (UNBOUND_DNS, UNBOUND_DOT) and the two jumps into them
-# are ever created, changed or removed. They never ACCEPT anything: a packet
-# is redirected (port 53), rejected (port 853) or handed on to the next rule,
-# so another firewall's rules keep working as before.
+# Only our own chains (UNBOUND_DNS, UNBOUND_DOT, UNBOUND_DNS6) and the jumps
+# into them are ever created, changed or removed. They never ACCEPT anything:
+# a packet is redirected (port 53), rejected (port 853, or 53 over IPv6
+# without IPv6 NAT) or handed on to the next rule, so another firewall's
+# rules keep working as before.
+
+# _chain_open IPT TABLE CHAIN: CHAIN ready for its rules to be appended. One
+# already in place is not emptied: its jump may be live (a hot install's new
+# supervisor finds the old one's), and an empty chain sends DNS to the
+# network's servers. Its rules, counted in $_old, keep working until
+# _chain_close deletes them, once the new ones follow them. Flushed only
+# when they cannot be listed. Fails when the chain cannot be had at all.
+_chain_open() {
+    _old=0
+    _ipt "$1" -w -t "$2" -N "$3" && return 0
+    if _co_s="$(_ipt "$1" -w -t "$2" -S "$3")"; then
+        _co_n=0
+        while IFS= read -r _co_l; do
+            case "$_co_l" in "-N $3") _co_n=1 ;; "-A $3 "*) _old=$((_old + 1)) ;; esac
+        done <<EOF
+$_co_s
+EOF
+        [ "$_co_n" = 1 ] && return 0
+        _old=0
+    fi
+    _ipt "$1" -w -t "$2" -F "$3"
+}
+
+# _chain_close IPT TABLE CHAIN: delete the $_old rules _chain_open left in
+# front of the new ones, from the last of them up: at each moment a packet
+# first meets whole old rules in their order, then all the new ones, so it
+# gets what the old chain or the new one would give it, never a mix (an
+# exempt uid never reaches an old redirect after losing its old RETURN). A
+# rule that cannot be deleted stays, the new ones behind it.
+_chain_close() {
+    while [ "$_old" -gt 0 ]; do
+        _ipt "$1" -w -t "$2" -D "$3" "$_old" || break
+        _old=$((_old - 1))
+    done
+    _old=0
+}
 
 # _nat_chain IPT: (re)build our nat chain. Fails if the kernel has no NAT.
 _nat_chain() {
     _i="$1"
-    _ipt "$_i" -w -t nat -N "$NAT_CHAIN" || _ipt "$_i" -w -t nat -F "$NAT_CHAIN" || return 1
+    _chain_open "$_i" nat "$NAT_CHAIN" || return 1
     for _u in $(exempt_uids | awk '!seen[$0]++'); do
         _ipt "$_i" -w -t nat -A "$NAT_CHAIN" -m owner --uid-owner "$_u" -j RETURN || return 1
     done
@@ -71,6 +108,7 @@ _nat_chain() {
     fi
     _ipt "$_i" -w -t nat -A "$NAT_CHAIN" -p udp --dport 53 -j REDIRECT --to-ports "$UB_PORT" || return 1
     _ipt "$_i" -w -t nat -A "$NAT_CHAIN" -p tcp --dport 53 -j REDIRECT --to-ports "$UB_PORT" || return 1
+    _chain_close "$_i" nat "$NAT_CHAIN"
 }
 
 # _nat_jump IPT: the jump from nat OUTPUT into our chain.
@@ -84,12 +122,13 @@ _nat_jump() {
 _dot_add() {
     _i="$1"
     rm -f "$RUN/dot.$_i"
-    if _ipt "$_i" -w -N "$DOT_CHAIN" || _ipt "$_i" -w -F "$DOT_CHAIN"; then
+    if _chain_open "$_i" filter "$DOT_CHAIN"; then
         for _u in $(exempt_uids | awk '!seen[$0]++'); do
             _ipt "$_i" -w -A "$DOT_CHAIN" -m owner --uid-owner "$_u" -j RETURN
         done
         _ipt "$_i" -w -A "$DOT_CHAIN" -p tcp --dport 853 -j REJECT --reject-with tcp-reset
         _ipt "$_i" -w -A "$DOT_CHAIN" -p udp --dport 853 -j REJECT
+        _chain_close "$_i" filter "$DOT_CHAIN"
         if _ipt "$_i" -w -C OUTPUT -j "$DOT_CHAIN" || _ipt "$_i" -w -I OUTPUT -j "$DOT_CHAIN"; then
             echo ok > "$RUN/dot.$_i"
         fi
@@ -100,12 +139,13 @@ _dot_add() {
 # _v6_block_add: (re)build the IPv6 DNS reject (kernels without IPv6 NAT,
 # falling back off) and its jump; 0 when it is in place.
 _v6_block_add() {
-    _ipt ip6tables -w -N "$V6_CHAIN" || _ipt ip6tables -w -F "$V6_CHAIN" || return 1
+    _chain_open ip6tables filter "$V6_CHAIN" || return 1
     for _u in $(exempt_uids | awk '!seen[$0]++'); do
         _ipt ip6tables -w -A "$V6_CHAIN" -m owner --uid-owner "$_u" -j RETURN || return 1
     done
     _ipt ip6tables -w -A "$V6_CHAIN" -p udp --dport 53 -j REJECT || return 1
     _ipt ip6tables -w -A "$V6_CHAIN" -p tcp --dport 53 -j REJECT --reject-with tcp-reset || return 1
+    _chain_close ip6tables filter "$V6_CHAIN"
     _ipt ip6tables -w -C OUTPUT -j "$V6_CHAIN" || _ipt ip6tables -w -I OUTPUT -j "$V6_CHAIN"
 }
 
