@@ -2026,7 +2026,9 @@ ctl settings-apply CACHE_SIZE=large THREADS=3 DNSSEC=0 REBIND_PROTECT=1 QNAME_MI
 opts="$(cat "$D/options.conf")"
 for want in "msg-cache-size: 32m" "rrset-cache-size: 64m" "num-threads: 3" "msg-cache-slabs: 4" \
             'module-config: "iterator"' "private-address: 192.168.0.0/16" "qname-minimisation: no" \
-            "verbosity: 2" "cache-min-ttl: 60" "cache-max-ttl: 3600" "prefetch: no" "serve-expired: no"; do
+            "verbosity: 2" "cache-min-ttl: 60" "cache-max-ttl: 3600" "prefetch: no" "serve-expired: no" \
+            "private-address: 127.0.0.0/8" "private-address: 0.0.0.0/8" \
+            "private-address: ::1/128" "private-address: ::/128"; do
     assert_contains "renders $want" "$want" "$opts"
 done
 # IPv6 to DNS servers off: Unbound still listens on ::1, where the phone's

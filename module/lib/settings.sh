@@ -149,8 +149,10 @@ write_options_conf() {
             echo '    module-config: "iterator"'
         fi
         if [ "$(opt REBIND_PROTECT)" = 1 ]; then
+            # Localhost and unspecified addresses too: a public name pointing
+            # at them reaches what listens on the phone itself.
             for _wo_pa in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 \
-                    fd00::/8 fe80::/10 ::ffff:0:0/96; do
+                    127.0.0.0/8 0.0.0.0/8 fd00::/8 fe80::/10 ::ffff:0:0/96 ::1/128 ::/128; do
                 echo "    private-address: $_wo_pa"
             done
             # A domain the network announces may answer with local addresses
