@@ -126,6 +126,20 @@ blocking. With the fallback setting off, DNS fails on such a network until
 Unbound can resolve. The reason shown (`health_why`) depends on the
 resolver: with DNS-over-TLS it says the network may block encrypted DNS.
 
+**Fail closed.** With the fallback setting off (`NETWORK_FALLBACK=0`), DNS
+also fails while Unbound is not running. The supervisor then keeps the
+redirect instead of removing it (`fail_closed` in `daemon.sh`; logged once
+per outage: `redirect: kept while Unbound is not running (falling back is
+off)`), and applies it at its start, before Unbound answers. Where IPv6 NAT
+is missing, IPv6 DNS is rejected by the filter-table chain `UNBOUND_DNS6`
+(`run/redirect.v6` holds `blocked`, `ctl status` says `"ipv6":"blocked"`);
+a failed build is remembered in `run/v6.failed`, logged once and retried on
+maintenance passes. A hot install's takeover keeps the redirect too
+(`run/takeover`, `all_down keep`). Stop, a disabled or removed module and
+`REDIRECT=0` (the Action button) still remove everything. Changing the
+switch does not reload Unbound: it wakes the supervisor and asks for a
+health recheck.
+
 **Hide server name.** Some networks let port 853 through but cut any TLS
 connection whose hello names a known DNS server (SNI). `HIDE_SNI=1` writes
 `tls-use-sni: no` to `options.conf` (encrypted resolvers only). Unbound

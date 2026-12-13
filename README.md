@@ -70,7 +70,8 @@ need a WebUI host app such as KsuWebUI or MMRL.
     answers from the internet).
   - **Network and blocking:** use IPv6 to reach DNS servers; ask the
     network for local names; fall back to the network's DNS (off: DNS
-    fails on such Wi-Fi until Unbound can resolve); notify about lasting
+    fails on such Wi-Fi until Unbound can resolve, and also while Unbound
+    is not running); notify about lasting
     problems; what blocked names answer ("no such domain" or 0.0.0.0); log
     level.
   - **Advanced:** your own Unbound settings (`custom.conf`). The few that
@@ -82,7 +83,8 @@ description, for example `[Running · Recursive (on this phone) · 312,456
 domains blocked]`. It also shows when DNS isn't filtered or something
 failed, such as `Network DNS fallback` (blocking goes on through the
 network's DNS servers) or `Cannot resolve on this network` (with the
-fallback turned off).
+fallback turned off), or `DNS is blocked` (Unbound is not running with
+the fallback turned off).
 
 **Notifications** (Android 10+, from the Shell app): when a problem lasts,
 such as Unbound failing to start, DNS failing on a network for 10 minutes,

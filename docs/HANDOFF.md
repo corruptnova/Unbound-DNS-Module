@@ -202,6 +202,14 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 42. **Clock note** (PR #29, `f7f9643`): every check reads the time from
     https://1.1.1.1/, whatever the resolver. The owner chose to keep it and
     say so: the card now does, under the check's title.
+43. **Fail closed** (design and plan `2026-12-13-fail-closed*`, built task
+    by task with a review after each): with `NETWORK_FALLBACK=0` the
+    supervisor keeps the redirect while Unbound is not running and applies
+    it at its start; `UNBOUND_DNS6` rejects IPv6 DNS where IPv6 NAT is
+    missing; a hot install's takeover keeps the redirect (`run/takeover`).
+    Status, notification, Action button and WebUI say DNS is blocked. A
+    switch change no longer reloads Unbound. See "Fail closed" in
+    `docs/DEVELOPMENT.md`.
 
 ## What is left
 
@@ -318,6 +326,9 @@ Not changed, with the reason:
 
 Not bugs to fix unless the owner asks; listed so they are not rediscovered
 as new:
+- A hot install from a version without fail closed: its old supervisor
+  removes the redirect as it stops, so that first switch-over still has a
+  gap.
 - A VPN as the default network: its DNS servers are used, nothing special.
 - A `custom.conf` setting its own `auto-trust-anchor-file`: both Unbounds
   may write it during a check.
@@ -485,7 +496,6 @@ From the session's suggestion lists; none is in the code yet:
   added after r3; until such a field exists, a name that must answer with
   one of them, such as a developer's `localtest.me`, needs a
   `private-domain` line in `custom.conf`.)
-- Opt-in fail-closed mode for DoT users while Unbound is down.
 - Later: app picker for redirect exemptions, settings/list export and
   import, one-tap suggested lists.
 - Blocklist merging already removes duplicates across lists and
