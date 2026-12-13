@@ -59,13 +59,19 @@ setting_var() {
 # setting_get KEY [DEFAULT]: the same, printed.
 setting_get() { setting_var "$@"; printf '%s' "$_sv"; }
 
-# setting_set KEY VALUE   (empty VALUE removes the key)
+# setting_set KEY VALUE   (empty VALUE removes the key). Under the settings
+# lock, so two writers at once cannot lose one's change. After 10 s it writes
+# anyway, as it did before the lock: the supervisor writes settings too, and
+# must not stop over one. Nothing else takes this lock, so no lock order.
 setting_set() {
     case "$1" in *[!A-Z0-9_]*|'') die "bad setting key" ;; esac
     case "$2" in *[!A-Za-z0-9._:/@+-]*) die "bad setting value" ;; esac
+    _ssl=0; lock_wait settings 10 && _ssl=1
     _tmp="$SETTINGS.tmp.$$"
     { [ -f "$SETTINGS" ] && grep -v "^$1=" "$SETTINGS"; [ -n "$2" ] && printf '%s=%s\n' "$1" "$2"; } > "$_tmp"
     mv -f "$_tmp" "$SETTINGS"
+    [ "$_ssl" = 0 ] || unlock settings
+    return 0
 }
 
 # --- validation (never trust what the WebUI sends) ---------------------------

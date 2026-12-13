@@ -71,6 +71,13 @@ lock_holder() {
 }
 holds_lock() { [ "$(cat "$D/run/$1.lock/pid" 2>/dev/null)" = "$_holder" ]; }
 release_holder() { touch "$D/run/$1.release"; wait "$_holder"; }
+# fail_context: printed after each of the first failures (lib.sh's fail):
+# the module log's last lines and the last calls the stubs saw.
+fail_context() {
+    [ -s "$D/log/module.log" ] && tail -n 12 "$D/log/module.log" | sed 's/^/    log  | /'
+    [ -s "$STUB_STATE/calls.log" ] && tail -n 8 "$STUB_STATE/calls.log" | sed 's/^/    call | /'
+    return 0
+}
 # What the root manager's module list shows: module.prop's description.
 desc() { sed -n 's/^description=//p' "$MOD/module.prop"; }
 desc_is() { [ "$(desc)" = "$1" ]; }
@@ -2052,6 +2059,22 @@ assert_eq "reset restores defaults" "$(ctl settings | grep -o '"settings":{[^}]*
 [ -f "$D/forwarders.list" ] && fail "reset removes custom servers" || pass
 assert_contains "reset rebuilds nxdomain blocks" "always_nxdomain" "$(cat "$D/blocklist.conf")"
 
+# Settings are written one at a time (the settings lock): a write waits while
+# another holds the lock, so two at once cannot lose either change.
+lock_holder settings
+ctl set refresh_hours 6 >/dev/null 2>&1 & _sw1=$!
+ctl redirect off >/dev/null 2>&1 & _sw2=$!
+sleep 2
+_s="$(cat "$D/settings.conf" 2>/dev/null)"
+assert_not_contains "settings lock: a setting not written while it is held" "REFRESH_HOURS=6" "$_s"
+assert_not_contains "settings lock: the redirect not written while it is held" "REDIRECT=0" "$_s"
+release_holder settings
+wait "$_sw1" "$_sw2"
+_s="$(cat "$D/settings.conf" 2>/dev/null)"
+assert_contains "settings lock: the setting written once it is free" "REFRESH_HOURS=6" "$_s"
+assert_contains "settings lock: the redirect written once it is free" "REDIRECT=0" "$_s"
+ctl set refresh_hours 12 >/dev/null; ctl redirect on >/dev/null
+
 # --- settings: applied to a running Unbound, rolled back when it fails ------------
 echo 'cache-max-ttl: 999' > "$STUB_STATE/fail-if"
 _sn="$(snapshots)"
@@ -3007,7 +3030,11 @@ new_log_has "install: the new version took over without a reboot" && pass \
 old="$(dpid)"
 ctl takeover >/dev/null 2>&1
 wait_for 30 new_dpid "$old" && pass || fail "takeover: update: a new supervisor"
-[ -d "/proc/$old" ] && fail "takeover: update: the old supervisor is gone" || pass
+# Gone, or a zombie its parent has yet to reap (as the module's alive() sees
+# it): where the reaper is slow, an old supervisor that has exited can still
+# have a /proc entry for a second.
+wait_for 5 eval '! [ -d "/proc/$old" ] || grep -q "^[^(]*([^)]*) Z " "/proc/$old/stat"' && pass \
+    || fail "takeover: update: the old supervisor is gone"
 wait_for 10 jump_present && pass || fail "takeover: update: redirect back on"
 assert_eq "takeover: update: one supervisor" 1 "$(supervisors)"
 assert_contains "takeover: update: status" '"redirect_active":true' "$(ctl status)"

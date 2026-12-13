@@ -11,7 +11,14 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 pass() { PASSES=$((PASSES + 1)); }
-fail() { FAILS=$((FAILS + 1)); printf 'FAIL: %s\n' "$*" >&2; }
+# fail MESSAGE: counted and printed. For the first five, a test file's own
+# fail_context (if it has one) prints what led to it, as CI keeps nothing
+# else of the run.
+fail() {
+    FAILS=$((FAILS + 1)); printf 'FAIL: %s\n' "$*" >&2
+    if [ "$FAILS" -le 5 ] && command -v fail_context >/dev/null 2>&1; then fail_context >&2; fi
+    return 0
+}
 
 # assert_eq NAME EXPECTED ACTUAL
 assert_eq() {
