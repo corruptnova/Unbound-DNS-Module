@@ -785,10 +785,16 @@ rotate_logs() {
         _unwanted_scan_locked
         if ublog_filter < "$UBLOG" > "$UBLOG.1.tmp" && mv -f "$UBLOG.1.tmp" "$UBLOG.1"; then
             _unwanted_scan_locked
+            # The blocked lookups logged since the first count: the copy
+            # leaves them out.
+            _blocked_fold
             # What Unbound wrote after that scan is taken just before the
-            # emptying, scanned, and kept in the copy.
+            # emptying, scanned, kept in the copy, and its blocked lookups
+            # past the count above are counted.
             _rl_p="$(cat "$UNWANTED_POS" 2>/dev/null)"
             case "$_rl_p" in ''|*[!0-9]*) _rl_p=0 ;; esac
+            _rl_b="$(cat "$BLOCKED_POS" 2>/dev/null)"
+            case "$_rl_b" in ''|*[!0-9]*) _rl_b=0 ;; esac
             tail -c +"$((_rl_p + 1))" "$UBLOG" > "$RUN/ublog.tail" 2>/dev/null
             if : > "$UBLOG"; then
                 _blocked_setpos 0
@@ -796,9 +802,14 @@ rotate_logs() {
                 if [ -s "$RUN/ublog.tail" ]; then
                     ublog_filter < "$RUN/ublog.tail" >> "$UBLOG.1"
                     unwanted_found "$RUN/ublog.tail" || :
+                    setting_var LOG_BLOCKED 0
+                    if [ "$_sv" = 1 ] && [ "$_rl_b" -ge "$_rl_p" ]; then
+                        tail -c +"$((_rl_b - _rl_p + 1))" "$RUN/ublog.tail" > "$RUN/ublog.tail.b" 2>/dev/null
+                        _blocked_count "$RUN/ublog.tail.b" || :
+                    fi
                 fi
             fi
-            rm -f "$RUN/ublog.tail"
+            rm -f "$RUN/ublog.tail" "$RUN/ublog.tail.b"
         fi
         unlock unwanted
         unlock blocked

@@ -2855,6 +2855,37 @@ assert_not_contains "blocked: rotated copy without blocked lines" 'always_nxdoma
 assert_contains "blocked: counted before rotating" 'big.example' "$(ctl blocked)"
 ctl stop >/dev/null 2>&1
 wait_for 10 daemon_gone
+# Blocked lookups Unbound logs while the log is rotated (after the first
+# count, before the log is emptied) are counted, each once: none goes with
+# the lines left out of the copy, and none is counted twice.
+rm -f "$D/log/unbound.log" "$D/log/unbound.log.1" "$D/run/blocked.pos" "$D/run/unwanted.pos"
+{ _n=0; while [ "$_n" -lt 9000 ]; do echo "Dec 07 12:00:00 unbound[4242:0] info: ordinary filler line number $_n padding padding"; _n=$((_n + 1)); done; } > "$D/log/unbound.log"
+(
+    . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/daemon.sh"; . "$MOD/lib/blocked.sh"; . "$MOD/lib/cachesave.sh"
+    eval "$(sed -n '/^_unwanted_scan_locked() {/,/^}/p' "$MOD/lib/cachesave.sh" | sed 's/^_unwanted_scan_locked()/_real_scan()/')"
+    eval "$(sed -n '/^_blocked_fold() {/,/^}/p' "$MOD/lib/blocked.sh" | sed 's/^_blocked_fold()/_real_fold()/')"
+    # One before the copy, one after the last scan, one after the last count.
+    _sc=0; _fc=0
+    _unwanted_scan_locked() {
+        _real_scan; _r=$?
+        _sc=$((_sc + 1))
+        case "$_sc" in 1) blocked_line early.example early.example ;; 2) blocked_line mid.example mid.example ;; esac
+        return "$_r"
+    }
+    _blocked_fold() {
+        _real_fold
+        _fc=$((_fc + 1))
+        [ "$_fc" = 2 ] && blocked_line late.example late.example
+        return 0
+    }
+    rotate_logs
+)
+bj="$(ctl blocked)"
+for _x in early mid late; do
+    assert_contains "blocked: logged during rotation: $_x counted once" "\"name\":\"$_x.example\",\"zone\":\"$_x.example\",\"count\":1" "$bj"
+done
+assert_not_contains "blocked: logged during rotation: not in the copy" 'always_nxdomain' "$(cat "$D/log/unbound.log.1")"
+rm -f "$D/log/unbound.log" "$D/log/unbound.log.1"
 # The main page's Blocked tile: the total from the status, and whether
 # recording is on (the tile asks for it when off).
 ctl settings-apply LOG_BLOCKED=0 >/dev/null

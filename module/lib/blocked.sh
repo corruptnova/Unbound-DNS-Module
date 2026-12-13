@@ -63,26 +63,36 @@ _blocked_fold() {
     _blocked_state
     [ "$_bfs" -ge "$_bfr" ] || _blocked_setpos 0
     [ "$_bfs" -gt "$_bfp" ] || return 0
-    _bft="$BLOCKED_FILE.tmp.$$"
+    _bfi="$BLOCKED_FILE.tmp.$$.in"
     # Only the bytes seen above, up to the last newline.
-    tail -c +"$((_bfp + 1))" "$UBLOG" 2>/dev/null | head -c "$((_bfs - _bfp))" > "$_bft.in" 2>/dev/null
-    _bfc="$(wc -c < "$_bft.in")"
-    if [ -z "$(tail -c 1 "$_bft.in")" ]; then _bfk="$_bfc"
-    else _bfk="$((_bfc - $(tail -n 1 "$_bft.in" | wc -c)))"; fi
-    if [ "$_bfk" -gt 0 ]; then
-        : > "$_bft"; chmod 0600 "$_bft"
-        # BusyBox awk exits 0 when its writes fail (a full disk): the new
-        # tally must be there and start with its header line.
-        if head -c "$_bfk" "$_bft.in" | LC_ALL=C awk -v tally="$BLOCKED_FILE" -v now="$(now)" \
-                -f "$LIB_DIR/blocked.awk" > "$_bft" 2>/dev/null \
-                && [ -s "$_bft" ] && IFS= read -r _bfh < "$_bft" && case "$_bfh" in "#$TAB"*) true ;; *) false ;; esac; then
-            if cmp -s "$_bft" "$BLOCKED_FILE" 2>/dev/null; then rm -f "$_bft"
-            else mv -f "$_bft" "$BLOCKED_FILE"; fi
-            _blocked_setpos "$((_bfp + _bfk))"
-        fi
-    fi
-    rm -f "$_bft" "$_bft.in"
+    tail -c +"$((_bfp + 1))" "$UBLOG" 2>/dev/null | head -c "$((_bfs - _bfp))" > "$_bfi" 2>/dev/null
+    _blocked_count "$_bfi" && [ "$_bfk" -gt 0 ] && _blocked_setpos "$((_bfp + _bfk))"
+    rm -f "$_bfi"
     return 0
+}
+
+# _blocked_count FILE: FILE's complete lines (up to its last newline) into
+# the tally, for a caller that holds the blocked lock. Sets $_bfk to the
+# bytes counted. Returns 1, having counted nothing, when the new tally
+# could not be written.
+_blocked_count() {
+    _bfc="$(wc -c < "$1")"
+    if [ -z "$(tail -c 1 "$1")" ]; then _bfk="$_bfc"
+    else _bfk="$((_bfc - $(tail -n 1 "$1" | wc -c)))"; fi
+    [ "$_bfk" -gt 0 ] || return 0
+    _bft="$BLOCKED_FILE.tmp.$$"
+    : > "$_bft"; chmod 0600 "$_bft"
+    # BusyBox awk exits 0 when its writes fail (a full disk): the new
+    # tally must be there and start with its header line.
+    if head -c "$_bfk" "$1" | LC_ALL=C awk -v tally="$BLOCKED_FILE" -v now="$(now)" \
+            -f "$LIB_DIR/blocked.awk" > "$_bft" 2>/dev/null \
+            && [ -s "$_bft" ] && IFS= read -r _bfh < "$_bft" && case "$_bfh" in "#$TAB"*) true ;; *) false ;; esac; then
+        if cmp -s "$_bft" "$BLOCKED_FILE" 2>/dev/null; then rm -f "$_bft"
+        else mv -f "$_bft" "$BLOCKED_FILE"; fi
+        return 0
+    fi
+    rm -f "$_bft"; _bfk=0
+    return 1
 }
 
 # blocked_clear: an empty tally from now, the log's end as the new start.

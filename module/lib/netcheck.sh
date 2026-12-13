@@ -20,27 +20,34 @@ _nc_targets() {
 }
 
 # _nc_curl ARG...: the module's curl as Unbound's user (whom the module's own
-# port-853 block lets through), the CA bundle on fd 3. Prints curl's output.
+# port-853 block lets through), the CA bundle ($_nc_ca, if any) on fd 3.
+# Prints curl's output.
 _nc_curl() {
-    _ncc_ca="$(ca_bundle 2>/dev/null)" || _ncc_ca=/dev/null
+    _ncc_ca="${_nc_ca:-/dev/null}"
     [ -r "$_ncc_ca" ] || _ncc_ca=/dev/null
     "$BIN/dropexec" run "$UB_UID" "$UB_UID" "$UB_UID" "$BIN/curl" -q -s \
         --connect-timeout 4 --max-time 5 "$@" 3< "$_ncc_ca" 2>/dev/null
 }
 
-# _nc_tls ADDR PORT [NAME]: a TLS handshake with the server. With NAME, it is
-# sent (SNI) and the certificate is checked against it, as Unbound does;
-# without, neither (as with Hide server name, where Unbound still checks the
-# certificate, which this cannot). Prints ok, cut (it connected, but the
-# handshake did not finish), port (it did not connect) or cert (the
-# certificate is not valid for NAME).
+# _nc_tls ADDR PORT [NAME]: a TLS handshake with the server, offering no
+# application protocol (ALPN), as a DNS-over-TLS client. With NAME, it is
+# sent (SNI) and the certificate is checked against it, as Unbound does,
+# when there is a bundle to check it with ($_nc_ca); without NAME, neither
+# (as with Hide server name, where Unbound still checks the certificate,
+# which this cannot). Prints ok, cut (it connected, but the handshake did
+# not finish), port (it did not connect) or cert (the certificate is not
+# valid for NAME).
 _nc_tls() {
     _nt_h="$1"; case "$1" in *:*) _nt_h="[$1]" ;; esac
-    if [ -n "${3:-}" ]; then
+    if [ -z "${3:-}" ]; then
+        _nt_w="$(_nc_curl -o /dev/null -k -w '%{time_connect} %{time_appconnect}' --no-alpn "https://$_nt_h:$2/")"
+    elif [ -n "$_nc_ca" ]; then
         _nt_w="$(_nc_curl -o /dev/null --cacert /proc/self/fd/3 --connect-to "$3:$2:$_nt_h:$2" \
-            -w '%{time_connect} %{time_appconnect}' "https://$3:$2/")"
+            -w '%{time_connect} %{time_appconnect}' --no-alpn "https://$3:$2/")"
     else
-        _nt_w="$(_nc_curl -o /dev/null -k -w '%{time_connect} %{time_appconnect}' "https://$_nt_h:$2/")"
+        # No bundle: the name is sent all the same, and nothing is checked.
+        _nt_w="$(_nc_curl -o /dev/null -k --connect-to "$3:$2:$_nt_h:$2" \
+            -w '%{time_connect} %{time_appconnect}' --no-alpn "https://$3:$2/")"
     fi
     _nt_x=$?
     case "$_nt_x" in 51|60) echo cert; return 0 ;; esac
@@ -71,10 +78,12 @@ _nc_clock() {
 # minutes off), ok (Unbound's way gets through to a server), sni (with the
 # name it fails, without it connects), port (nothing connects), intercept
 # (a certificate not valid for its name), fail. With Recursive there are no
-# servers to try: "recursive", with the clock.
+# servers to try: "recursive", with the clock. Without a certificate bundle
+# no certificate is checked (ca=0), so no "intercept" either.
 netcheck_run() {
     netdns_read
     _nc_res="$(opt RESOLVER)"; _nc_hide="$(opt HIDE_SNI)"
+    _nc_ca="$(ca_bundle 2>/dev/null)" || _nc_ca=""
     _nc_off="$(_nc_clock)"
     _nc_lines=""; _nc_ok=0; _nc_sni=0; _nc_port=1; _nc_cert=0; _nc_any=0
     if [ "$_nc_res" != recursive ]; then
@@ -113,6 +122,7 @@ EOF
         echo "resolver=$_nc_res"
         echo "hide=$_nc_hide"
         echo "clock=$_nc_off"
+        echo "ca=$([ -n "$_nc_ca" ] && echo 1 || echo 0)"
         echo "verdict=$_nc_v"
         printf '%s' "$_nc_lines"
     } > "$NETCHECK.tmp" && mv -f "$NETCHECK.tmp" "$NETCHECK"
@@ -158,14 +168,19 @@ netcheck_short() {
     esac
 }
 
-# netcheck_json: the last check, as JSON (null when there is none).
+# netcheck_json: the last check, as JSON (null when there is none). "certs":
+# whether certificates were checked (a check from before "ca=" says yes).
 netcheck_json() {
     if [ ! -s "$NETCHECK" ]; then printf 'null'; return 0; fi
-    _ncj_v="$(_nc_get verdict)"
-    printf '{"time":%s,"net":"%s","resolver":"%s","clock":%s,"verdict":"%s","text":"%s","servers":[' \
+    _ncj_v="$(_nc_get verdict)"; _ncj_t="$(netcheck_verdict_text "$_ncj_v")"
+    _ncj_c=1; [ "$(_nc_get ca)" = 0 ] && _ncj_c=0
+    if [ "$_ncj_c" = 0 ] && [ "$(_nc_get resolver)" != recursive ]; then
+        _ncj_t="$_ncj_t The certificates could not be checked: there is no certificate bundle."
+    fi
+    printf '{"time":%s,"net":"%s","resolver":"%s","clock":%s,"certs":%s,"verdict":"%s","text":"%s","servers":[' \
         "$(json_num "$(_nc_get time)")" "$(json_esc "$(_nc_get net)")" "$(json_esc "$(_nc_get resolver)")" \
-        "$(json_num_or_null "$(_nc_get clock)")" "$(json_esc "$_ncj_v")" \
-        "$(json_esc "$(netcheck_verdict_text "$_ncj_v")")"
+        "$(json_num_or_null "$(_nc_get clock)")" "$(json_bool "$_ncj_c")" "$(json_esc "$_ncj_v")" \
+        "$(json_esc "$_ncj_t")"
     _ncj_s=""
     while read -r _ncj_a _ncj_p _ncj_n _ncj_named _ncj_bare; do
         [ -n "$_ncj_a" ] || continue

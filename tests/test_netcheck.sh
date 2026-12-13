@@ -38,7 +38,9 @@ assert_contains "one server per name, IPv4 first" '"servers":[{"addr":"9.9.9.9",
 assert_contains "with the name, at its address" "curl --connect-to dns.quad9.net:853:9.9.9.9:853" "$(cat "$STUB_STATE/calls.log")"
 assert_contains "as Unbound's user, the CA bundle on fd 3" "dropexec run 3003 3003 3003 $MOD/bin/curl -q -s --connect-timeout 4 --max-time 5 -o /dev/null --cacert /proc/self/fd/3" \
     "$(cat "$STUB_STATE/calls.log")"
+assert_contains "no ALPN, as a DNS-over-TLS client" "curl --no-alpn" "$(cat "$STUB_STATE/calls.log")"
 assert_contains "clock right" '"clock":0' "$j"
+assert_contains "certificates checked" '"certs":true' "$j"
 assert_contains "said in a sentence" "Encrypted DNS gets through on this network." "$j"
 assert_contains "logged" "network check: ok" "$(cat "$D/log/module.log")"
 
@@ -66,6 +68,21 @@ j="$(ctl netcheck)"
 assert_contains "clock an hour ahead" '"verdict":"clock"' "$j"
 assert_contains "clock: by how much" '"clock":36' "$j"
 rm -f "$STUB_STATE/http-date"
+
+# No certificate bundle (no trust store found): the name is still sent, but
+# no certificate can be checked, which says nothing about the network.
+mv "$TMP/ca.pem" "$TMP/ca.pem.away"
+: > "$STUB_STATE/calls.log"
+j="$(ctl netcheck)"
+assert_contains "no bundle: gets through" '"verdict":"ok"' "$j"
+assert_contains "no bundle: the name still sent" "curl --connect-to dns.quad9.net:853:9.9.9.9:853" "$(cat "$STUB_STATE/calls.log")"
+assert_contains "no bundle: not checked" '"certs":false' "$j"
+assert_contains "no bundle: said" "The certificates could not be checked: there is no certificate bundle." "$j"
+tls dns.quad9.net cut
+assert_contains "no bundle: cut by name all the same" '"verdict":"sni"' "$(ctl netcheck)"
+reset_tls
+mv "$TMP/ca.pem.away" "$TMP/ca.pem"
+assert_contains "a bundle again: checked" '"certs":true' "$(ctl netcheck)"
 
 ctl settings-apply "RESOLVER=custom" "FORWARDERS=2001:db8::1@8853#a.example,192.0.2.1@8853#a.example,192.0.2.2#b.example,192.0.2.3#c.example" >/dev/null
 j="$(ctl netcheck)"
