@@ -143,9 +143,11 @@ everything as JSON, including its one collapsed line (`summary`), from
 transports and capabilities), run/netdns and run/bypass, module.log and
 the last check. `ctl.sh netcheck` (`lib/netcheck.sh`) checks the
 encrypted servers the way the by-hand check above does, as Unbound's
-user with the CA bundle on fd 3: at most two servers (one per TLS name,
-IPv4 first), with the name and, when that fails or Hide server name is
-on, without it; plus the phone's clock against the Date header of
+user with the CA bundle on fd 3 and no ALPN (as a DNS-over-TLS client):
+at most two servers (one per TLS name, IPv4 first), with the name and,
+when that fails or Hide server name is on, without it. With no bundle the
+name is still sent but no certificate checked (`ca=0`, `"certs":false`,
+said in the verdict's text). Plus the phone's clock against the Date header of
 https://1.1.1.1/. It writes run/netcheck with the network id, and the
 card ignores a check from another network. The supervisor starts it in
 the background whenever the "cannot resolve" message changes with an
@@ -213,7 +215,9 @@ the tally keeps the 500 most recently blocked names. A filter keeps these
 lines, and the other local-zone answers `log-local-actions` writes (not the
 `inform` types), out of every view of Unbound's log (the Log card, `diag`,
 the error text of a failed reload, `unbound.log.1`). Rotation folds the log
-into the tally first, under the same lock. `ctl.sh blocked` prints the
+into the tally first, under the same lock, again just before the log is
+emptied, and counts the blocked lines of the tail it keeps (past that
+fold, so none twice). `ctl.sh blocked` prints the
 tally as JSON and `blocked-clear` empties it.
 
 **Trust store.** `lib/trust.sh` builds `run/ca.pem` from the first system
