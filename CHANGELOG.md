@@ -9,6 +9,7 @@ user; the how and why belong in the commit message.
 - No reboot needed on KernelSU v3.3.2+, KernelSU-Next and FinaSU: a new install or an update starts right away (an update replaces the running version; apps use the network's DNS for those few seconds). Magisk and APatch still need a reboot.
 - Fix: when the phone's certificates could not be read, the Network card's check blamed the network for blocking encrypted DNS by the server's name and suggested Hide server name. It now checks without them and says the certificates could not be checked.
 - Fix: blocked lookups logged at the moment Unbound's log was rotated were not counted on the Blocked lookups page.
+- The Network card's encrypted DNS check now says that it also contacts 1.1.1.1 (Cloudflare), to check the phone's clock.
 
 ## v1.26.3-r3
 

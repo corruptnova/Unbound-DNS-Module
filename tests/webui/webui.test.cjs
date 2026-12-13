@@ -224,6 +224,7 @@ function check(name, ok, detail = '') {
         check('check: cut with the name', (await page.textContent('#net-checks')).includes("With the server's name: cut off"));
         check('check: works without it', (await page.textContent('#net-checks')).includes('Without the name: works'));
         check('check: the fix offered', await page.isVisible('#net-fix-btn'));
+        check('check: says it contacts 1.1.1.1', (await page.textContent('#net-check')).includes('also contacts 1.1.1.1 (Cloudflare) to read the time'));
         await shot(page, 'network-check-sni-light', page.locator('#net-check'));
         await page.click('#net-fix-btn');
         await page.waitForFunction(() => document.getElementById('net-verdict').textContent.includes('gets through'), null, { timeout: 30000 });
