@@ -2062,18 +2062,18 @@ assert_contains "reset rebuilds nxdomain blocks" "always_nxdomain" "$(cat "$D/bl
 # Settings are written one at a time (the settings lock): a write waits while
 # another holds the lock, so two at once cannot lose either change.
 lock_holder settings
-ctl settings-apply NOTIFY=0 >/dev/null 2>&1 & _sw1=$!
+ctl set refresh_hours 6 >/dev/null 2>&1 & _sw1=$!
 ctl redirect off >/dev/null 2>&1 & _sw2=$!
 sleep 2
 _s="$(cat "$D/settings.conf" 2>/dev/null)"
-assert_not_contains "settings lock: a setting not written while it is held" "NOTIFY=0" "$_s"
+assert_not_contains "settings lock: a setting not written while it is held" "REFRESH_HOURS=6" "$_s"
 assert_not_contains "settings lock: the redirect not written while it is held" "REDIRECT=0" "$_s"
 release_holder settings
 wait "$_sw1" "$_sw2"
 _s="$(cat "$D/settings.conf" 2>/dev/null)"
-assert_contains "settings lock: the setting written once it is free" "NOTIFY=0" "$_s"
+assert_contains "settings lock: the setting written once it is free" "REFRESH_HOURS=6" "$_s"
 assert_contains "settings lock: the redirect written once it is free" "REDIRECT=0" "$_s"
-ctl settings-apply NOTIFY=1 >/dev/null; ctl redirect on >/dev/null
+ctl set refresh_hours 12 >/dev/null; ctl redirect on >/dev/null
 
 # --- settings: applied to a running Unbound, rolled back when it fails ------------
 echo 'cache-max-ttl: 999' > "$STUB_STATE/fail-if"
