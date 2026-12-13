@@ -66,7 +66,8 @@ need a WebUI host app such as KsuWebUI or MMRL.
   - **DNSSEC:** validate (on by default); log failures but don't block;
     update or reset the trust anchor.
   - **Privacy and security:** query-name minimisation; DNS-rebinding
-    protection (no private addresses in answers from the internet).
+    protection (no private or local addresses, such as 127.0.0.1, in
+    answers from the internet).
   - **Network and blocking:** use IPv6 to reach DNS servers; ask the
     network for local names; fall back to the network's DNS (off: DNS
     fails on such Wi-Fi until Unbound can resolve); notify about lasting

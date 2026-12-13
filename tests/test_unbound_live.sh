@@ -182,6 +182,10 @@ server:
     local-data: "printer.lan. A 192.168.1.50"
     local-data: "printer.corp. A 192.168.1.51"
     local-data: "50.1.168.192.in-addr.arpa. PTR printer.lan."
+    local-data: "printer.loop. A 127.0.0.1"
+    local-data: "printer.zero. A 0.0.0.0"
+    local-data: "printer.loop6. AAAA ::1"
+    local-data: "printer.zero6. AAAA ::"
 EOF
 "$UNBOUND" -d -c "$TMP/net.conf" > "$TMP/net.out" 2>&1 &
 NET=$!
@@ -270,16 +274,23 @@ ubctl list_local_zones | grep -qFx '168.192.in-addr.arpa. static' && pass || fai
 # ok but changes nothing at run time (the answer stays stripped), so the
 # module must put private-domain in options.conf. Printed below, not asserted
 # (other versions may differ). corp is a name the module does not name; it
-# names lan and the other fixed zones (localnames.sh) whenever rebind
-# protection is on.
-ub_ask() {      # ZONE: forwarded to the network's server, printer.ZONE asked
+# always names lan and the other fixed zones (settings.sh). Localhost and
+# unspecified addresses (127.0.0.0/8, 0.0.0.0/8, ::1, ::) are stripped too:
+# a public name pointing at them reaches what listens on the phone itself.
+ub_ask() {      # ZONE [TYPE]: forwarded to the network's server, printer.ZONE asked
     ubctl forward_add +i "$1." "127.0.0.1@$((PORT + 1))" >/dev/null
     ubctl flush_zone "$1." >/dev/null
-    q +short "printer.$1" A
+    q +short "printer.$1" "${2:-A}"
 }
+assert_eq "live: without rebind protection, 127.0.0.1 gets through" 127.0.0.1 "$(ub_ask loop)"
 render_live REBIND_PROTECT=1; reload_unbound
 assert_eq "live: rebind protection strips a private answer" "" "$(ub_ask corp)"
 assert_eq "live: the module's options.conf lets the local names through" 192.168.1.50 "$(ub_ask lan)"
+assert_eq "live: rebind protection strips 127.0.0.1" "" "$(ub_ask loop)"
+assert_eq "live: rebind protection strips 0.0.0.0" "" "$(ub_ask zero)"
+assert_eq "live: rebind protection strips ::1" "" "$(ub_ask loop6 AAAA)"
+assert_eq "live: rebind protection strips ::" "" "$(ub_ask zero6 AAAA)"
+for z in loop. zero. loop6. zero6.; do ubctl forward_remove +i "$z" >/dev/null; ubctl flush_zone "$z" >/dev/null; done
 ubctl forward_remove +i corp. >/dev/null
 cp "$T/custom.conf" "$TMP/custom.keep"
 printf 'server:\n    private-domain: "corp"\n' >> "$T/custom.conf"

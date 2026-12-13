@@ -480,9 +480,11 @@ of these as safe to leave; none changes what a user gets in practice:
 ### Ideas suggested earlier, not started
 
 From the session's suggestion lists; none is in the code yet:
-- Rebinding protection: `settings.sh` (`REBIND_PROTECT`) lacks
-  `127.0.0.0/8`, `0.0.0.0/8`, `::1/128`, `::/128`; plus a
-  `private-domain` exceptions field.
+- Rebinding protection: a `private-domain` exceptions field in Settings.
+  (The missing `127.0.0.0/8`, `0.0.0.0/8`, `::1/128` and `::/128` were
+  added after r3; until such a field exists, a name that must answer with
+  one of them, such as a developer's `localtest.me`, needs a
+  `private-domain` line in `custom.conf`.)
 - Opt-in fail-closed mode for DoT users while Unbound is down.
 - Later: app picker for redirect exemptions, settings/list export and
   import, one-tap suggested lists.
