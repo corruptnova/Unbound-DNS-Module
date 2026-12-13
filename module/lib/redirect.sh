@@ -4,10 +4,12 @@
 # nat/OUTPUT -> UNBOUND_DNS: RETURN for exempt uids and NAT64 discovery,
 # REDIRECT udp/tcp 53 to UB_PORT. filter/OUTPUT -> UNBOUND_DOT: REJECT 853 (DNS-over-TLS/QUIC) so
 # nothing quietly bypasses the resolver. IPv6 is best effort: kernels without
-# IPv6 NAT keep their IPv6 DNS untouched rather than losing DNS altogether.
+# IPv6 NAT keep their IPv6 DNS untouched rather than losing DNS altogether,
+# unless falling back is off: then filter/OUTPUT -> UNBOUND_DNS6 rejects it.
 
 NAT_CHAIN=UNBOUND_DNS
 DOT_CHAIN=UNBOUND_DOT
+V6_CHAIN=UNBOUND_DNS6
 AID_NETWORK_STACK=1073
 CAPTIVE_PORTAL_PKGS="com.android.captiveportallogin com.google.android.captiveportallogin"
 
@@ -95,6 +97,40 @@ _dot_add() {
     return 0
 }
 
+# _v6_block_add: (re)build the IPv6 DNS reject (kernels without IPv6 NAT,
+# falling back off) and its jump; 0 when it is in place.
+_v6_block_add() {
+    _ipt ip6tables -w -N "$V6_CHAIN" || _ipt ip6tables -w -F "$V6_CHAIN" || return 1
+    for _u in $(exempt_uids | awk '!seen[$0]++'); do
+        _ipt ip6tables -w -A "$V6_CHAIN" -m owner --uid-owner "$_u" -j RETURN || return 1
+    done
+    _ipt ip6tables -w -A "$V6_CHAIN" -p udp --dport 53 -j REJECT || return 1
+    _ipt ip6tables -w -A "$V6_CHAIN" -p tcp --dport 53 -j REJECT --reject-with tcp-reset || return 1
+    _ipt ip6tables -w -C OUTPUT -j "$V6_CHAIN" || _ipt ip6tables -w -I OUTPUT -j "$V6_CHAIN"
+}
+
+_v6_block_del() {
+    while _ipt ip6tables -w -C OUTPUT -j "$V6_CHAIN"; do
+        _ipt ip6tables -w -D OUTPUT -j "$V6_CHAIN" || break
+    done
+    _ipt ip6tables -w -F "$V6_CHAIN"; _ipt ip6tables -w -X "$V6_CHAIN"
+    return 0
+}
+
+# _v6_none: no IPv6 NAT here. Falling back off: reject IPv6 DNS and record
+# "blocked"; otherwise (or if even that fails) it stays "unsupported".
+_v6_none() {
+    _chains_del ip6tables
+    if [ "$(opt NETWORK_FALLBACK)" = 0 ] && _v6_block_add; then
+        echo blocked > "$RUN/redirect.v6"
+        log "redirect: IPv6 DNS rejected (no IPv6 NAT, falling back is off)"
+    else
+        _v6_block_del
+        echo unsupported > "$RUN/redirect.v6"
+        log "redirect: IPv6 DNS not redirected (no IPv6 NAT)"
+    fi
+}
+
 # _chains_add IPT: everything for one family. The jump into the redirect
 # goes in last: once it exists (what redirect_active checks), every other
 # rule is already in place.
@@ -117,20 +153,19 @@ _chains_del() {
     return 0
 }
 
-# redirect_apply: IPv4 must succeed; IPv6 is recorded as ok/unsupported.
+# redirect_apply: IPv4 must succeed; IPv6 is recorded as ok/unsupported/blocked.
 # IPv6 goes first so its status is known by the time the IPv4 jump (which
 # redirect_active looks for) appears.
 redirect_apply() {
     if _chains_add ip6tables; then
         echo ok > "$RUN/redirect.v6"
     else
-        _chains_del ip6tables
-        echo unsupported > "$RUN/redirect.v6"
-        log "redirect: IPv6 NAT unavailable on this kernel; IPv6 DNS is not redirected"
+        _v6_none
     fi
     if ! _chains_add iptables; then
         _chains_del iptables
         _chains_del ip6tables
+        _v6_block_del
         rm -f "$RUN/redirect.v6"
         log "redirect: failed to install IPv4 rules"
         return 1
@@ -141,6 +176,7 @@ redirect_apply() {
 redirect_remove() {
     _chains_del iptables
     _chains_del ip6tables
+    _v6_block_del
     rm -f "$RUN/redirect.v6" "$RUN/nat64.iptables" "$RUN/nat64.ip6tables" \
         "$RUN/dot.iptables" "$RUN/dot.ip6tables"
 }
@@ -171,6 +207,13 @@ _installed() {
     [ "$_inst" = ok ]
 }
 
+# _v6_is WORD: run/redirect.v6 says WORD.
+_v6_is() {
+    _v6w=""
+    read -r _v6w < "$RUN/redirect.v6" 2>/dev/null
+    [ "$_v6w" = "$1" ]
+}
+
 # redirect_active: the IPv4 jump into the redirect is there.
 redirect_active() {
     _has_jump iptables nat "$NAT_CHAIN"
@@ -187,6 +230,9 @@ redirect_missing() {
     if _installed iptables dot; then
         _has_jump iptables filter "$DOT_CHAIN"; [ $? = 1 ] && return 0
     fi
+    if _v6_is blocked; then
+        _has_jump ip6tables filter "$V6_CHAIN"; [ $? = 1 ] && return 0
+    fi
     _installed ip6tables v6 || return 1
     _has_jump ip6tables nat "$NAT_CHAIN"; [ $? = 1 ] && return 0
     if _installed ip6tables dot; then
@@ -200,10 +246,19 @@ redirect_missing() {
 redirect_repair() {
     _fixed=""
     for _i in iptables ip6tables; do
-        [ "$_i" = iptables ] || _installed ip6tables v6 || continue
+        [ "$_i" = iptables ] || _installed ip6tables v6 || _v6_is blocked || continue
         if _installed "$_i" dot && ! _ipt "$_i" -w -C OUTPUT -j "$DOT_CHAIN"; then
             _dot_add "$_i"
             _fixed="$_fixed $_i/$DOT_CHAIN"
+        fi
+        if [ "$_i" = ip6tables ] && _v6_is blocked; then
+            _ipt ip6tables -w -C OUTPUT -j "$V6_CHAIN" && continue
+            if _v6_block_add; then
+                _fixed="$_fixed ip6tables/$V6_CHAIN"
+            else
+                _v6_none
+            fi
+            continue
         fi
         _ipt "$_i" -w -t nat -C OUTPUT -j "$NAT_CHAIN" && continue
         if _nat_chain "$_i" && _nat_jump "$_i"; then
@@ -212,11 +267,20 @@ redirect_repair() {
             log "redirect: could not put the IPv4 rules back"
             return 1
         else
-            _chains_del ip6tables
-            echo unsupported > "$RUN/redirect.v6"
-            log "redirect: could not put the IPv6 rules back; IPv6 DNS is not redirected"
+            _v6_none
         fi
     done
     [ -z "$_fixed" ] || log "redirect: put back our rules that were removed:$_fixed"
     return 0
+}
+
+# redirect_v6_sync: without IPv6 NAT, make the IPv6 DNS handling match
+# NETWORK_FALLBACK now: rejected when off, left alone when on. Cheap when
+# there is nothing to change.
+redirect_v6_sync() {
+    if _v6_is unsupported && [ "$(opt NETWORK_FALLBACK)" = 0 ]; then
+        _v6_none
+    elif _v6_is blocked && [ "$(opt NETWORK_FALLBACK)" != 0 ]; then
+        _v6_none
+    fi
 }

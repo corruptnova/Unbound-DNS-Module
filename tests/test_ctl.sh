@@ -1966,6 +1966,29 @@ sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present && pass || fail "ipv4 redirect without ipv6 nat"
 assert_contains "status ipv6 unsupported" '"ipv6":"unsupported"' "$(ctl status)"
 ctl stop >/dev/null
+
+# With falling back off the IPv6 DNS is rejected instead. Maintenance passes
+# (every 2 s here) are where the IPv6 rules are checked and put back.
+v6_block_present() { grep -qx -- '-j UNBOUND_DNS6' "$STUB_STATE/ip6tables/filter/OUTPUT" 2>/dev/null \
+    && grep -qx -- '-p udp --dport 53 -j REJECT' "$STUB_STATE/ip6tables/filter/UNBOUND_DNS6" 2>/dev/null; }
+UNBOUND_POLL=1 UNBOUND_MAINT=2 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present || fail "fail closed: redirect up"
+ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
+wait_for 10 v6_block_present && pass || fail "fail closed: IPv6 DNS rejected without IPv6 NAT"
+assert_contains "fail closed: status says ipv6 blocked" '"ipv6":"blocked"' "$(ctl status)"
+head -n 1 "$STUB_STATE/ip6tables/filter/UNBOUND_DNS6" | grep -q -- '--uid-owner' && pass || fail "fail closed: exempt uids first"
+rm -f "$STUB_STATE/ip6tables/filter/UNBOUND_DNS6"; : > "$STUB_STATE/ip6tables/filter/OUTPUT"   # another app flushed them
+wait_for 10 v6_block_present && pass || fail "fail closed: the IPv6 reject put back"
+ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
+wait_for 10 eval '! v6_block_present' && pass || fail "falling back on: IPv6 DNS not rejected"
+wait_for 10 eval 'ctl status | grep -q "\"ipv6\":\"unsupported\""' && pass || fail "falling back on: ipv6 unsupported again"
+ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
+wait_for 10 v6_block_present || fail "fail closed: IPv6 DNS rejected again"
+ctl redirect off >/dev/null
+v6_block_present && fail "redirect off: no IPv6 reject" || pass
+ctl redirect on >/dev/null
+ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
+ctl stop >/dev/null
 rm -f "$STUB_STATE/ip6tables.nonat"
 
 # --- daemon: kernel without the string match -------------------------------------
