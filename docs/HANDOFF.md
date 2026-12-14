@@ -210,6 +210,14 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     Status, notification, Action button and WebUI say DNS is blocked. A
     switch change no longer reloads Unbound. See "Fail closed" in
     `docs/DEVELOPMENT.md`.
+44. **Locks taken one at a time** (in PR #33): `lock` (`common.sh`) broke a
+    lock whose pid file was not written yet, and two waiters could both
+    break a dead holder's lock, each removing the other's new one; both
+    then ran. Found by CI (PR #32's settings lock check lost `REDIRECT=0`);
+    ten writers at once lost a change in 11 of 30 runs. A lock is now
+    broken only when its pid names no live `ctl.sh` or it has had no pid
+    for 10 s, by one waiter at a time (`NAME.lock.break`), which looks
+    again first.
 
 ## What is left
 
@@ -251,9 +259,6 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
   2026-12-08) although the redirect did go off; the re-run passed. The
   check now prints what `action.sh` said (`3a8c5c5`); it has not failed
   since.
-- `setting_set` (`common.sh`) reads, changes and replaces `settings.conf`
-  without a lock: two commands writing settings at the same moment can
-  lose one change. No failure seen.
 - Local names say "off (mobile data)" for any default network that is not
   Wi-Fi, Ethernet or a VPN, also one whose `dumpsys` line was not read.
 - DNS-over-TLS with no CA bundle fails closed: checked 2026-12-13 with

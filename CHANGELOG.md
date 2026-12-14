@@ -11,6 +11,7 @@ user; the how and why belong in the commit message.
 - Fix: when the phone's certificates could not be read, the Network card's check blamed the network for blocking encrypted DNS by the server's name and suggested Hide server name. It now checks without them and says the certificates could not be checked.
 - Fix: blocked lookups logged at the moment Unbound's log was rotated were not counted on the Blocked lookups page.
 - The Network card's encrypted DNS check now says that it also contacts 1.1.1.1 (Cloudflare), to check the phone's clock.
+- Fix: two actions started at the same moment (a settings change and the Action button, say) could both run at once, and one change could be lost.
 - DNS-rebinding protection now also drops local addresses (127.0.0.0/8, 0.0.0.0/8, ::1, ::) from public answers, so a website can no longer point a name at services running on the phone itself.
 
 ## v1.26.3-r3

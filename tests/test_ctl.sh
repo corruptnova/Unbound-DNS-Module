@@ -2281,6 +2281,35 @@ assert_contains "settings lock: the setting written once it is free" "REFRESH_HO
 assert_contains "settings lock: the redirect written once it is free" "REDIRECT=0" "$_s"
 ctl set refresh_hours 12 >/dev/null; ctl redirect on >/dev/null
 
+# The lock itself. One still being taken (made, its pid not written yet) is
+# not broken; one whose holder died before writing its pid is, once it has
+# had no pid for 10 s. Writers that all find a dead holder's lock at once
+# take it one at a time, so none of their changes is lost.
+printf '. "$UNBOUND_MODDIR/lib/common.sh"\nlock "$1" && echo got || echo busy\n' > "$TMP/lock1.sh"
+mkdir "$D/run/fresh.lock"
+assert_eq "lock: one being taken (no pid yet) is not broken" "busy" "$(sh "$TMP/lock1.sh" fresh ctl.sh)"
+[ -d "$D/run/fresh.lock" ] && [ ! -e "$D/run/fresh.lock/pid" ] && pass || fail "lock: one being taken is left as it is"
+touch -d "@$(( $(date +%s) - 20 ))" "$D/run/fresh.lock"
+assert_eq "lock: one with no pid for 10 s is taken" "got" "$(sh "$TMP/lock1.sh" fresh ctl.sh)"
+rm -rf "$D/run/fresh.lock"
+printf '. "$UNBOUND_MODDIR/lib/common.sh"\nsetting_set "$1" 1\n' > "$TMP/setkey.sh"
+sh -c ':' & _dead=$!; wait "$_dead"
+_lost=0; _r=0
+while [ "$_r" -lt 3 ]; do
+    mkdir -p "$D/run/settings.lock"; echo "$_dead" > "$D/run/settings.lock/pid"
+    _k=0; _ws=""
+    while [ "$_k" -lt 8 ]; do
+        sh "$TMP/setkey.sh" "LOCKTEST$_k" ctl.sh 2>/dev/null & _ws="$_ws $!"; _k=$((_k + 1))
+    done
+    # shellcheck disable=SC2086
+    wait $_ws
+    [ "$(grep -c '^LOCKTEST' "$D/settings.conf")" = 8 ] || _lost=$((_lost + 1))
+    sed -i '/^LOCKTEST/d' "$D/settings.conf"
+    _r=$((_r + 1))
+done
+assert_eq "lock: eight writers at once after a dead holder: runs that lost a change" 0 "$_lost"
+[ ! -e "$D/run/settings.lock" ] && pass || fail "lock: eight writers leave no settings lock"
+
 # --- settings: applied to a running Unbound, rolled back when it fails ------------
 echo 'cache-max-ttl: 999' > "$STUB_STATE/fail-if"
 _sn="$(snapshots)"

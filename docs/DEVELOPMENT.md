@@ -69,7 +69,10 @@ Unbound as its child and keeps everything else in step: the redirect, the
 health check, the status line in `module.prop`, notifications, scheduled
 list refreshes, statistics and the saved cache. The WebUI and the Action
 button run `ctl.sh` commands, which wake it. Locks in `run/` keep list
-updates and settings changes from running at once.
+updates and settings changes from running at once. A lock is a folder
+holding its holder's pid; a waiter takes it over only when the holder is
+gone (no live `ctl.sh` with that pid, or no pid for 10 s), one waiter at a
+time.
 
 **Redirect.** iptables (and ip6tables where the kernel has IPv6 NAT)
 redirect every UDP and TCP query to port 53 to Unbound on 127.0.0.1:5335
