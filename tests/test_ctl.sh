@@ -2073,6 +2073,45 @@ wait_for 30 eval 'ctl status | grep -q "\"running\":true"' || fail "fail closed:
 ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
 ctl stop >/dev/null
 
+# --- daemon: the way out while Unbound is starting ---------------------------------
+# With falling back off the redirect stays while Unbound starts, and a start
+# can take a minute or more. Turning the redirect off, falling back on or
+# disabling the module still removes it at once, not once the start is over.
+# slow_start: Unbound killed; the start that follows takes 12 s to answer.
+slow_start() {
+    _ub0="$(cat "$D/run/unbound.pid" 2>/dev/null)"
+    echo 12 > "$STUB_STATE/start-delay"; kill "$_ub0"
+    wait_for 10 eval '_ub1="$(cat "$D/run/unbound.pid" 2>/dev/null)"; [ -n "$_ub1" ] && [ "$_ub1" != "$_ub0" ] && [ -d "/proc/$_ub1" ]'
+}
+start_over() { wait_for 20 eval '[ -f "$STUB_STATE/unbound.pid" ]'; }
+UNBOUND_START_TIMEOUT=30 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present || fail "way out: redirect up"
+ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
+slow_start || fail "way out: a slow start (Action)"
+jump_present && pass || fail "way out: redirect kept while Unbound starts"
+_t0="$(date +%s)"; _r="$(ctl redirect off)"; _dt=$(( $(date +%s) - _t0 ))
+assert_eq "way out: redirect off while Unbound starts says so" "redirect: off" "$_r"
+[ "$_dt" -le 5 ] && pass || fail "way out: redirect off while Unbound starts acts at once (took $_dt s)"
+jump_absent && pass || fail "way out: redirect off while Unbound starts removes it"
+start_over || fail "way out: the start ends (Action)"
+assert_eq "way out: redirect on again" "redirect: on" "$(ctl redirect on)"
+slow_start || fail "way out: a slow start (falling back on)"
+jump_present || fail "way out: redirect kept while Unbound starts again"
+assert_contains "way out: falling back on while Unbound starts: applied" '"applied":true' "$(ctl settings-apply NETWORK_FALLBACK=1)"
+wait_for 5 jump_absent && pass || fail "way out: falling back on while Unbound starts removes the redirect at once"
+start_over || fail "way out: the start ends (falling back on)"
+wait_for 10 jump_present && pass || fail "way out: redirect back once Unbound answers"
+ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
+slow_start || fail "way out: a slow start (disabled)"
+jump_present || fail "way out: redirect kept while Unbound starts once more"
+touch "$MOD/disable"
+wait_for 5 jump_absent && pass || fail "way out: disabling the module while Unbound starts removes the redirect at once"
+wait_for 25 eval '[ ! -f "$D/run/daemon.pid" ]' || fail "way out: supervisor stops once the start is over"
+jump_absent && pass || fail "way out: no redirect once the supervisor of a disabled module stops"
+rm -f "$MOD/disable" "$STUB_STATE/start-delay"
+ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
+ctl stop >/dev/null
+
 # --- daemon: falling back off says DNS is blocked while Unbound is down ----------
 # The module list, the notification and the Action button all say so; with
 # falling back on they say what they did before (tests above).

@@ -270,6 +270,13 @@ start_unbound() {
             cache_load                      # before the redirect is back
             return 0
         fi
+        # The way out works during a start too, which can take a minute or
+        # more: a redirect kept while Unbound is not running goes at once
+        # when falling back is turned on, the redirect off, or the module
+        # disabled. Builtins only, as long as none of that happens.
+        if [ "$_applied" = 1 ] && { module_off || ! fail_closed; }; then
+            redirect_drop
+        fi
         sleep 1
         _t=$((_t + 1))
     done
@@ -1073,6 +1080,15 @@ redirect_tick() {
     if [ "$_maint" = 1 ]; then redirect_v6_sync retry; else redirect_v6_sync; fi
 }
 
+# redirect_drop: no redirect while Unbound is not running (falling back on,
+# the redirect turned off, or the module disabled during a start).
+redirect_drop() {
+    redirect_remove; _applied=0
+    setting_var REDIRECT 1
+    if [ "$_sv" = 1 ]; then log "redirect: removed because Unbound is not running"
+    else log "redirect: off (turned off by user)"; fi
+}
+
 # watch_start: run inotifyd (busybox or toybox) on the module folder; it
 # sleeps in the kernel until a file is created ("n") or renamed into it ("y").
 # The mask starts with a spare "n" because toybox 0.8.9 skips the first
@@ -1175,10 +1191,7 @@ daemon_main() {
                     _kept_said=1
                 fi
             elif [ "$_applied" = 1 ]; then
-                redirect_remove; _applied=0
-                setting_var REDIRECT 1
-                if [ "$_sv" = 1 ]; then log "redirect: removed because Unbound is not running"
-                else log "redirect: off (turned off by user)"; fi
+                redirect_drop
             fi
             if [ "$_now" -ge "$_next_try" ]; then
                 if start_unbound || { start_failed_again && blocklist_fallback; }; then
