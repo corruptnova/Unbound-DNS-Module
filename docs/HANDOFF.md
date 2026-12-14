@@ -266,6 +266,21 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     CPU ABI, which the test took for arm and installed arm binaries on
     x86_64. `dev_prop` now reads it again until it answers, and an ABI it
     does not know stops the test.
+49. **Minor items** (branch `claude/minor-items`): the emulator's Action
+    button check failed once (run 48024669141, before its output was kept):
+    the action printed iptables' "Couldn't find target `UNBOUND_DNS'" and
+    no "redirect: off", yet the rules were gone a second later. A
+    supervisor pass that read REDIRECT before the change was putting the
+    rules back, so `cmd_redirect` took a moment's state for the answer. It
+    now writes `run/redirect.asked` before waking the supervisor and, while
+    Unbound runs, answers only after a pass that began after it (the pass
+    renames it `redirect.seen` as it begins and removes that once the
+    redirect is done). Not while Unbound is down: a starting pass can take
+    90 s and reads the setting after the start. Local names no longer say
+    "off (mobile data)" for every network that is not Wi-Fi, Ethernet or a
+    VPN: CELLULAR is mobile data, another type is named ("not Wi-Fi or
+    Ethernet: BLUETOOTH"), and a default network whose line was not read
+    says Android did not list its type.
 
 ## What is left
 
@@ -304,12 +319,6 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 
 ### Open, not looked into further
 
-- The emulator's Action button check failed once (run 48024669141,
-  2026-12-08) although the redirect did go off; the re-run passed. The
-  check now prints what `action.sh` said (`3a8c5c5`); it has not failed
-  since.
-- Local names say "off (mobile data)" for any default network that is not
-  Wi-Fi, Ethernet or a VPN, also one whose `dumpsys` line was not read.
 - DNS-over-TLS with no CA bundle fails closed: checked 2026-12-13 with
   Unbound 1.19.2 against a self-signed server, which it refused with and
   without `tls-cert-bundle`. So a phone with no bundle gets failing

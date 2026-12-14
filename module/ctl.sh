@@ -630,11 +630,21 @@ cmd_redirect() {
     # Unbound could not resolve (the redirect may be held off): ask it again now.
     [ "$_want" = 1 ] && [ -f "$RUN/health.error" ] && touch "$RUN/recheck"
     if daemon_running; then
+        # A pass under way may have read the setting before it changed and
+        # still be putting the redirect back: what it shows proves nothing
+        # until a pass that began after the change is through (it moves
+        # redirect.asked to redirect.seen as it begins, removes that once
+        # the redirect is done). Not while Unbound is down: a pass starting
+        # it can take minutes, and reads the setting after the start.
+        : > "$RUN/redirect.asked"
         wake_daemon
         # Through a health look under way or asked for, then a pass.
         _lim=$(( $(look_timeout) + 10 ))
         _t=0
         while [ "$_t" -lt "$_lim" ]; do
+            if { [ -e "$RUN/redirect.asked" ] || [ -e "$RUN/redirect.seen" ]; } && daemon_running && unbound_running; then
+                sleep 1; _t=$((_t + 1)); continue
+            fi
             if redirect_active; then _is=1; else _is=0; fi
             # Asked to look again (above): wait for that look too.
             [ "$_is" = "$_want" ] && { [ "$_want" = 0 ] || [ ! -f "$RUN/recheck" ]; } && break

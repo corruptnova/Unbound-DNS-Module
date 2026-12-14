@@ -130,7 +130,16 @@ localnames_apply() {
     [ -z "$_nd_domains" ] || _la_ann="$(printf '%s' "$_nd_domains" | tr 'A-Z' 'a-z')"
     # shellcheck disable=SC2154  # _nd_vpn is set by netdns_read (fallback.sh)
     if [ "$_nd_lan" != 1 ]; then
-        if [ "$_nd_vpn" = 1 ]; then localnames_off VPN; else localnames_off "mobile data"; fi
+        # shellcheck disable=SC2154  # _nd_tr is set by netdns_read (fallback.sh)
+        if [ "$_nd_vpn" = 1 ]; then localnames_off VPN
+        else
+            case " $_nd_tr " in
+                *" CELLULAR "*) localnames_off "mobile data" ;;
+                "  ") localnames_off "Android did not list this network's type" ;;
+                *[!A-Z_\ ]*) localnames_off "not Wi-Fi or Ethernet" ;;
+                *) localnames_off "not Wi-Fi or Ethernet: $_nd_tr" ;;
+            esac
+        fi
         return 0
     fi
     if [ -z "$_nd_dns" ]; then
