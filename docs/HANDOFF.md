@@ -7,20 +7,18 @@ works; this file is about where things stand.
 
 ## Where things stand
 
-- **main** is at `0cdfabe` (PR #33). `versions.env` names **v1.26.3-r3**
-  (`MODULE_REVISION=3`), which is released. `CHANGELOG.md`'s
-  `## Unreleased` holds seven lines for the next release: hot install
-  (PR #27), the two fixes of PR #28, the clock note of PR #29, settings
-  written under a lock (PR #32, finished in PR #33), the localhost ranges
-  in rebind protection (PR #31) and fail closed (PR #33). No release is
+- **main** is at PR #34's merge (before it, `95bb735`, PR #35: this
+  file). `versions.env` names **v1.26.3-r3** (`MODULE_REVISION=3`), which
+  is released. `CHANGELOG.md`'s `## Unreleased` holds eight lines for the
+  next release: hot install (PR #27), the two fixes of PR #28, the clock
+  note of PR #29, settings written under a lock (PR #32, finished in
+  PR #33), the localhost ranges in rebind protection (PR #31), fail closed
+  (PR #33) and local names off after a reload (PR #34). No release is
   planned; the owner decides when.
-- **Before the next release:** PR #33 changed `cmd_takeover` and how our
-  chains are rebuilt, so the owner should run a hot install on a phone
-  again, best with "Fall back to the network's DNS" off.
-- **Open:** PR #34 (another session's): local names turned off just after
-  a reload stayed on (the flaky "local names: a reload before a lift: off
-  first" check). It branched from main before PR #33 and touches this
-  file, so it needs main merged in.
+- **Hot install after PR #33:** PR #33 changed `cmd_takeover` and how our
+  chains are rebuilt; the owner ran a hot install on a phone again
+  (2026-12-14) and it works. Whether "Fall back to the network's DNS" was
+  off then was not said.
 - The latest published release is **v1.26.3-r3** (2026-12-12, the
   `release` workflow): Hide server name, the Network card and the review
   fixes of PRs #21 to #23. Before that: **v1.26.3-r2** (2026-12-11:
@@ -28,9 +26,9 @@ works; this file is about where things stand.
   (2026-12-09, the automatic upstream update: Unbound 1.26.2 -> 1.26.3,
   curl 8.23.0 -> 8.24.0) and **v1.26.2-r18** (2026-12-08, local network
   names).
-- **Branches:** on the remote, `claude/settings-lock-test-logs` (PR #32)
-  is fully merged; `claude/affectionate-mccarthy-vhps8n` is PR #34;
-  `claude/unbound-dns-kernelsu-module-0d5kfl` holds this handoff update.
+- **Branches:** on the remote, `claude/settings-lock-test-logs` (PR #32),
+  `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33 and #35) and
+  `claude/affectionate-mccarthy-vhps8n` (PR #34) are fully merged.
 - No scheduled tasks are left running.
 
 ## What was done
@@ -252,6 +250,22 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     another made at the same moment. Whoever writes the pid file holds the
     lock, so it and `.break` are made with noclobber (`set -C`, O_EXCL);
     the stress check also runs with a `mkdir` that does what uutils does.
+47. **Local names off after a reload** (PR #34): the CI
+    failure "local names: a reload before a lift: off first" (run
+    48826543838). Clear DNS cache marks local names for a full redo before
+    its reload and again once Unbound answers, and a supervisor pass in
+    between makes every zone on the reloaded Unbound. Turned off before the
+    pass that takes the second mark, local names found nothing to undo (a
+    forced redo took the reloaded Unbound to forward nothing), so every
+    zone stayed forwarded to the router and lifted. A forced redo now starts
+    from the zones in `run/localnames` and makes them all again; undoing one
+    that is not there costs nothing. The new check holds the supervisor
+    (SIGSTOP) while the mark and the switch land, so it fails every time
+    without the fix. Its branch's emulator job then showed a gap in the
+    smoke test: the emulator, out of memory just after boot, gave an empty
+    CPU ABI, which the test took for arm and installed arm binaries on
+    x86_64. `dev_prop` now reads it again until it answers, and an ABI it
+    does not know stops the test.
 
 ## What is left
 
@@ -290,11 +304,6 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 
 ### Open, not looked into further
 
-- One CI failure is unexplained: "local names: a reload before a lift: off
-  first" (run 48826543838, PR #18's branch, 2026-12-11). Its 10 s wait for
-  the zones to be undone timed out; it passed in every run since.
-  `test_ctl.sh` prints no module log on a failure, so the log does not say
-  whether the runner was slow or the order wrong.
 - The emulator's Action button check failed once (run 48024669141,
   2026-12-08) although the redirect did go off; the re-run passed. The
   check now prints what `action.sh` said (`3a8c5c5`); it has not failed

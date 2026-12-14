@@ -21,6 +21,16 @@ FAILED=""
 bad() { echo "FAIL $*"; FAILS=$((FAILS + 1)); FAILED="$FAILED
   - $*"; }
 sh_dev() { adb shell "$@" | tr -d '\r'; }
+# dev_prop NAME: a system property, read until the device answers. Just
+# after boot a shell there can fail to start ("fork failed: Out of
+# memory"), and an empty answer must not pick another ABI's binaries.
+dev_prop() {
+    local v="" i=0
+    while [ -z "$v" ] && [ "$i" -lt 30 ]; do
+        v="$(sh_dev getprop "$1")"; [ -n "$v" ] || sleep 1; i=$((i + 1))
+    done
+    printf '%s' "$v"
+}
 ctl() { sh_dev "/data/adb/ksu/bin/busybox sh $MOD/ctl.sh $*"; }
 
 # wait_until SECONDS DESCRIPTION CMD...: records a failure but keeps going,
@@ -93,9 +103,13 @@ work="$(mktemp -d)"
 unzip -q "$ZIP" -d "$work/unbound-dns"
 sh_dev "rm -rf $MOD"
 adb push "$work/unbound-dns" /data/adb/modules/ >/dev/null
-abi="$(sh_dev getprop ro.product.cpu.abi)"
-case "$abi" in x86_64) arch=x64 ;; arm64-v8a) arch=arm64 ;; *) arch=arm ;; esac
-api="$(sh_dev getprop ro.build.version.sdk)"
+abi="$(dev_prop ro.product.cpu.abi)"
+case "$abi" in
+    x86_64) arch=x64 ;; arm64-v8a) arch=arm64 ;; armeabi-v7a) arch=arm ;;
+    *) bad "the emulator's CPU ABI is known (got '$abi')"; fatal ;;
+esac
+api="$(dev_prop ro.build.version.sdk)"
+[ -n "$api" ] || { bad "the emulator's Android version is known"; fatal; }
 sh_dev "cd $MOD && ARCH=$arch API=$api MODPATH=$MOD ASH_STANDALONE=1 /data/adb/ksu/bin/busybox sh -c '
     ui_print() { echo \"\$1\"; }
     abort() { echo \"\$1\"; exit 1; }
