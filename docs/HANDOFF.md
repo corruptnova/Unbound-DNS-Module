@@ -217,7 +217,11 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     ten writers at once lost a change in 11 of 30 runs. A lock is now
     broken only when its pid names no live `ctl.sh` or it has had no pid
     for 10 s, by one waiter at a time (`NAME.lock.break`), which looks
-    again first.
+    again first. CI still let two in, never here: `ubuntu-latest` is now
+    Ubuntu 26.04, whose uutils `mkdir` (before 0.11) says it made a folder
+    another made at the same moment. Whoever writes the pid file holds the
+    lock, so it and `.break` are made with noclobber (`set -C`, O_EXCL);
+    the stress check also runs with a `mkdir` that does what uutils does.
 
 ## What is left
 

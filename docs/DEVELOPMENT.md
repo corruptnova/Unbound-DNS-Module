@@ -72,7 +72,9 @@ button run `ctl.sh` commands, which wake it. Locks in `run/` keep list
 updates and settings changes from running at once. A lock is a folder
 holding its holder's pid; a waiter takes it over only when the holder is
 gone (no live `ctl.sh` with that pid, or no pid for 10 s), one waiter at a
-time.
+time. Whoever writes the pid file (with noclobber) holds the lock, not
+whoever ran `mkdir`: the uutils `mkdir` before 0.11 says it made a folder
+that another made at the same moment.
 
 **Redirect.** iptables (and ip6tables where the kernel has IPv6 NAT)
 redirect every UDP and TCP query to port 53 to Unbound on 127.0.0.1:5335
