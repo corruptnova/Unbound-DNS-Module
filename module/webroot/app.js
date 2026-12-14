@@ -46,7 +46,7 @@ function renderStatus(s) {
 
   if (!s.running) {
     dot.className = 'dot bad';
-    if (s.redirect_active && s.redirect_enabled) {
+    if (s.redirect_active && s.redirect_enabled && s.network_fallback === false) {
       // Falling back is off: the redirect stays while Unbound is down.
       text.textContent = 'DNS blocked';
       $('status-sub').textContent = 'Unbound is not running, and falling back to the network\'s DNS is off, so lookups fail until it runs again.';
@@ -211,7 +211,8 @@ function renderNetwork(n) {
     network: `the network's DNS${u.network_dns ? ` (${u.network_dns.split(' ').join(', ')})` : ''}${u.since ? `, since ${clockTime(u.since)}` : ''}`,
     held: `nothing: apps use the network's DNS without blocking${u.since ? `, since ${clockTime(u.since)}` : ''}`,
     off: 'nothing: the redirect is off',
-    down: (state.status && state.status.redirect_active) ? 'nothing: DNS is blocked until Unbound runs' : 'nothing: Unbound is not running',
+    down: (state.status && state.status.redirect_active && state.status.network_fallback === false)
+      ? 'nothing: DNS is blocked until Unbound runs' : 'nothing: Unbound is not running',
   }[u.now] || u.now;
   row('Unbound asks', asks);
   if (u.now !== 'own') row('Settings ask for', u.want);

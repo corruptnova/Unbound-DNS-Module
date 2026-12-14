@@ -107,8 +107,12 @@ status_json() {
     _pd="$(settings get global private_dns_mode 2>/dev/null)"
     printf '{"running":%s,"daemon":%s,"pid":%s,' "$(json_bool $_run)" \
         "$(daemon_running && echo true || echo false)" "$(json_num "$_pid")"
-    printf '"redirect_enabled":%s,"redirect_active":%s,"ipv6":"%s",' \
-        "$(json_bool "$(setting_get REDIRECT 1)")" "$(json_bool $_act)" "$(json_esc "${_v6:-}")"
+    # With falling back off, the redirect stays while Unbound is not
+    # running: only then does running:false with the redirect on mean DNS
+    # is blocked.
+    printf '"redirect_enabled":%s,"redirect_active":%s,"ipv6":"%s","network_fallback":%s,' \
+        "$(json_bool "$(setting_get REDIRECT 1)")" "$(json_bool $_act)" "$(json_esc "${_v6:-}")" \
+        "$(json_bool "$(opt NETWORK_FALLBACK)")"
     printf '"resolver":"%s","resolver_label":"%s",' "$(json_esc "$(opt RESOLVER)")" \
         "$(json_esc "$(resolver_label "$(opt RESOLVER)")")"
     printf '"nat64_bypass_v4":"%s","nat64_bypass_v6":"%s",' \

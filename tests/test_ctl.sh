@@ -566,6 +566,7 @@ json="$(ctl status)"
 assert_json "status json" "$json"
 assert_contains "status running" '"running":true' "$json"
 assert_contains "status redirect" '"redirect_active":true' "$json"
+assert_contains "status: falling back on by default" '"network_fallback":true' "$json"
 # Statistics keep counting across reloads (list updates) and restarts.
 stub_counts() { echo "$1" > "$STUB_STATE/ub.queries"; echo "$2" > "$STUB_STATE/ub.hits"; }
 stub_counts 42 40
@@ -1292,14 +1293,29 @@ assert_contains "Action: network DNS fallback explained" "so the network's DNS s
 assert_contains "Action: on explained" "All DNS goes to Unbound again." "$(act 'redirect: on')"
 assert_contains "Action: held off explained" "apps use the network's DNS until it can" "$(act 'redirect: held off')"
 # Falling back off and Unbound down: the redirect is on and DNS is blocked.
-act_down() { printf '#!/bin/sh\ncase "$1" in status) echo %s ;; *) echo "redirect: on" ;; esac\n' "'$1'" > "$TMP/act/ctl.sh"; sh "$TMP/act/action.sh"; }
+# act_down FALLBACK STATUS: "on", with NETWORK_FALLBACK saved as FALLBACK and
+# "ctl.sh status" answering STATUS (and noting that it was asked).
+act_down() {
+    printf 'NETWORK_FALLBACK=%s\n' "$1" > "$TMP/act/settings.conf"; rm -f "$TMP/act/asked"
+    printf '#!/bin/sh\ncase "$1" in status) : > "%s"; echo %s ;; *) echo "redirect: on" ;; esac\n' \
+        "$TMP/act/asked" "'$2'" > "$TMP/act/ctl.sh"
+    UNBOUND_DATA="$TMP/act" sh "$TMP/act/action.sh"
+}
 _blocked_msg="DNS is blocked until Unbound runs, as falling back to the network's DNS is off."
-assert_contains "Action: on, Unbound down, redirect kept: DNS blocked" "$_blocked_msg" \
-    "$(act_down '{"running":false,"redirect_enabled":true,"redirect_active":true}')"
+_down='{"running":false,"redirect_enabled":true,"redirect_active":true,"ipv6":"ok","network_fallback":false}'
+assert_contains "Action: on, Unbound down, redirect kept: DNS blocked" "$_blocked_msg" "$(act_down 0 "$_down")"
 assert_not_contains "Action: on, Unbound down, redirect kept: not 'all DNS goes to Unbound'" "All DNS goes to Unbound again." \
-    "$(act_down '{"running":false,"redirect_enabled":true,"redirect_active":true}')"
+    "$(act_down 0 "$_down")"
 assert_contains "Action: on, Unbound running: as before" "All DNS goes to Unbound again." \
-    "$(act_down '{"running":true,"redirect_enabled":true,"redirect_active":true}')"
+    "$(act_down 0 '{"running":true,"redirect_enabled":true,"redirect_active":true,"ipv6":"ok","network_fallback":false}')"
+# Falling back on: as before, even if the redirect is still there for a
+# moment after Unbound stopped; the status is not even read then.
+assert_contains "Action: on, falling back on, Unbound down: as before" "All DNS goes to Unbound again." \
+    "$(act_down 1 '{"running":false,"redirect_enabled":true,"redirect_active":true,"ipv6":"ok","network_fallback":true}')"
+[ -e "$TMP/act/asked" ] && fail "Action: on, falling back on: the status is not read" || pass
+# The status has the last word (the setting may have changed meanwhile).
+assert_contains "Action: on, status says falling back on: as before" "All DNS goes to Unbound again." \
+    "$(act_down 0 '{"running":false,"redirect_enabled":true,"redirect_active":true,"ipv6":"ok","network_fallback":true}')"
 
 # Waiting for a restart (settings), a hold counts only once the supervisor
 # has asked the new Unbound: before, that start may not even be over, and
@@ -2025,6 +2041,7 @@ wait_for 10 jump_present || fail "fail closed: redirect up"
 _m="$(calls_mark)"; _r="$(ctl settings-apply NETWORK_FALLBACK=0)"
 assert_contains "falling back off: applied" '"applied":true' "$_r"
 assert_eq "falling back off: no reload or restart" 0 "$(reloads_since "$_m")"
+assert_contains "falling back off: status says so" '"network_fallback":false' "$(ctl status)"
 log_mark="$(wc -l < "$D/log/module.log")"
 # Kept down: every start fails (written first, so no start can win the race).
 echo 1000 > "$STUB_STATE/start-fails"; kill "$(cat "$D/run/unbound.pid")"

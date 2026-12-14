@@ -68,6 +68,10 @@ const executed = [];
 const statusRuns = { now: 0, max: 0 };
 // While set, reading custom.conf takes 2 s, as on a slow phone or CI machine.
 let slowCustomGet = false;
+// While set, these fields replace the real ones in what "ctl.sh status"
+// answers: for a state the stubs do not hold still, such as Unbound gone and
+// its redirect not yet removed.
+let statusPatch = null;
 async function run(cmd) {
   executed.push(cmd);
   if (slowCustomGet && cmd.includes('custom-get')) await new Promise((r) => setTimeout(r, 2000));
@@ -79,7 +83,11 @@ async function run(cmd) {
     let stdout = ''; let stderr = '';
     p.stdout.on('data', (d) => { stdout += d; });
     p.stderr.on('data', (d) => { stderr += d; });
-    p.on('close', (code) => { if (isStatus) statusRuns.now--; resolve({ errno: code, stdout, stderr }); });
+    p.on('close', (code) => {
+      if (isStatus) statusRuns.now--;
+      if (isStatus && statusPatch && code === 0) stdout = `${JSON.stringify({ ...JSON.parse(stdout), ...statusPatch })}\n`;
+      resolve({ errno: code, stdout, stderr });
+    });
   });
 }
 
@@ -309,6 +317,25 @@ function check(name, ok, detail = '') {
         await run('sh /data/adb/modules/unbound-dns/ctl.sh restart');
         await page.waitForFunction(() => document.getElementById('status-text').textContent === 'Protecting all DNS', null, { timeout: 40000 });
         check('fail closed: protecting again after restoring', true);
+
+        // Falling back on, Unbound down and its redirect still there (until
+        // the supervisor's next pass, or left by a supervisor that died): the
+        // page says what it always did, not that DNS is blocked.
+        fs.writeFileSync(path.join(STATE, 'start-fails'), '1000\n');
+        process.kill(Number(fs.readFileSync(path.join(env.UNBOUND_DATA, 'run/unbound.pid'), 'utf8')));
+        statusPatch = { redirect_active: true };
+        const asBefore = await page.waitForFunction(() => document.getElementById('status-text').textContent === 'Starting… / not running', null, { timeout: 20000 }).then(() => true, () => false);
+        check('falling back on, redirect left: not "DNS blocked"', asBefore, await page.textContent('#status-text'));
+        check('falling back on, redirect left: apps use the network\'s DNS', (await page.textContent('#status-sub')).includes('Apps use the network\'s DNS while Unbound is down.'), await page.textContent('#status-sub'));
+        await page.click('#net-details summary');
+        const netAsBefore = await page.waitForFunction(() => document.getElementById('net-kv').textContent.includes('nothing: Unbound is not running'), null, { timeout: 15000 }).then(() => true, () => false);
+        check('falling back on, redirect left: Network card as before', netAsBefore, await page.textContent('#net-kv'));
+        await page.click('#net-details summary');
+        statusPatch = null;
+        fs.rmSync(path.join(STATE, 'start-fails'), { force: true });
+        await run('sh /data/adb/modules/unbound-dns/ctl.sh restart');
+        await page.waitForFunction(() => document.getElementById('status-text').textContent === 'Protecting all DNS', null, { timeout: 40000 });
+        check('falling back on: protecting again', true);
 
         // Names from the data directory are rendered as text, never HTML.
         const sources = path.join(env.UNBOUND_DATA, 'lists/sources.list');
