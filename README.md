@@ -15,8 +15,9 @@ release is published whenever Unbound or one of its libraries updates.
   plus your own blocklist and allowlist. A blocked domain includes its
   subdomains, and your own entries always win.
 - **DNS keeps working:** if Unbound stops, the phone uses its normal DNS until
-  Unbound is back. A blocklist too big for the phone's memory is set aside,
-  and the WebUI says so.
+  Unbound is back (with falling back to the network's DNS off, DNS fails
+  instead). A blocklist too big for the phone's memory is set aside, and the
+  WebUI says so.
 - **Wi-Fi that blocks outside DNS** (some hotels, schools, offices): Unbound
   asks the network's own DNS servers instead and keeps blocking, without
   DNSSEC, until it can resolve on its own again.
@@ -25,7 +26,9 @@ release is published whenever Unbound or one of its libraries updates.
   that can't exist on the internet.
 - **Cache kept across restarts and reboots.**
 - **Blocked lookups:** optionally see which names were blocked (off by default).
-- **Wi-Fi login pages and IPv6-only carriers** keep working.
+- **Wi-Fi login pages and IPv6-only carriers** keep working. (On a kernel
+  that can't redirect IPv6 DNS, with falling back to the network's DNS off,
+  DNS fails instead on an IPv6-only carrier.)
 
 ## Install
 
@@ -70,9 +73,9 @@ need a WebUI host app such as KsuWebUI or MMRL.
     answers from the internet).
   - **Network and blocking:** use IPv6 to reach DNS servers; ask the
     network for local names; fall back to the network's DNS (off: DNS
-    fails on such Wi-Fi until Unbound can resolve); notify about lasting
-    problems; what blocked names answer ("no such domain" or 0.0.0.0); log
-    level.
+    fails on such Wi-Fi until Unbound can resolve, and also while Unbound
+    is not running); notify about lasting problems; what blocked names
+    answer ("no such domain" or 0.0.0.0); log level.
   - **Advanced:** your own Unbound settings (`custom.conf`). The few that
     would undo the module's protection are refused, and the WebUI says which.
   - **Restore all defaults.**
@@ -82,7 +85,8 @@ description, for example `[Running · Recursive (on this phone) · 312,456
 domains blocked]`. It also shows when DNS isn't filtered or something
 failed, such as `Network DNS fallback` (blocking goes on through the
 network's DNS servers) or `Cannot resolve on this network` (with the
-fallback turned off).
+fallback turned off), or `DNS is blocked` (Unbound is not running with
+the fallback turned off).
 
 **Notifications** (Android 10+, from the Shell app): when a problem lasts,
 such as Unbound failing to start, DNS failing on a network for 10 minutes,
@@ -116,10 +120,12 @@ paste the report into a bug report.
 - **Certificates you turn off in Android's settings** are not trusted for list
   downloads or for DNS-over-TLS either. With DNS-over-TLS, Unbound restarts
   once to pick the change up. While it restarts, the phone uses the
-  network's own DNS, unencrypted and without blocking, as at any restart;
-  the saved cache keeps its answers.
+  network's own DNS, unencrypted and without blocking, as at any restart
+  (with falling back to the network's DNS off, DNS fails instead); the saved
+  cache keeps its answers.
 - **Some kernels can't redirect IPv6 DNS.** The WebUI says so, and DNS keeps
-  working.
+  working (with falling back to the network's DNS off, IPv6 DNS fails
+  instead, so an IPv6-only network has no DNS).
 - **Memory:** about 400 bytes per blocked domain (250,000 domains ≈ 100 MB).
   "Memory in use" is all Unbound uses now; "DNS cache" is the part holding
   answers, out of the most the cache size allows.

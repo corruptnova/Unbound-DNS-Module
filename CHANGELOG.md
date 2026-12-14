@@ -7,10 +7,12 @@ user; the how and why belong in the commit message.
 ## Unreleased
 
 - Fix: Local names turned off just after Unbound reloaded (Clear DNS cache, a settings change or a list update) could stay on, local names still asked of the router, until its next change.
-- No reboot needed on KernelSU v3.3.2+, KernelSU-Next and FinaSU: a new install or an update starts right away (an update replaces the running version; apps use the network's DNS for those few seconds). Magisk and APatch still need a reboot.
+- With "Fall back to the network's DNS" off, DNS now also fails while Unbound is not running, instead of going to the network's DNS; IPv6 DNS that cannot be redirected is blocked too.
+- No reboot needed on KernelSU v3.3.2+, KernelSU-Next and FinaSU: a new install or an update starts right away (an update replaces the running version; apps use the network's DNS for those few seconds, or, with falling back to the network's DNS off, DNS fails for them instead). Magisk and APatch still need a reboot.
 - Fix: when the phone's certificates could not be read, the Network card's check blamed the network for blocking encrypted DNS by the server's name and suggested Hide server name. It now checks without them and says the certificates could not be checked.
 - Fix: blocked lookups logged at the moment Unbound's log was rotated were not counted on the Blocked lookups page.
 - The Network card's encrypted DNS check now says that it also contacts 1.1.1.1 (Cloudflare), to check the phone's clock.
+- Fix: two actions started at the same moment (a settings change and the Action button, say) could both run at once, and one change could be lost.
 - DNS-rebinding protection now also drops local addresses (127.0.0.0/8, 0.0.0.0/8, ::1, ::) from public answers, so a website can no longer point a name at services running on the phone itself.
 
 ## v1.26.3-r3

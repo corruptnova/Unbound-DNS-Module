@@ -1,17 +1,24 @@
 # Handoff: state of the work, and what is left
 
-Updated 2026-12-13 for the next agent working on this repository. It covers
-the working sessions of 2026-12-02 to 2026-12-13. Read the README for what
+Updated 2026-12-14 for the next agent working on this repository. It covers
+the working sessions of 2026-12-02 to 2026-12-14. Read the README for what
 the module does and `docs/DEVELOPMENT.md` for how it is built and how it
 works; this file is about where things stand.
 
 ## Where things stand
 
-- **main** is at `f7f9643` (PR #29). `versions.env` names **v1.26.3-r3**
-  (`MODULE_REVISION=3`), which is released. `CHANGELOG.md`'s
-  `## Unreleased` holds four lines for the next release: hot install
-  (PR #27), the two fixes of PR #28 and the clock note of PR #29. No
-  release is planned; the owner decides when.
+- **main** is at PR #34's merge (before it, `95bb735`, PR #35: this
+  file). `versions.env` names **v1.26.3-r3** (`MODULE_REVISION=3`), which
+  is released. `CHANGELOG.md`'s `## Unreleased` holds eight lines for the
+  next release: hot install (PR #27), the two fixes of PR #28, the clock
+  note of PR #29, settings written under a lock (PR #32, finished in
+  PR #33), the localhost ranges in rebind protection (PR #31), fail closed
+  (PR #33) and local names off after a reload (PR #34). No release is
+  planned; the owner decides when.
+- **Hot install after PR #33:** PR #33 changed `cmd_takeover` and how our
+  chains are rebuilt; the owner ran a hot install on a phone again
+  (2026-12-14) and it works. Whether "Fall back to the network's DNS" was
+  off then was not said.
 - The latest published release is **v1.26.3-r3** (2026-12-12, the
   `release` workflow): Hide server name, the Network card and the review
   fixes of PRs #21 to #23. Before that: **v1.26.3-r2** (2026-12-11:
@@ -19,8 +26,9 @@ works; this file is about where things stand.
   (2026-12-09, the automatic upstream update: Unbound 1.26.2 -> 1.26.3,
   curl 8.23.0 -> 8.24.0) and **v1.26.2-r18** (2026-12-08, local network
   names).
-- **Branches:** every `claude/*` branch on the remote (17 on 2026-12-13)
-  is fully merged.
+- **Branches:** on the remote, `claude/settings-lock-test-logs` (PR #32),
+  `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33 and #35) and
+  `claude/affectionate-mccarthy-vhps8n` (PR #34) are fully merged.
 - No scheduled tasks are left running.
 
 ## What was done
@@ -202,7 +210,47 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 42. **Clock note** (PR #29, `f7f9643`): every check reads the time from
     https://1.1.1.1/, whatever the resolver. The owner chose to keep it and
     say so: the card now does, under the check's title.
-45. **Local names off after a reload** (its own PR, after #33): the CI
+43. **Settings under a lock, and failure context** (PR #32, `39d151a`):
+    `setting_set` takes the `settings` lock (10 s, then writes anyway, as
+    before), so two writers at once no longer lose one's change. The first
+    five failures of a test run print `fail_context` (in `test_ctl.sh`: the
+    module log's tail and the last stub calls). The takeover test counts a
+    zombie as gone (a container's PID 1 can reap a second late).
+44. **Rebind protection: localhost too** (PR #31, `23fde53`):
+    `127.0.0.0/8`, `0.0.0.0/8`, `::1/128` and `::/128` joined the private
+    address list, so a public name can no longer point at the phone itself.
+    Checked with Unbound 1.19.2: Unbound's own answers (blocked names'
+    0.0.0.0, `localhost`) are not affected; the live test pins it.
+45. **Fail closed** (PR #33, `0cdfabe`; design and plan
+    `2026-12-13-fail-closed*`, built task by task with a review after each,
+    then a whole-branch review and one round of fixes): with
+    `NETWORK_FALLBACK=0` the supervisor keeps the redirect while Unbound is
+    not running and applies it at its start; `UNBOUND_DNS6` rejects IPv6
+    DNS where IPv6 NAT is missing (exempt uids and NAT64 discovery pass); a
+    hot install's takeover keeps the redirect (`run/takeover`, only when
+    falling back is off). Status, notification, Action button and WebUI say
+    DNS is blocked; `ctl status` carries `network_fallback`, so nothing
+    guesses. Stop, disabling the module and `REDIRECT=0` remove every rule,
+    also during a start in progress. A switch change no longer reloads
+    Unbound. A chain already in place is rebuilt without an empty moment:
+    the new rules are appended and the old ones deleted from the last one
+    up (`-S`, `-D CHAIN N`), flushed only if it cannot be listed. The
+    emulator stage keeps Unbound down with a broken config and checks that
+    a real public name fails, not leaks. See "Fail closed" in
+    `docs/DEVELOPMENT.md`.
+46. **Locks taken one at a time** (in PR #33, by another session):
+    `lock` (`common.sh`) broke a lock whose pid file was not written yet,
+    and two waiters could both break a dead holder's lock, each removing
+    the other's new one; both then ran. Found by CI (PR #32's settings lock check lost `REDIRECT=0`);
+    ten writers at once lost a change in 11 of 30 runs. A lock is now
+    broken only when its pid names no live `ctl.sh` or it has had no pid
+    for 10 s, by one waiter at a time (`NAME.lock.break`), which looks
+    again first. CI still let two in, never here: `ubuntu-latest` is now
+    Ubuntu 26.04, whose uutils `mkdir` (before 0.11) says it made a folder
+    another made at the same moment. Whoever writes the pid file holds the
+    lock, so it and `.break` are made with noclobber (`set -C`, O_EXCL);
+    the stress check also runs with a `mkdir` that does what uutils does.
+47. **Local names off after a reload** (PR #34): the CI
     failure "local names: a reload before a lift: off first" (run
     48826543838). Clear DNS cache marks local names for a full redo before
     its reload and again once Unbound answers, and a supervisor pass in
@@ -246,7 +294,13 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 - The fallback settings test checks the redirect only at the end.
 - Hot install (`hotinstall.sh`, `ctl.sh takeover`) runs only in the stubbed
   tests: the emulator has no KernelSU. A change to it needs the owner's
-  phone.
+  phone; PR #33 made one (see "Where things stand").
+- Fail closed, left from its reviews: no test counts the "kept" log line
+  per outage, has a second outage after a recovery, or checks the IPv6
+  reject while Unbound is down; `test_ctl.sh` notes instead of failing when
+  the held-off check finds no hold; the WebUI test writes `run/redirect.v6`
+  by hand; the emulator stage counts the "kept" line assuming the module
+  log is not rotated meanwhile.
 
 ### Open, not looked into further
 
@@ -254,9 +308,6 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
   2026-12-08) although the redirect did go off; the re-run passed. The
   check now prints what `action.sh` said (`3a8c5c5`); it has not failed
   since.
-- `setting_set` (`common.sh`) reads, changes and replaces `settings.conf`
-  without a lock: two commands writing settings at the same moment can
-  lose one change. No failure seen.
 - Local names say "off (mobile data)" for any default network that is not
   Wi-Fi, Ethernet or a VPN, also one whose `dumpsys` line was not read.
 - DNS-over-TLS with no CA bundle fails closed: checked 2026-12-13 with
@@ -329,6 +380,20 @@ Not changed, with the reason:
 
 Not bugs to fix unless the owner asks; listed so they are not rediscovered
 as new:
+- A hot install from a version without fail closed: its old supervisor
+  removes the redirect as it stops, so that first switch-over still has a
+  gap.
+- Fail closed on an IPv6-only network whose kernel has no IPv6 NAT: no DNS
+  at all (the design accepted it); NAT64 discovery still passes.
+- Fail closed, texts: the WebUI says "Protecting all DNS" while Unbound
+  starts (lookups fail meanwhile), shows "Blocked" on the IPv6 tile with
+  no notice, and the Network card's folded line says "Unbound is not
+  running" while DNS is blocked. The "kept" log line comes after each
+  failed start's own "redirect: on" (still once per outage).
+- A fail-closed takeover waits 10 s for the new supervisor's start-up
+  cleanup, then removes `run/takeover`; on a phone slower than that, the
+  cleanup would drop the kept redirect for a moment. A stale marker is
+  harmless (Stop removes the redirect).
 - A VPN as the default network: its DNS servers are used, nothing special.
 - A `custom.conf` setting its own `auto-trust-anchor-file`: both Unbounds
   may write it during a check.
@@ -496,7 +561,6 @@ From the session's suggestion lists; none is in the code yet:
   added after r3; until such a field exists, a name that must answer with
   one of them, such as a developer's `localtest.me`, needs a
   `private-domain` line in `custom.conf`.)
-- Opt-in fail-closed mode for DoT users while Unbound is down.
 - Later: app picker for redirect exemptions, settings/list export and
   import, one-tap suggested lists.
 - Blocklist merging already removes duplicates across lists and

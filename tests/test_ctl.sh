@@ -55,16 +55,17 @@ jump_absent() { ! jump_present; }
 # lock_holder NAME: a live holder of run/NAME.lock until release_holder (at
 # most 120 s): a test releases it when it has seen what it waits for, never
 # on a timer. It takes the lock as the module does (mkdir, never -p: the
-# daemon may hold it for a moment, and must not lose it), and is the holder
-# once its pid is in the lock.
+# daemon may hold it for a moment, and must not lose it; then the pid file
+# with noclobber, as some mkdirs say they made a folder another just made),
+# and is the holder once its pid is in the lock.
 lock_holder() {
     rm -f "$D/run/$1.release"
     sh -c 'l="$1/run/$2.lock"; i=0
-           until mkdir "$l" 2>/dev/null; do
+           until mkdir "$l" 2>/dev/null && ( set -C; echo $$ > "$l/pid" ) 2>/dev/null; do
                p="$(cat "$l/pid" 2>/dev/null)"; [ -z "$p" ] || [ -d "/proc/$p" ] || rm -rf "$l"
                sleep 0.1; i=$((i+1)); [ $i -lt 300 ] || exit 1
            done
-           echo $$ > "$l/pid"; i=0
+           i=0
            while [ ! -f "$1/run/$2.release" ] && [ $i -lt 600 ]; do sleep 0.2; i=$((i+1)); done
            rm -rf "$l" "$1/run/$2.release"' ctl.sh "$D" "$1" & _holder=$!
     wait_for 35 holds_lock "$1"
@@ -566,6 +567,7 @@ json="$(ctl status)"
 assert_json "status json" "$json"
 assert_contains "status running" '"running":true' "$json"
 assert_contains "status redirect" '"redirect_active":true' "$json"
+assert_contains "status: falling back on by default" '"network_fallback":true' "$json"
 # Statistics keep counting across reloads (list updates) and restarts.
 stub_counts() { echo "$1" > "$STUB_STATE/ub.queries"; echo "$2" > "$STUB_STATE/ub.hits"; }
 stub_counts 42 40
@@ -1193,7 +1195,10 @@ echo none > "$STUB_STATE/probe"; counts 10 10
 wait_for 10 in_fallback || fail "into the fallback (dumpsys)"
 assert_eq "fallback: dumpsys read once on entry" 1 \
     "$(calls_after "$_m" | awk '/^unbound-control forward_add/ { exit } /^dropexec probe/ { n = 0; next } /^dumpsys connectivity/ { n++ } END { print n + 0 }')"
-# Diagnostics show what the test Unbound wrote at the last check.
+# Diagnostics show what the test Unbound wrote at the last check. The
+# supervisor is stopped first: its next check starts a test Unbound, which
+# empties that log.
+ctl stop >/dev/null
 echo "test-unbound-diag-line" > "$D/run/test-unbound.log"
 assert_contains "diagnostics: the test Unbound's output" "test-unbound-diag-line" "$(ctl diag)"
 
@@ -1291,6 +1296,30 @@ assert_contains "Action: network DNS fallback explained" "so the network's DNS s
     "$(act 'redirect: on, network DNS fallback (Unbound cannot resolve here)')"
 assert_contains "Action: on explained" "All DNS goes to Unbound again." "$(act 'redirect: on')"
 assert_contains "Action: held off explained" "apps use the network's DNS until it can" "$(act 'redirect: held off')"
+# Falling back off and Unbound down: the redirect is on and DNS is blocked.
+# act_down FALLBACK STATUS: "on", with NETWORK_FALLBACK saved as FALLBACK and
+# "ctl.sh status" answering STATUS (and noting that it was asked).
+act_down() {
+    printf 'NETWORK_FALLBACK=%s\n' "$1" > "$TMP/act/settings.conf"; rm -f "$TMP/act/asked"
+    printf '#!/bin/sh\ncase "$1" in status) : > "%s"; echo %s ;; *) echo "redirect: on" ;; esac\n' \
+        "$TMP/act/asked" "'$2'" > "$TMP/act/ctl.sh"
+    UNBOUND_DATA="$TMP/act" sh "$TMP/act/action.sh"
+}
+_blocked_msg="DNS is blocked until Unbound runs, as falling back to the network's DNS is off."
+_down='{"running":false,"redirect_enabled":true,"redirect_active":true,"ipv6":"ok","network_fallback":false}'
+assert_contains "Action: on, Unbound down, redirect kept: DNS blocked" "$_blocked_msg" "$(act_down 0 "$_down")"
+assert_not_contains "Action: on, Unbound down, redirect kept: not 'all DNS goes to Unbound'" "All DNS goes to Unbound again." \
+    "$(act_down 0 "$_down")"
+assert_contains "Action: on, Unbound running: as before" "All DNS goes to Unbound again." \
+    "$(act_down 0 '{"running":true,"redirect_enabled":true,"redirect_active":true,"ipv6":"ok","network_fallback":false}')"
+# Falling back on: as before, even if the redirect is still there for a
+# moment after Unbound stopped; the status is not even read then.
+assert_contains "Action: on, falling back on, Unbound down: as before" "All DNS goes to Unbound again." \
+    "$(act_down 1 '{"running":false,"redirect_enabled":true,"redirect_active":true,"ipv6":"ok","network_fallback":true}')"
+[ -e "$TMP/act/asked" ] && fail "Action: on, falling back on: the status is not read" || pass
+# The status has the last word (the setting may have changed meanwhile).
+assert_contains "Action: on, status says falling back on: as before" "All DNS goes to Unbound again." \
+    "$(act_down 0 '{"running":false,"redirect_enabled":true,"redirect_active":true,"ipv6":"ok","network_fallback":true}')"
 
 # Waiting for a restart (settings), a hold counts only once the supervisor
 # has asked the new Unbound: before, that start may not even be over, and
@@ -1979,7 +2008,183 @@ sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present && pass || fail "ipv4 redirect without ipv6 nat"
 assert_contains "status ipv6 unsupported" '"ipv6":"unsupported"' "$(ctl status)"
 ctl stop >/dev/null
+
+# With falling back off the IPv6 DNS is rejected instead. Maintenance passes
+# (every 2 s here) are where the IPv6 rules are checked and put back.
+v6_block_present() { grep -qx -- '-j UNBOUND_DNS6' "$STUB_STATE/ip6tables/filter/OUTPUT" 2>/dev/null \
+    && grep -qx -- '-p udp --dport 53 -j REJECT' "$STUB_STATE/ip6tables/filter/UNBOUND_DNS6" 2>/dev/null; }
+UNBOUND_POLL=1 UNBOUND_MAINT=2 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present || fail "fail closed: redirect up"
+ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
+wait_for 10 v6_block_present && pass || fail "fail closed: IPv6 DNS rejected without IPv6 NAT"
+assert_contains "fail closed: status says ipv6 blocked" '"ipv6":"blocked"' "$(ctl status)"
+head -n 1 "$STUB_STATE/ip6tables/filter/UNBOUND_DNS6" | grep -q -- '--uid-owner' && pass || fail "fail closed: exempt uids first"
+# NAT64 discovery (ipv4only.arpa) is exempt here too, as in UNBOUND_DNS:
+# after the uids, before the rejects.
+nat64_v6="-p udp --dport 53 -m string --algo bm --icase --from 60 --to 75 --hex-string |08|ipv4only|04|arpa|00| -m string --algo bm --icase --from 61 --to 65535 ! --hex-string |08|ipv4only|04|arpa|00| -j RETURN"
+assert_eq "fail closed: NAT64 discovery exempt from the IPv6 reject, after the uids, before the rejects" ok \
+    "$(awk -v r="$nat64_v6" '/--uid-owner/ { u = NR } $0 == r { n = NR } /REJECT/ && !j { j = NR }
+        END { if (u && n > u && n < j) print "ok"; else print "uids to " u ", NAT64 at " n ", rejects from " j }' \
+        "$STUB_STATE/ip6tables/filter/UNBOUND_DNS6")"
+assert_contains "diag: the IPv6 reject chain" "-- ip6tables filter UNBOUND_DNS6" "$(ctl diag)"
+rm -f "$STUB_STATE/ip6tables/filter/UNBOUND_DNS6"; : > "$STUB_STATE/ip6tables/filter/OUTPUT"   # another app flushed them
+wait_for 10 v6_block_present && pass || fail "fail closed: the IPv6 reject put back"
+ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
+wait_for 10 eval '! v6_block_present' && pass || fail "falling back on: IPv6 DNS not rejected"
+wait_for 10 eval 'ctl status | grep -q "\"ipv6\":\"unsupported\""' && pass || fail "falling back on: ipv6 unsupported again"
+# Without the string match the reject is built all the same, without the
+# NAT64 exemption.
+touch "$STUB_STATE/ip6tables.nostring"
+ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
+wait_for 10 v6_block_present && pass || fail "fail closed: IPv6 DNS rejected again, without the string match"
+grep -q ipv4only "$STUB_STATE/ip6tables/filter/UNBOUND_DNS6" && fail "fail closed: no NAT64 exemption without the string match" || pass
+rm -f "$STUB_STATE/ip6tables.nostring"
+ctl redirect off >/dev/null
+v6_block_present && fail "redirect off: no IPv6 reject" || pass
+ctl redirect on >/dev/null
+ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
+ctl stop >/dev/null
+
+# The reject cannot be built (no filter table): logged once, not on every
+# pass; a maintenance pass tries again and succeeds once the cause is gone.
+touch "$STUB_STATE/ip6tables.nofilter"
+log_mark="$(wc -l < "$D/log/module.log")"
+UNBOUND_POLL=1 UNBOUND_MAINT=2 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present || fail "v6 reject fails: redirect up"
+ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
+wait_for 10 new_log_has "could not reject IPv6 DNS" || fail "v6 reject fails: logged"
+_m="$(calls_mark)"; sleep 7
+assert_eq "v6 reject fails: logged once over several passes" 1 "$(new_log_count 'could not reject IPv6 DNS')"
+[ "$(calls_after "$_m" | grep -c '^ip6tables .*-N')" -le 4 ] && pass || fail "v6 reject fails: not retried on every pass"
+rm -f "$STUB_STATE/ip6tables.nofilter"
+wait_for 10 v6_block_present && pass || fail "v6 reject fails: built once the cause is gone"
+ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
+ctl stop >/dev/null
 rm -f "$STUB_STATE/ip6tables.nonat"
+
+# --- daemon: falling back off keeps the redirect while Unbound is down -----------
+# DNS then fails (nothing listens on Unbound's port) instead of going to the
+# network's servers. Only the supervisor reads the setting: saved without a
+# reload. The way out still works: the Action button, Stop, falling back on.
+sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present || fail "fail closed: redirect up"
+_m="$(calls_mark)"; _r="$(ctl settings-apply NETWORK_FALLBACK=0)"
+assert_contains "falling back off: applied" '"applied":true' "$_r"
+assert_eq "falling back off: no reload or restart" 0 "$(reloads_since "$_m")"
+assert_contains "falling back off: status says so" '"network_fallback":false' "$(ctl status)"
+log_mark="$(wc -l < "$D/log/module.log")"
+# Kept down: every start fails (written first, so no start can win the race).
+echo 1000 > "$STUB_STATE/start-fails"; kill "$(cat "$D/run/unbound.pid")"
+wait_for 10 eval 'ctl status | grep -q "\"running\":false"' || fail "fail closed: Unbound down"
+jump_present && pass || fail "fail closed: redirect kept while Unbound is down"
+wait_for 5 new_log_has 'redirect: kept while Unbound is not running (falling back is off)' && pass || fail "fail closed: logged"
+iptables -w -t nat -D OUTPUT -j UNBOUND_DNS                 # another app removed it
+wait_for 5 jump_present && pass || fail "fail closed: put back while Unbound is down"
+ctl redirect off >/dev/null; wait_for 10 jump_absent && pass || fail "fail closed: Action still turns the redirect off"
+_r="$(ctl redirect on)"; wait_for 10 jump_present && pass || fail "fail closed: redirect back on while Unbound is down"
+assert_eq "fail closed: redirect on says so while Unbound is down" "redirect: on" "$_r"
+ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
+wait_for 10 jump_absent && pass || fail "falling back on while Unbound is down: redirect removed"
+ctl settings-apply NETWORK_FALLBACK=0 >/dev/null; wait_for 10 jump_present || fail "fail closed again"
+ctl stop >/dev/null; jump_absent && pass || fail "fail closed: Stop removes the redirect"
+# So does disabling the module in the manager.
+sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present || fail "fail closed: redirect while Unbound cannot start"
+touch "$MOD/disable"
+wait_for 10 eval '[ ! -f "$D/run/daemon.pid" ]' || fail "fail closed: supervisor stops when the module is disabled"
+jump_absent && pass || fail "fail closed: disabling the module removes the redirect"
+rm -f "$MOD/disable"
+# At the start: in place before Unbound answers.
+rm -f "$STUB_STATE/start-fails"; echo 5 > "$STUB_STATE/start-delay"
+sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 3 jump_present && pass || fail "fail closed: redirect in place before Unbound answers"
+rm -f "$STUB_STATE/start-delay"
+wait_for 30 eval 'ctl status | grep -q "\"running\":true"' || fail "fail closed: Unbound up after the start"
+ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
+ctl stop >/dev/null
+
+# --- daemon: the way out while Unbound is starting ---------------------------------
+# With falling back off the redirect stays while Unbound starts, and a start
+# can take a minute or more. Turning the redirect off, falling back on or
+# disabling the module still removes it at once, not once the start is over.
+# slow_start: Unbound killed; the start that follows takes 12 s to answer.
+slow_start() {
+    _ub0="$(cat "$D/run/unbound.pid" 2>/dev/null)"
+    echo 12 > "$STUB_STATE/start-delay"; kill "$_ub0"
+    wait_for 10 eval '_ub1="$(cat "$D/run/unbound.pid" 2>/dev/null)"; [ -n "$_ub1" ] && [ "$_ub1" != "$_ub0" ] && [ -d "/proc/$_ub1" ]'
+}
+start_over() { wait_for 20 eval '[ -f "$STUB_STATE/unbound.pid" ]'; }
+UNBOUND_START_TIMEOUT=30 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present || fail "way out: redirect up"
+ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
+slow_start || fail "way out: a slow start (Action)"
+jump_present && pass || fail "way out: redirect kept while Unbound starts"
+_t0="$(date +%s)"; _r="$(ctl redirect off)"; _dt=$(( $(date +%s) - _t0 ))
+assert_eq "way out: redirect off while Unbound starts says so" "redirect: off" "$_r"
+[ "$_dt" -le 5 ] && pass || fail "way out: redirect off while Unbound starts acts at once (took $_dt s)"
+jump_absent && pass || fail "way out: redirect off while Unbound starts removes it"
+start_over || fail "way out: the start ends (Action)"
+assert_eq "way out: redirect on again" "redirect: on" "$(ctl redirect on)"
+slow_start || fail "way out: a slow start (falling back on)"
+jump_present || fail "way out: redirect kept while Unbound starts again"
+assert_contains "way out: falling back on while Unbound starts: applied" '"applied":true' "$(ctl settings-apply NETWORK_FALLBACK=1)"
+wait_for 5 jump_absent && pass || fail "way out: falling back on while Unbound starts removes the redirect at once"
+start_over || fail "way out: the start ends (falling back on)"
+wait_for 10 jump_present && pass || fail "way out: redirect back once Unbound answers"
+ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
+slow_start || fail "way out: a slow start (disabled)"
+jump_present || fail "way out: redirect kept while Unbound starts once more"
+touch "$MOD/disable"
+wait_for 5 jump_absent && pass || fail "way out: disabling the module while Unbound starts removes the redirect at once"
+wait_for 25 eval '[ ! -f "$D/run/daemon.pid" ]' || fail "way out: supervisor stops once the start is over"
+jump_absent && pass || fail "way out: no redirect once the supervisor of a disabled module stops"
+rm -f "$MOD/disable" "$STUB_STATE/start-delay"
+ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
+ctl stop >/dev/null
+
+# --- daemon: falling back off says DNS is blocked while Unbound is down ----------
+# The module list, the notification and the Action button all say so; with
+# falling back on they say what they did before (tests above).
+export UNBOUND_NOTIFY_AFTER=3
+sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present || fail "say so: redirect up"
+ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
+n1="$(posts)"
+echo 1000 > "$STUB_STATE/start-fails"; kill "$(cat "$D/run/unbound.pid")"
+wait_desc 10 "⚠ Not running · DNS is blocked until Unbound runs (falling back is off)" "say so: module list while Unbound is down"
+wait_for 15 posted_more "$n1" && pass || fail "say so: Unbound that does not start is posted"
+assert_eq "say so: what is posted" \
+    "$(post_line "Unbound DNS is not running" "Unbound keeps failing to start, and falling back to the network's DNS is off, so DNS is blocked until it runs. The module's WebUI shows why.")" \
+    "$(last_post)"
+_a="$(sh "$MOD/action.sh")"                      # Action: redirect off
+assert_contains "say so: Action turns the redirect off" "Apps now use the network's DNS" "$_a"
+_a="$(sh "$MOD/action.sh")"                      # Action: redirect on again
+assert_contains "say so: Action back on, Unbound down" "DNS is blocked until Unbound runs, as falling back to the network's DNS is off." "$_a"
+# The switch turned on while Unbound is down: the old text again.
+ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
+wait_for 10 jump_absent || fail "say so: redirect removed with falling back on"
+wait_desc 10 "⚠ Not running · Unbound does not start, so apps use the network's DNS" "say so: module list with falling back on"
+ctl stop >/dev/null
+rm -f "$STUB_STATE/start-fails"
+# A hold from before, then the switch turned off while Unbound is down: the
+# redirect is applied and no hold is left to say "held off".
+export UNBOUND_HEALTH=1 UNBOUND_HEALTH_RETRY=1
+health_daemon
+echo none > "$STUB_STATE/probe"; counts 10 10
+wait_for 10 bypassed || fail "say so: held off"
+wait_for 10 jump_absent || fail "say so: redirect held off"
+echo 1000 > "$STUB_STATE/start-fails"; kill "$(cat "$D/run/unbound.pid")"
+wait_for 10 eval 'ctl status | grep -q "\"running\":false"' || fail "say so: Unbound down after the hold"
+[ -f "$D/run/bypass" ] || echo "note: no hold left by the down Unbound; the stale-hold check below is vacuous"
+ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
+wait_for 10 jump_present && pass || fail "say so: redirect applied once falling back is off"
+[ -f "$D/run/bypass" ] && fail "say so: no stale hold under fail closed" || pass
+assert_eq "say so: redirect on is not held off" "redirect: on" "$(ctl redirect on)"
+ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
+ctl stop >/dev/null
+rm -f "$STUB_STATE/start-fails"; echo 3 > "$STUB_STATE/probe"
+counts 0 0
+unset UNBOUND_NOTIFY_AFTER UNBOUND_HEALTH UNBOUND_HEALTH_RETRY
 
 # --- daemon: kernel without the string match -------------------------------------
 touch "$STUB_STATE/iptables.nostring" "$STUB_STATE/ip6tables.nostring"
@@ -2089,6 +2294,60 @@ _s="$(cat "$D/settings.conf" 2>/dev/null)"
 assert_contains "settings lock: the setting written once it is free" "REFRESH_HOURS=6" "$_s"
 assert_contains "settings lock: the redirect written once it is free" "REDIRECT=0" "$_s"
 ctl set refresh_hours 12 >/dev/null; ctl redirect on >/dev/null
+
+# The lock itself. One still being taken (made, its pid not written yet) is
+# not broken; one whose holder died before writing its pid is, once it has
+# had no pid for 10 s. Takers that all find a dead holder's lock at once get
+# it one at a time (each waits up to 60 s, so none goes ahead without it).
+printf '. "$UNBOUND_MODDIR/lib/common.sh"\nlock "$1" && echo got || echo busy\n' > "$TMP/lock1.sh"
+mkdir "$D/run/fresh.lock"
+assert_eq "lock: one being taken (no pid yet) is not broken" "busy" "$(sh "$TMP/lock1.sh" fresh ctl.sh)"
+[ -d "$D/run/fresh.lock" ] && [ ! -e "$D/run/fresh.lock/pid" ] && pass || fail "lock: one being taken is left as it is"
+touch -d "@$(( $(date +%s) - 20 ))" "$D/run/fresh.lock"
+assert_eq "lock: one with no pid for 10 s is taken" "got" "$(sh "$TMP/lock1.sh" fresh ctl.sh)"
+rm -rf "$D/run/fresh.lock"
+# Each taker notes the pid in the lock as it gets it and as it lets go:
+# printed when two held it at once.
+printf '%s\n' '. "$UNBOUND_MODDIR/lib/common.sh"' 'lock_wait "$1" 60 || exit 1' \
+    'echo "in $$ holder=$(cat "$RUN/$1.lock/pid" 2>/dev/null)" >> "$2"; sleep 0.1' \
+    'echo "out $$ holder=$(cat "$RUN/$1.lock/pid" 2>/dev/null)" >> "$2"' 'unlock "$1"' > "$TMP/lockone.sh"
+sh -c ':' & _dead=$!; wait "$_dead"
+# lock_stress WHAT: eight takers at once after a dead holder, three times.
+lock_stress() {
+    _both=0; _miss=0; _died=0; _r=0; _bad=""
+    while [ "$_r" -lt 3 ]; do
+        mkdir -p "$D/run/stress.lock"; echo "$_dead" > "$D/run/stress.lock/pid"; : > "$TMP/lock.trace"
+        _k=0; _ws=""
+        while [ "$_k" -lt 8 ]; do
+            sh "$TMP/lockone.sh" stress "$TMP/lock.trace" ctl.sh 2>/dev/null & _ws="$_ws $!"; _k=$((_k + 1))
+        done
+        _st=""
+        for _w in $_ws; do wait "$_w"; _e=$?; _st="$_st $_w:$_e"; [ "$_e" = 0 ] || _died=$((_died + 1)); done
+        if awk '/^in/ { n++; if (n > 1) o = 1 } /^out/ { n-- } END { exit !o }' "$TMP/lock.trace"; then
+            _both=$((_both + 1))
+            [ -n "$_bad" ] || _bad="exits:$_st
+$(cat "$TMP/lock.trace")"
+        fi
+        [ "$(grep -c '^in' "$TMP/lock.trace")" = 8 ] || _miss=$((_miss + 1))
+        _r=$((_r + 1))
+    done
+    assert_eq "lock: eight takers at once after a dead holder ($1): runs where two held it" 0 "$_both"
+    [ -z "$_bad" ] || printf '%s\n' "$_bad" | sed 's/^/    lock | /' >&2
+    assert_eq "lock: eight takers at once ($1): runs where one never got it" 0 "$_miss"
+    assert_eq "lock: eight takers at once ($1): takers that did not finish" 0 "$_died"
+    [ ! -e "$D/run/stress.lock" ] && [ ! -e "$D/run/stress.lock.break" ] && pass || fail "lock: eight takers leave no lock ($1)"
+}
+lock_stress "this system's mkdir"
+# The same with a mkdir that, like the uutils mkdir before 0.11 (Ubuntu
+# 26.04), refuses a folder that is there but says it made one that another
+# made at the same moment: the lock must not rest on mkdir failing.
+mkdir -p "$TMP/racymkdir"
+printf '#!/bin/sh\n[ "$1" = -p ] && exec %s "$@"\neval "_d=\\${$#}"\n[ -e "$_d" ] && { echo "mkdir: $_d: File exists" >&2; exit 1; }\n%s "$@" 2>/dev/null || [ -d "$_d" ]\n' \
+    "$(command -v mkdir)" "$(command -v mkdir)" > "$TMP/racymkdir/mkdir"
+chmod 755 "$TMP/racymkdir/mkdir"
+_path="$PATH"; PATH="$TMP/racymkdir:$PATH"
+lock_stress "a mkdir that says it made a folder another made"
+PATH="$_path"
 
 # --- settings: applied to a running Unbound, rolled back when it fails ------------
 echo 'cache-max-ttl: 999' > "$STUB_STATE/fail-if"
@@ -3019,6 +3278,80 @@ ctl stop >/dev/null
 wait_for 10 daemon_gone
 rm -f "$STUB_STATE/nosave"
 
+# --- a chain already in place is rebuilt without an empty moment --------------------
+# Its jump stays live meanwhile, so the new rules go in after the old ones,
+# which are then deleted: DNS never meets an empty chain, which would send it
+# to the network's servers. Where the rules cannot be listed it is flushed.
+# our_rules: what our chains hold now.
+our_rules() {
+    for _c in iptables/nat/UNBOUND_DNS ip6tables/nat/UNBOUND_DNS iptables/filter/UNBOUND_DOT \
+              ip6tables/filter/UNBOUND_DOT ip6tables/filter/UNBOUND_DNS6; do
+        echo "== $_c"; cat "$STUB_STATE/$_c" 2>/dev/null
+    done
+}
+# live_jumps: our jumps in OUTPUT now, as FAMILY/CHAIN words.
+live_jumps() {
+    for _f in iptables ip6tables; do
+        cat "$STUB_STATE/$_f/nat/OUTPUT" "$STUB_STATE/$_f/filter/OUTPUT" 2>/dev/null \
+            | sed -n "s|^-j \(UNBOUND_[A-Z0-9]*\)$|$_f/\1|p"
+    done | tr '\n' ' '
+}
+# flushed_live MARK LIVE: the calls after MARK that emptied one of our
+# chains while OUTPUT still jumped to it. LIVE: live_jumps at MARK.
+flushed_live() {
+    calls_after "$1" | awk -v live="$2" '
+        BEGIN { n = split(live, l, " "); for (i = 1; i <= n; i++) on[l[i]] = 1 }
+        $1 == "iptables" || $1 == "ip6tables" {
+            op = ""; t = ""; j = ""
+            for (i = 2; i < NF; i++) {
+                if ($i ~ /^-[ADFI]$/) { op = $i; t = $(i + 1) }
+                if ($i == "-j") j = $(i + 1)
+            }
+            if (t == "OUTPUT" && j ~ /^UNBOUND_/) {
+                if (op == "-D") delete on[$1 "/" j]
+                else if (op == "-I" || op == "-A") on[$1 "/" j] = 1
+            } else if (op == "-F" && (($1 "/" t) in on)) print
+        }'
+}
+rapply() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/redirect.sh"; redirect_apply ) >/dev/null 2>&1; }
+rremove() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/redirect.sh"; redirect_remove ) >/dev/null 2>&1; }
+rapply                                      # built afresh: the rules as they should be
+_want="$(our_rules)"
+# Rules of an older version, other ones, with their jumps in place.
+for _c in iptables/nat/UNBOUND_DNS ip6tables/nat/UNBOUND_DNS; do
+    printf '%s\n' '-m owner --uid-owner 4242 -j RETURN' '-p udp --dport 53 -j REDIRECT --to-ports 5335' > "$STUB_STATE/$_c"
+done
+for _c in iptables/filter/UNBOUND_DOT ip6tables/filter/UNBOUND_DOT; do
+    printf '%s\n' '-m owner --uid-owner 4242 -j RETURN' '-p tcp --dport 853 -j REJECT --reject-with tcp-reset' > "$STUB_STATE/$_c"
+done
+_live="$(live_jumps)"; _m="$(calls_mark)"
+rapply
+assert_eq "rebuild: no chain emptied while its jump was live" "" "$(flushed_live "$_m" "$_live")"
+assert_eq "rebuild: the new rules only, once each" "$_want" "$(our_rules)"
+# The IPv6 reject (no IPv6 NAT, falling back off), from before its NAT64 exemption.
+rremove; touch "$STUB_STATE/ip6tables.nonat"
+ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
+rapply
+_want="$(our_rules)"
+printf '%s\n' '-m owner --uid-owner 3003 -j RETURN' '-p udp --dport 53 -j REJECT' \
+    '-p tcp --dport 53 -j REJECT --reject-with tcp-reset' > "$STUB_STATE/ip6tables/filter/UNBOUND_DNS6"
+_live="$(live_jumps)"; _m="$(calls_mark)"
+rapply
+assert_eq "rebuild: IPv6 reject not emptied while its jump was live" "" "$(flushed_live "$_m" "$_live")"
+assert_eq "rebuild: the IPv6 reject holds the new rules only" "$_want" "$(our_rules)"
+rremove; rm -f "$STUB_STATE/ip6tables.nonat"
+ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
+# Rules that cannot be listed: flushed and filled, as before.
+rapply
+_want="$(our_rules)"
+touch "$STUB_STATE/iptables.nolist"
+printf '%s\n' '-p udp --dport 53 -j REDIRECT --to-ports 5335' > "$STUB_STATE/iptables/nat/UNBOUND_DNS"
+_m="$(calls_mark)"
+rapply
+calls_after "$_m" | grep -q -- '-t nat -F UNBOUND_DNS$' && pass || fail "rebuild without a listing: flushed"
+assert_eq "rebuild without a listing: the new rules only" "$_want" "$(our_rules)"
+rm -f "$STUB_STATE/iptables.nolist"; rremove
+
 # --- hot install: the new version's supervisor takes over ------------------------
 # supervisors: how many supervisors (ctl.sh daemon) of this test run.
 supervisors() {
@@ -3042,8 +3375,17 @@ new_log_has "install: the new version took over without a reboot" && pass \
     || fail "takeover: logged (log: $(tail -n 3 "$D/log/module.log"))"
 
 # Update: the running (old) supervisor stops, a new one starts, one only.
+# Falling back on, nothing is kept: no marker, as before there was one.
 old="$(dpid)"
-ctl takeover >/dev/null 2>&1
+rm -f "$TMP/takeover.done"
+{ ctl takeover >/dev/null 2>&1; : > "$TMP/takeover.done"; } & _tkp=$!
+_seen=0; _i=0
+while [ ! -f "$TMP/takeover.done" ] && [ "$_i" -lt 900 ]; do
+    [ -e "$D/run/takeover" ] && _seen=1
+    sleep 0.1; _i=$((_i + 1))
+done
+wait "$_tkp"
+assert_eq "takeover: update: no marker with falling back on" 0 "$_seen"
 wait_for 30 new_dpid "$old" && pass || fail "takeover: update: a new supervisor"
 # Gone, or a zombie its parent has yet to reap (as the module's alive() sees
 # it): where the reaper is slow, an old supervisor that has exited can still
@@ -3067,6 +3409,54 @@ wait_for 10 new_dpid "$_stuck" && pass || fail "takeover: stuck: a new superviso
 new_log_has "install: the old supervisor did not stop; killed it" && pass || fail "takeover: stuck: logged"
 wait_for 10 jump_present && pass || fail "takeover: stuck: redirect on"
 ctl stop >/dev/null; wait_for 10 daemon_gone
+
+# Falling back off: the redirect stays through the switch-over (no gap for
+# apps to reach the network's DNS), also when the old supervisor is killed.
+ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
+ctl start >/dev/null
+wait_for 10 jump_present || fail "fail closed: takeover: setup: redirect on"
+old="$(dpid)"
+# The new supervisor rebuilds the chains it finds, their jumps live: never
+# by emptying one first, and with each rule once at the end.
+_rules0="$(our_rules)"; _live="$(live_jumps)"
+_m="$(calls_mark)"; log_mark="$(wc -l < "$D/log/module.log")"; ctl takeover >/dev/null 2>&1
+wait_for 30 new_dpid "$old" && pass || fail "fail closed: takeover: a new supervisor"
+wait_for 10 new_log_has 'redirect: on' || fail "fail closed: takeover: the new supervisor applies the redirect"
+assert_eq "fail closed: takeover never removed the redirect" "" \
+    "$(calls_after "$_m" | grep -- '-t nat -D OUTPUT -j UNBOUND_DNS')"
+assert_eq "fail closed: takeover: no chain emptied while its jump was live" "" "$(flushed_live "$_m" "$_live")"
+assert_eq "fail closed: takeover: the chains hold each rule once" "$_rules0" "$(our_rules)"
+jump_present && pass || fail "fail closed: takeover: redirect on"
+[ -e "$D/run/takeover" ] && fail "fail closed: takeover: marker gone" || pass
+ctl stop >/dev/null; wait_for 10 daemon_gone
+jump_absent && pass || fail "fail closed: stop still removes the redirect"
+ctl start >/dev/null
+wait_for 10 jump_present || fail "fail closed: stuck: setup: redirect on"
+sh -c 'trap "" TERM; while :; do sleep 1; done; :' ctl.sh & _stuck=$!
+kill -9 "$(dpid)" 2>/dev/null; sleep 1
+echo "$_stuck" > "$D/run/daemon.pid"
+_rules0="$(our_rules)"; _live="$(live_jumps)"
+_m="$(calls_mark)"; log_mark="$(wc -l < "$D/log/module.log")"
+UNBOUND_TAKEOVER_WAIT=2 ctl takeover >/dev/null 2>&1
+kill -9 "$_stuck" 2>/dev/null; wait "$_stuck" 2>/dev/null   # never hang on a failure
+wait_for 10 new_dpid "$_stuck" && pass || fail "fail closed: stuck: a new supervisor"
+wait_for 10 new_log_has 'redirect: on' || fail "fail closed: stuck: the new supervisor applies the redirect"
+assert_eq "fail closed: stuck: never removed the redirect" "" \
+    "$(calls_after "$_m" | grep -- '-t nat -D OUTPUT -j UNBOUND_DNS')"
+assert_eq "fail closed: stuck: no chain emptied while its jump was live" "" "$(flushed_live "$_m" "$_live")"
+assert_eq "fail closed: stuck: the chains hold each rule once" "$_rules0" "$(our_rules)"
+jump_present && pass || fail "fail closed: stuck: redirect on"
+[ -e "$D/run/takeover" ] && fail "fail closed: stuck: marker gone" || pass
+# A supervisor that stops for such a takeover leaves the module list to the
+# new one: it does not say apps use the network's DNS, as the redirect stays.
+wait_for 10 eval 'desc | grep -q "Running ·"' || fail "fail closed: exit: running first (module list shows: $(desc))"
+: > "$D/run/takeover"; kill "$(dpid)"; wait_for 10 daemon_gone
+jump_present && pass || fail "fail closed: exit for a takeover: redirect kept"
+assert_not_contains "fail closed: exit for a takeover: module list not 'Stopped'" "Stopped · Apps use the network's DNS" "$(desc)"
+rm -f "$D/run/takeover"
+ctl stop >/dev/null; wait_for 10 daemon_gone
+jump_absent && pass || fail "fail closed: stop after such an exit removes the redirect"
+ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
 
 # hotinstall.sh, as KernelSU runs it: returns at once, the takeover goes on.
 _t0="$(date +%s)"

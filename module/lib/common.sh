@@ -164,17 +164,40 @@ remove_owned() {
     rmdir "$1" 2>/dev/null
 }
 
-# lock NAME / unlock NAME: mkdir-based, stale locks (dead owner) are broken.
-# Locks are held by ctl.sh processes; a holder that was killed leaves its lock,
-# and its pid may be reused, so the holder must still be a ctl.sh.
+# lock NAME / unlock NAME: a folder holding its holder's pid. Locks are held
+# by ctl.sh processes; a holder that was killed leaves its lock, and its pid
+# may be reused, so the holder must still be a ctl.sh. A lock is broken only
+# when its holder is gone: its pid names no live ctl.sh, or it has had no pid
+# for 10 s (killed between the mkdir and writing it; before that, it is still
+# being taken). Breaking takes NAME.lock.break and looks again under it, so
+# two waiters never both break it, and a lock that changed hands meanwhile
+# stays. Whoever writes the pid file holds the lock, not whoever ran mkdir:
+# some mkdirs (uutils before 0.11) say they made a folder that another made
+# at the same moment, so the pid file and .break are made with noclobber.
 lock() {
     _l="$RUN/$1.lock"
-    if mkdir "$_l" 2>/dev/null; then echo $$ > "$_l/pid"; return 0; fi
-    if ! alive "$(cat "$_l/pid" 2>/dev/null)" ctl.sh; then
-        rm -rf "$_l"
-        mkdir "$_l" 2>/dev/null && { echo $$ > "$_l/pid"; return 0; }
+    mkdir "$_l" 2>/dev/null && _lock_new "$_l/pid" && return 0
+    _lkp="$(cat "$_l/pid" 2>/dev/null)"
+    _lock_gone "$_l" "$_lkp" || return 1
+    if ! _lock_new "$_l.break"; then
+        # Breaking takes a moment: a breaker there for 10 s was killed.
+        _lock_old "$_l.break" && rm -rf "$_l.break"
+        return 1
     fi
-    return 1
+    [ "$(cat "$_l/pid" 2>/dev/null)" = "$_lkp" ] && _lock_gone "$_l" "$_lkp" && rm -rf "$_l"
+    rm -f "$_l.break"
+    mkdir "$_l" 2>/dev/null && _lock_new "$_l/pid"
+}
+# _lock_new FILE: make FILE holding our pid, only if no one has made it.
+_lock_new() { ( set -C; echo $$ > "$1" ) 2>/dev/null; }
+# _lock_gone DIR PID: the lock DIR, whose pid file holds PID, has no holder.
+_lock_gone() {
+    if [ -n "$2" ]; then ! alive "$2" ctl.sh; else _lock_old "$1"; fi
+}
+# _lock_old PATH: PATH is there and last changed 10 s or more ago.
+_lock_old() {
+    _lkm="$(stat -c %Y "$1" 2>/dev/null)" || return 1
+    [ -n "$_lkm" ] && [ $(( $(now) - _lkm )) -ge 10 ]
 }
 unlock() { rm -rf "$RUN/$1.lock"; }
 # lock_wait NAME SECS: lock, waiting up to SECS seconds for whoever has it.
