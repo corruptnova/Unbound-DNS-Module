@@ -682,6 +682,24 @@ jump_absent && pass || fail "rules gone after redirect off"
 wait_desc 5 "Redirect off · Unbound runs, but apps use the network's DNS" "module list: redirect off"
 assert_eq "redirect on" "redirect: on" "$(ctl redirect on)"
 wait_desc 5 "$RUNNING · $(blocked_now)" "module list: running after redirect on"
+# Turned off while a pass that began before it puts the redirect back
+# (another app removed the jump): the answer waits for a pass that saw the
+# change, so it is "off" and the rules are gone when it comes.
+echo 3 > "$STUB_STATE/iptables.slowjump"
+iptables -w -t nat -D OUTPUT -j UNBOUND_DNS
+_mk="$(wc -l < "$STUB_STATE/calls.log")"
+kill -USR1 "$(cat "$D/run/daemon.pid")"
+wait_for 5 eval 'tail -n "+$((_mk + 1))" "$STUB_STATE/calls.log" | grep -qx "iptables -w -t nat -I OUTPUT -j UNBOUND_DNS"' \
+    || fail "redirect off during a repair: the supervisor began putting the jump back"
+_r="$(ctl redirect off)"
+# Taken out again by a pass after the repair, before the answer.
+_gone=0
+tail -n "+$((_mk + 1))" "$STUB_STATE/calls.log" | grep -qx "iptables -w -t nat -D OUTPUT -j UNBOUND_DNS" && jump_absent && _gone=1
+rm -f "$STUB_STATE/iptables.slowjump"
+assert_eq "redirect off during a repair: says off" "redirect: off" "$_r"
+assert_eq "redirect off during a repair: the repaired jump removed before it answers" 1 "$_gone"
+wait_for 5 jump_absent && pass || fail "redirect off during a repair: rules gone"
+assert_eq "redirect on after the repair" "redirect: on" "$(ctl redirect on)"
 
 assert_eq "stop" "stopped" "$(ctl stop)"
 jump_absent && pass || fail "rules gone after stop"
@@ -1406,7 +1424,16 @@ calls_after "$_m" | grep -qFx 'unbound-control flush_zone lan.' && pass || fail 
 echo 'WIFI|VPN' > "$STUB_STATE/transport"; fp_change
 wait_for 10 new_log_has 'local names: off (VPN)' && no_zones && lifted_none && pass \
     || fail "local names: VPN: nothing forwarded, Unbound's own zones back ($(lifted_now))"
-rm -f "$STUB_STATE/transport"; echo none > "$STUB_STATE/default-network"; fp_change
+# Neither Wi-Fi nor mobile data (a Bluetooth tether): not called mobile data.
+echo BLUETOOTH > "$STUB_STATE/transport"; fp_change
+wait_for 10 new_log_has 'local names: off (not Wi-Fi or Ethernet: BLUETOOTH)' && no_zones && lifted_none && pass \
+    || fail "local names: Bluetooth: named, nothing forwarded ($(grep 'local names: off' "$D/log/module.log" | tail -n 1))"
+# The default network's own line not read: its type is not known.
+rm -f "$STUB_STATE/transport"; : > "$STUB_STATE/no-default-line"; fp_change
+wait_for 10 new_log_has "local names: off (Android did not list this network's type)" && no_zones && lifted_none && pass \
+    || fail "local names: line not read: said so ($(grep 'local names: off' "$D/log/module.log" | tail -n 1))"
+rm -f "$STUB_STATE/no-default-line"
+echo none > "$STUB_STATE/default-network"; fp_change
 wait_for 10 new_log_has 'local names: off (no network)' && no_zones && lifted_none && pass \
     || fail "local names: no network: nothing forwarded, Unbound's own zones back ($(lifted_now))"
 # Back on Wi-Fi.
