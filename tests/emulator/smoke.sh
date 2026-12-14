@@ -417,6 +417,8 @@ fc_pid() { ctl status | sed -n 's/.*"pid":\([0-9]*\).*/\1/p'; }
 fc_down() { local p; p="$(fc_pid)"; [ -z "$p" ] || [ "$p" = 0 ]; }
 fc_up() { ! fc_down; }
 fc_kept() { sh_dev "grep -c 'redirect: kept while Unbound is not running (falling back is off)' /data/adb/unbound/log/module.log" | head -n 1; }
+# A function, as wait_until cannot run sh_dev inside `sh -c`.
+fc_kept_more() { local n; n="$(fc_kept)"; [ "${n:-0}" -gt "${kept0:-0}" ]; }
 v6_off=0
 status_has '"ipv6":"unsupported"' || v6_off=1
 out="$(ctl settings-apply NETWORK_FALLBACK=0)"
@@ -432,18 +434,24 @@ kept0="$(fc_kept)"
 fc_old="$(fc_pid)"
 # A config Unbound cannot load keeps it down: the supervisor's restarts fail.
 sh_dev "echo 'server:' >> /data/adb/unbound/custom.conf; echo '    this-is-not-an-option: yes' >> /data/adb/unbound/custom.conf"
-sh_dev "kill -9 $fc_old"
+if [ -n "$fc_old" ] && [ "$fc_old" != 0 ]; then
+    sh_dev "kill -9 $fc_old"
+else
+    bad "fail closed: no pid of Unbound to kill (status: $(ctl status))"
+fi
 wait_until 30 "Unbound is down" fc_down
-wait_until 30 "the kept redirect is logged" sh -c "[ \"\$(adb shell \"grep -c 'redirect: kept while Unbound is not running (falling back is off)' /data/adb/unbound/log/module.log\" | tr -d '\r' | head -n 1)\" -gt ${kept0:-0} ]"
+wait_until 30 "the kept redirect is logged" fc_kept_more
 redirect_active && ok "the redirect stays while Unbound is down" || bad "redirect removed while Unbound is down"
-# A name no earlier stage looked up, so no cache answers for it.
-wait_until 60 "lookups fail instead of going to the network" unresolvable "f$RANDOM$RANDOM.example.org"
+# A real name, which the network's DNS would answer if the lookup leaked,
+# and which no earlier stage looked up, so Android has no answer cached.
+wait_until 60 "lookups fail instead of going to the network" unresolvable www.openbsd.org
 redirect_active && ok "the redirect is still there after the lookup" || bad "redirect removed after the lookup"
 wait_until 10 "module list says DNS is blocked" desc_has "DNS is blocked until Unbound runs (falling back is off)"
 sh_dev "sed -i '/this-is-not-an-option/d' /data/adb/unbound/custom.conf"
 ctl restart >/dev/null
 wait_until 60 "Unbound runs again" fc_up
-wait_until 30 "resolves through Unbound again" resolves www.example.org
+# Another name looked up nowhere before, so the answer is Unbound's.
+wait_until 30 "resolves through Unbound again" resolves www.netbsd.org
 redirect_active && ok "the redirect is on" || bad "redirect gone after Unbound came back"
 out="$(ctl settings-apply NETWORK_FALLBACK=1)"
 echo "$out" | grep -q '"applied":true' && ok "falling back on again" || bad "falling back on again: $out"
