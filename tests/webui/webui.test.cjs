@@ -291,7 +291,15 @@ function check(name, ok, detail = '') {
         ).then(() => true, () => false));
 
         // Falling back off and Unbound down: the redirect stays, so the page
-        // says DNS is blocked (not that apps use the network's DNS).
+        // says DNS is blocked (not that apps use the network's DNS). On a
+        // kernel without IPv6 NAT (the fake's ip6tables.nonat, from a fresh
+        // start) the module rejects IPv6 DNS instead: run/redirect.v6 says
+        // "blocked", written by the module, and the IPv6 tile shows it.
+        await run('sh /data/adb/modules/unbound-dns/ctl.sh stop');
+        await page.waitForFunction(() => document.getElementById('status-text').textContent === 'Not running', null, { timeout: 15000 });
+        fs.writeFileSync(path.join(STATE, 'ip6tables.nonat'), '');
+        await run('sh /data/adb/modules/unbound-dns/ctl.sh start');
+        await page.waitForFunction(() => document.getElementById('status-text').textContent === 'Protecting all DNS', null, { timeout: 20000 });
         await run('sh /data/adb/modules/unbound-dns/ctl.sh settings-apply NETWORK_FALLBACK=0');
         fs.writeFileSync(path.join(STATE, 'start-fails'), '1000\n');
         process.kill(Number(fs.readFileSync(path.join(env.UNBOUND_DATA, 'run/unbound.pid'), 'utf8')));
@@ -299,8 +307,9 @@ function check(name, ok, detail = '') {
         check('fail closed: status says DNS is blocked', true);
         check('fail closed: sub text', (await page.textContent('#status-sub')).includes("falling back to the network's DNS is off"), await page.textContent('#status-sub'));
         check('fail closed: red dot', await page.isVisible('#status-dot.bad'));
-        fs.writeFileSync(path.join(env.UNBOUND_DATA, 'run/redirect.v6'), 'blocked\n');
-        await page.waitForFunction(() => /IPv6 DNS\s*Blocked/.test(document.getElementById('stats').textContent), null, { timeout: 15000 }).catch(() => {});
+        check('fail closed: the module says IPv6 DNS is blocked', await page.waitForFunction(
+          () => /IPv6 DNS\s*Blocked/.test(document.getElementById('stats').textContent), null, { timeout: 15000 },
+        ).then(() => true, () => false), fs.readFileSync(path.join(env.UNBOUND_DATA, 'run/redirect.v6'), 'utf8').trim());
         await shot(page, 'dns-blocked-light', page.locator('#status-text'));
         if (SHOTS) {
           await page.emulateMedia({ colorScheme: 'dark' });
@@ -314,6 +323,7 @@ function check(name, ok, detail = '') {
         check('fail closed: IPv6 tile reads Blocked', /IPv6 DNS\s*Blocked/.test(await page.textContent('#stats')), await page.textContent('#stats'));
         await run('sh /data/adb/modules/unbound-dns/ctl.sh settings-apply NETWORK_FALLBACK=1');
         fs.rmSync(path.join(STATE, 'start-fails'), { force: true });
+        fs.rmSync(path.join(STATE, 'ip6tables.nonat'), { force: true });
         await run('sh /data/adb/modules/unbound-dns/ctl.sh restart');
         await page.waitForFunction(() => document.getElementById('status-text').textContent === 'Protecting all DNS', null, { timeout: 40000 });
         check('fail closed: protecting again after restoring', true);

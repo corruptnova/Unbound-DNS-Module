@@ -430,9 +430,16 @@ say "fail closed (falling back off: DNS fails while Unbound is not running)"
 fc_pid() { ctl status | sed -n 's/.*"pid":\([0-9]*\).*/\1/p'; }
 fc_down() { local p; p="$(fc_pid)"; [ -z "$p" ] || [ "$p" = 0 ]; }
 fc_up() { ! fc_down; }
-fc_kept() { sh_dev "grep -c 'redirect: kept while Unbound is not running (falling back is off)' /data/adb/unbound/log/module.log" | head -n 1; }
+# The kept lines logged since $fc_t0 (the emulator's clock, as the module
+# log has it), in module.log and module.log.1: past 512 KB the supervisor
+# moves module.log there, which a count of module.log alone would miss.
+fc_kept() {
+    sh_dev "cat /data/adb/unbound/log/module.log.1 /data/adb/unbound/log/module.log 2>/dev/null" \
+        | awk -v t="$fc_t0" 'substr($0, 1, 19) >= t && /redirect: kept while Unbound is not running \(falling back is off\)/ { n++ }
+            END { print n + 0 }'
+}
 # A function, as wait_until cannot run sh_dev inside `sh -c`.
-fc_kept_more() { local n; n="$(fc_kept)"; [ "${n:-0}" -gt "${kept0:-0}" ]; }
+fc_kept_more() { [ "$(fc_kept)" -gt 0 ]; }
 v6_off=0
 status_has '"ipv6":"unsupported"' || v6_off=1
 out="$(ctl settings-apply NETWORK_FALLBACK=0)"
@@ -444,7 +451,7 @@ if [ "$v6_off" = 0 ]; then
 else
     echo "note: this kernel has IPv6 NAT; the IPv6 block is not checked"
 fi
-kept0="$(fc_kept)"
+fc_t0="$(sh_dev "date '+%Y-%m-%d %H:%M:%S'")"
 fc_old="$(fc_pid)"
 # A config Unbound cannot load keeps it down: the supervisor's restarts fail.
 sh_dev "echo 'server:' >> /data/adb/unbound/custom.conf; echo '    this-is-not-an-option: yes' >> /data/adb/unbound/custom.conf"
@@ -460,6 +467,7 @@ redirect_active && ok "the redirect stays while Unbound is down" || bad "redirec
 # and which no earlier stage looked up, so Android has no answer cached.
 wait_until 60 "lookups fail instead of going to the network" unresolvable www.openbsd.org
 redirect_active && ok "the redirect is still there after the lookup" || bad "redirect removed after the lookup"
+n="$(fc_kept)"; [ "$n" = 1 ] && ok "the kept redirect is logged once for the outage" || bad "the kept redirect logged $n times for one outage"
 wait_until 10 "module list says DNS is blocked" desc_has "DNS is blocked until Unbound runs (falling back is off)"
 sh_dev "sed -i '/this-is-not-an-option/d' /data/adb/unbound/custom.conf"
 ctl restart >/dev/null
