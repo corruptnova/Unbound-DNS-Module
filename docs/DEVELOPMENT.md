@@ -69,7 +69,12 @@ Unbound as its child and keeps everything else in step: the redirect, the
 health check, the status line in `module.prop`, notifications, scheduled
 list refreshes, statistics and the saved cache. The WebUI and the Action
 button run `ctl.sh` commands, which wake it. Locks in `run/` keep list
-updates and settings changes from running at once.
+updates and settings changes from running at once. A lock is a folder
+holding its holder's pid; a waiter takes it over only when the holder is
+gone (no live `ctl.sh` with that pid, or no pid for 10 s), one waiter at a
+time. Whoever writes the pid file (with noclobber) holds the lock, not
+whoever ran `mkdir`: the uutils `mkdir` before 0.11 says it made a folder
+that another made at the same moment.
 
 **Redirect.** iptables (and ip6tables where the kernel has IPv6 NAT)
 redirect every UDP and TCP query to port 53 to Unbound on 127.0.0.1:5335
@@ -125,6 +130,22 @@ too, the redirect is held off, so apps use the network's DNS without
 blocking. With the fallback setting off, DNS fails on such a network until
 Unbound can resolve. The reason shown (`health_why`) depends on the
 resolver: with DNS-over-TLS it says the network may block encrypted DNS.
+
+**Fail closed.** With the fallback setting off (`NETWORK_FALLBACK=0`), DNS
+also fails while Unbound is not running. The supervisor then keeps the
+redirect instead of removing it (`fail_closed` in `daemon.sh`; logged once
+per outage: `redirect: kept while Unbound is not running (falling back is
+off)`), and applies it at its start, before Unbound answers. Where IPv6 NAT
+is missing, IPv6 DNS is rejected by the filter-table chain `UNBOUND_DNS6`
+(`run/redirect.v6` holds `blocked`, `ctl status` says `"ipv6":"blocked"`);
+a failed build is remembered in `run/v6.failed`, logged once and retried on
+maintenance passes. A hot install's takeover keeps the redirect too
+(`run/takeover`, `all_down keep`). A chain already in place, its jump live,
+is never emptied to be rebuilt: the new rules go in after the old ones,
+which are then deleted from the last up (`_chain_open` and `_chain_close` in
+`redirect.sh`). Stop, a disabled or removed module and `REDIRECT=0` (the
+Action button) still remove everything. Changing the switch does not reload
+Unbound: it wakes the supervisor and asks for a health recheck.
 
 **Hide server name.** Some networks let port 853 through but cut any TLS
 connection whose hello names a known DNS server (SNI). `HIDE_SNI=1` writes

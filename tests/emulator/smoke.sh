@@ -411,6 +411,56 @@ sh_dev "sed -i '/this-is-not-an-option/d' /data/adb/unbound/custom.conf"
 ctl restart >/dev/null
 wait_until 60 "recovers once the config is fixed" redirect_active
 
+say "fail closed (falling back off: DNS fails while Unbound is not running)"
+# The emulator has no IPv6 NAT, so IPv6 DNS is rejected instead.
+fc_pid() { ctl status | sed -n 's/.*"pid":\([0-9]*\).*/\1/p'; }
+fc_down() { local p; p="$(fc_pid)"; [ -z "$p" ] || [ "$p" = 0 ]; }
+fc_up() { ! fc_down; }
+fc_kept() { sh_dev "grep -c 'redirect: kept while Unbound is not running (falling back is off)' /data/adb/unbound/log/module.log" | head -n 1; }
+# A function, as wait_until cannot run sh_dev inside `sh -c`.
+fc_kept_more() { local n; n="$(fc_kept)"; [ "${n:-0}" -gt "${kept0:-0}" ]; }
+v6_off=0
+status_has '"ipv6":"unsupported"' || v6_off=1
+out="$(ctl settings-apply NETWORK_FALLBACK=0)"
+echo "$out" | grep -q '"applied":true' && ok "falling back off" || bad "falling back off: $out"
+if [ "$v6_off" = 0 ]; then
+    wait_until 30 "IPv6 DNS blocked where there is no IPv6 NAT" status_has '"ipv6":"blocked"'
+    [ "$(sh_dev "cat /data/adb/unbound/run/redirect.v6")" = blocked ] && ok "run/redirect.v6 says blocked" \
+        || bad "run/redirect.v6: $(sh_dev "cat /data/adb/unbound/run/redirect.v6")"
+else
+    echo "note: this kernel has IPv6 NAT; the IPv6 block is not checked"
+fi
+kept0="$(fc_kept)"
+fc_old="$(fc_pid)"
+# A config Unbound cannot load keeps it down: the supervisor's restarts fail.
+sh_dev "echo 'server:' >> /data/adb/unbound/custom.conf; echo '    this-is-not-an-option: yes' >> /data/adb/unbound/custom.conf"
+if [ -n "$fc_old" ] && [ "$fc_old" != 0 ]; then
+    sh_dev "kill -9 $fc_old"
+else
+    bad "fail closed: no pid of Unbound to kill (status: $(ctl status))"
+fi
+wait_until 30 "Unbound is down" fc_down
+wait_until 30 "the kept redirect is logged" fc_kept_more
+redirect_active && ok "the redirect stays while Unbound is down" || bad "redirect removed while Unbound is down"
+# A real name, which the network's DNS would answer if the lookup leaked,
+# and which no earlier stage looked up, so Android has no answer cached.
+wait_until 60 "lookups fail instead of going to the network" unresolvable www.openbsd.org
+redirect_active && ok "the redirect is still there after the lookup" || bad "redirect removed after the lookup"
+wait_until 10 "module list says DNS is blocked" desc_has "DNS is blocked until Unbound runs (falling back is off)"
+sh_dev "sed -i '/this-is-not-an-option/d' /data/adb/unbound/custom.conf"
+ctl restart >/dev/null
+wait_until 60 "Unbound runs again" fc_up
+# Another name looked up nowhere before, so the answer is Unbound's.
+wait_until 30 "resolves through Unbound again" resolves www.netbsd.org
+redirect_active && ok "the redirect is on" || bad "redirect gone after Unbound came back"
+out="$(ctl settings-apply NETWORK_FALLBACK=1)"
+echo "$out" | grep -q '"applied":true' && ok "falling back on again" || bad "falling back on again: $out"
+if [ "$v6_off" = 0 ]; then
+    wait_until 30 "IPv6 DNS no longer blocked" status_has '"ipv6":"unsupported"'
+fi
+wait_until 30 "resolves with falling back on" resolves www.kernel.org
+wait_until 20 "redirect on after the stage" redirect_active
+
 say "Unbound running but unable to resolve (health check)"
 # Android's network stays fine; only Unbound's own lookups are cut off, as
 # on Wi-Fi that lets DNS through to its own servers only. DROP makes

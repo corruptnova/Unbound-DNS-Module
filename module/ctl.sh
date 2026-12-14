@@ -107,8 +107,12 @@ status_json() {
     _pd="$(settings get global private_dns_mode 2>/dev/null)"
     printf '{"running":%s,"daemon":%s,"pid":%s,' "$(json_bool $_run)" \
         "$(daemon_running && echo true || echo false)" "$(json_num "$_pid")"
-    printf '"redirect_enabled":%s,"redirect_active":%s,"ipv6":"%s",' \
-        "$(json_bool "$(setting_get REDIRECT 1)")" "$(json_bool $_act)" "$(json_esc "${_v6:-}")"
+    # With falling back off, the redirect stays while Unbound is not
+    # running: only then does running:false with the redirect on mean DNS
+    # is blocked.
+    printf '"redirect_enabled":%s,"redirect_active":%s,"ipv6":"%s","network_fallback":%s,' \
+        "$(json_bool "$(setting_get REDIRECT 1)")" "$(json_bool $_act)" "$(json_esc "${_v6:-}")" \
+        "$(json_bool "$(opt NETWORK_FALLBACK)")"
     printf '"resolver":"%s","resolver_label":"%s",' "$(json_esc "$(opt RESOLVER)")" \
         "$(json_esc "$(resolver_label "$(opt RESOLVER)")")"
     printf '"nat64_bypass_v4":"%s","nat64_bypass_v6":"%s",' \
@@ -362,20 +366,26 @@ _do_settings_apply() {
     esac
     # Only read by the supervisor and this script, or set on the running
     # Unbound with unbound-control (LOG_BLOCKED; LOCAL_NAMES, by the
-    # supervisor, woken for it): saved without a reload.
-    _sup_only=1; _lb=0; _ln=0
+    # supervisor, woken for it): saved without a reload. NETWORK_FALLBACK
+    # too, which Unbound's configuration does not use: the supervisor,
+    # woken, makes the redirect follow it at once, also while Unbound is down.
+    _sup_only=1; _lb=0; _wake=0; _nf=0
     for _kv in "$@"; do
         case "${_kv%%=*}" in
             NOTIFY|CACHE_KEEP) ;;
             LOG_BLOCKED) _lb=1 ;;
-            LOCAL_NAMES) _ln=1 ;;
+            LOCAL_NAMES) _wake=1 ;;
+            NETWORK_FALLBACK) _wake=1; _nf=1 ;;
             *) _sup_only=0 ;;
         esac
     done
     if [ "$_sup_only" = 1 ]; then
         for _kv in "$@"; do _setting_save "${_kv%%=*}" "${_kv#*=}"; done
         [ "$(opt CACHE_KEEP)" = 1 ] || cache_forget
-        [ "$_ln" = 1 ] && wake_daemon
+        # Unbound cannot resolve: asked again at once, so that falling back
+        # (or failing) follows the new setting, as after a reload.
+        [ "$_nf" = 1 ] && [ -f "$RUN/health.error" ] && touch "$RUN/recheck"
+        [ "$_wake" = 1 ] && wake_daemon
         _lbok=true
         if [ "$_lb" = 1 ]; then
             write_options_conf
@@ -560,6 +570,8 @@ cmd_diag() {
         echo "-- $_i filter $DOT_CHAIN"
         "$_i" -w -L "$DOT_CHAIN" -v -n 2>&1
     done
+    echo "-- ip6tables filter $V6_CHAIN"
+    ip6tables -w -L "$V6_CHAIN" -v -n 2>&1
     _sec "networks and their DNS servers"
     dumpsys connectivity 2>/dev/null | grep -oE 'ni\{[A-Z_]+[^}]*\}|InterfaceName: [^ ]+|DnsAddresses: \[[^]]*\]|PrivateDnsServerName: [^ ]+|UsePrivateDns: [a-z]+' | head -n 40
     echo "private_dns_mode: $(settings get global private_dns_mode 2>/dev/null)"
@@ -626,9 +638,10 @@ cmd_redirect() {
             if redirect_active; then _is=1; else _is=0; fi
             # Asked to look again (above): wait for that look too.
             [ "$_is" = "$_want" ] && { [ "$_want" = 0 ] || [ ! -f "$RUN/recheck" ]; } && break
-            # Without Unbound the redirect cannot come on; switching it off
-            # never depends on Unbound, so keep waiting for that.
-            [ "$_want" = 1 ] && ! unbound_running && break
+            # Without Unbound nothing is looked at, and the redirect comes
+            # on only with falling back off; switching it off never depends
+            # on Unbound, so keep waiting for that.
+            [ "$_want" = 1 ] && ! unbound_running && { [ "$_is" = 1 ] || ! fail_closed; } && break
             [ "$_want" = 1 ] && [ -f "$RUN/bypass" ] && [ ! -f "$RUN/recheck" ] && break
             sleep 1; _t=$((_t + 1))
         done
@@ -674,13 +687,27 @@ cmd_start() {
 # still runs then is killed. The new one starts from a clean slate either way.
 cmd_takeover() {
     leave_app_cgroups                   # started by the installer, in the manager's cgroups
+    # With falling back off, the redirect stays through the switch-over: the
+    # marker tells both supervisors (the old one's exit, the new one's start).
+    # With it on, nothing is kept and there is no marker.
+    _tk=0
+    if fail_closed; then : > "$RUN/takeover"; _tk=1; fi
     if ! stop_daemon "${UNBOUND_TAKEOVER_WAIT:-60}"; then
         kill -9 "$(cat "$RUN/daemon.pid")" 2>/dev/null
         log "install: the old supervisor did not stop; killed it"
     fi
-    all_down
+    down_for_takeover
     rm -f "$RUN/daemon.pid"
     cmd_start >/dev/null
+    if [ "$_tk" = 1 ]; then
+        # The new supervisor removes the marker once its start is done; wait
+        # for that, then remove it here too in case it never got that far.
+        _t=0
+        while [ -f "$RUN/takeover" ] && [ "$_t" -lt 10 ]; do
+            sleep 1; _t=$((_t + 1))
+        done
+        rm -f "$RUN/takeover"
+    fi
     log "install: the new version took over without a reboot"
 }
 

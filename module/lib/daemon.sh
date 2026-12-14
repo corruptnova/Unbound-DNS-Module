@@ -270,6 +270,13 @@ start_unbound() {
             cache_load                      # before the redirect is back
             return 0
         fi
+        # The way out works during a start too, which can take a minute or
+        # more: a redirect kept while Unbound is not running goes at once
+        # when falling back is turned on, the redirect off, or the module
+        # disabled. Builtins only, as long as none of that happens.
+        if [ "$_applied" = 1 ] && { module_off || ! fail_closed; }; then
+            redirect_drop
+        fi
         sleep 1
         _t=$((_t + 1))
     done
@@ -866,7 +873,12 @@ thousands() {
 module_status_line() {
     _pk=""
     if ! child_alive; then
-        _ms="⚠ Not running · Unbound does not start, so apps use the network's DNS"
+        # fail_closed is called only here: it overwrites $_sv, read below.
+        if [ "$_applied" = 1 ] && fail_closed; then
+            _ms="⚠ Not running · DNS is blocked until Unbound runs (falling back is off)"
+        else
+            _ms="⚠ Not running · Unbound does not start, so apps use the network's DNS"
+        fi
         _pk=notrunning
         return 0
     fi
@@ -960,7 +972,11 @@ lists_late_check() {
 notify_problem() {
     case "$1" in
         notrunning) _nt="Unbound DNS is not running"
-            _nx="Unbound keeps failing to start, so apps use the network's DNS without blocking. The module's WebUI shows why." ;;
+            if [ "$_applied" = 1 ] && fail_closed; then
+                _nx="Unbound keeps failing to start, and falling back to the network's DNS is off, so DNS is blocked until it runs. The module's WebUI shows why."
+            else
+                _nx="Unbound keeps failing to start, so apps use the network's DNS without blocking. The module's WebUI shows why."
+            fi ;;
         netdns) _nt="Network DNS fallback"
             _nx="Unbound cannot resolve names on this network, so the network's DNS servers answer. Blocking still works, but DNSSEC is off and the network sees your lookups." ;;
         heldoff) _nt="Blocking is off on this network"
@@ -1040,6 +1056,39 @@ proc_alive() {
 # child_alive: our Unbound child is running.
 child_alive() { proc_alive "$_child"; }
 
+# fail_closed: falling back to the network's DNS is off and the redirect is
+# on, so apps' DNS must never reach the network's servers, not even while
+# Unbound is not running. Shell builtins only (its default, 1, is on).
+fail_closed() {
+    setting_var NETWORK_FALLBACK 1
+    [ "$_sv" = 0 ] || return 1
+    setting_var REDIRECT 1
+    [ "$_sv" = 1 ]
+}
+
+# redirect_tick: on each pass while the redirect is wanted: applied if it is
+# not; our rules that something else removed put back (the IPv4 jump on each
+# pass, everything on maintenance passes); IPv6 as NETWORK_FALLBACK says now.
+redirect_tick() {
+    _scope=dns; [ "$_maint" = 1 ] && _scope=all
+    if [ "$_applied" = 0 ]; then
+        redirect_apply && _applied=1
+    elif redirect_missing "$_scope"; then
+        redirect_repair || _applied=0
+    fi
+    [ "$_applied" = 1 ] || return 0
+    if [ "$_maint" = 1 ]; then redirect_v6_sync retry; else redirect_v6_sync; fi
+}
+
+# redirect_drop: no redirect while Unbound is not running (falling back on,
+# the redirect turned off, or the module disabled during a start).
+redirect_drop() {
+    redirect_remove; _applied=0
+    setting_var REDIRECT 1
+    if [ "$_sv" = 1 ]; then log "redirect: removed because Unbound is not running"
+    else log "redirect: off (turned off by user)"; fi
+}
+
 # watch_start: run inotifyd (busybox or toybox) on the module folder; it
 # sleeps in the kernel until a file is created ("n") or renamed into it ("y").
 # The mask starts with a spare "n" because toybox 0.8.9 skips the first
@@ -1049,13 +1098,26 @@ watch_start() {
     _watch=$!
 }
 
-# all_down: no redirect (first, so apps use the network's DNS at once), no
-# Unbound, no test Unbound, and nothing left to report.
+# all_down [keep]: no redirect (first, so apps use the network's DNS at once),
+# no Unbound, no test Unbound, and nothing left to report. "keep" leaves the
+# redirect in place.
 all_down() {
-    redirect_remove
+    [ "$1" = keep ] || redirect_remove
     stop_unbound
     test_unbound_stop
     health_clear
+}
+
+# takeover_keeps: a hot install is switching supervisors (run/takeover) and
+# falling back is off, so the redirect must stay across the switch-over. Never
+# when the module is disabled or removed.
+takeover_keeps() {
+    [ -f "$RUN/takeover" ] && ! module_off && fail_closed
+}
+
+# down_for_takeover: all_down, keeping the redirect during a takeover.
+down_for_takeover() {
+    if takeover_keeps; then all_down keep; else all_down; fi
 }
 
 daemon_main() {
@@ -1074,8 +1136,10 @@ daemon_main() {
     _pk_cur=""; _pk_since=0; _pk_done=0; _lists_late=""
 
     # Start from a clean slate: Unbound must be our own child, and rules
-    # left behind by an earlier run must not point at nothing.
-    all_down
+    # left behind by an earlier run must not point at nothing. A takeover
+    # keeps the redirect (if falling back is off) and is done with its marker.
+    down_for_takeover
+    rm -f "$RUN/takeover"
     # A fallback cut short (the phone shut down meanwhile) held the full
     # blocklist aside: it goes back, unless a list update has written a
     # newer one since (lists_rebuild drops it then). Without its count, the
@@ -1094,7 +1158,7 @@ daemon_main() {
     _poll="${UNBOUND_POLL:-30}"
     _maint_every="${UNBOUND_MAINT:-300}"
     _child=""; _applied=0; _pd_done=0; _backoff=5; _next_try=0; _bl_cleared=""
-    _sf_last=""; _sf_count=0
+    _sf_last=""; _sf_count=0; _kept_said=""
     watch_start
     uptime_now; _next_maint="$_now"
     _cs_next=$((_now + ${UNBOUND_CACHE_SAVE:-1800})); _cs_count=""
@@ -1115,14 +1179,24 @@ daemon_main() {
         if ! child_alive; then
             [ -n "$_child" ] && wait "$_child" 2>/dev/null
             _child=""
-            if [ "$_applied" = 1 ]; then
-                redirect_remove; _applied=0
-                log "redirect: removed because Unbound is not running"
+            if fail_closed; then
+                # Falling back is off: while Unbound is down, apps' DNS fails
+                # (nothing listens on its port) instead of going to the
+                # network's servers. At the supervisor's start it goes in
+                # before Unbound first answers. A hold from before is over.
+                rm -f "$RUN/bypass"
+                redirect_tick
+                if [ "$_applied" = 1 ] && [ -z "$_kept_said" ]; then
+                    log "redirect: kept while Unbound is not running (falling back is off)"
+                    _kept_said=1
+                fi
+            elif [ "$_applied" = 1 ]; then
+                redirect_drop
             fi
             if [ "$_now" -ge "$_next_try" ]; then
                 if start_unbound || { start_failed_again && blocklist_fallback; }; then
                     read -r _child < "$RUN/unbound.pid"
-                    _backoff=5; _bl_cleared=""; _sf_count=0
+                    _backoff=5; _bl_cleared=""; _sf_count=0; _kept_said=""
                     # The resolver it started with (see also settings.reloaded).
                     _ms_res="$(resolver_label "$(opt RESOLVER)")"
                     # A new Unbound (new settings, perhaps): ask it at once.
@@ -1141,7 +1215,6 @@ daemon_main() {
         if child_alive; then
             setting_var REDIRECT 1
             if [ "$_sv" = 1 ]; then
-                _scope=dns; [ "$_maint" = 1 ] && _scope=all
                 health_tick
                 [ "$_stop" = 1 ] && break       # stopping: no redirect for an Unbound about to go
                 if [ -f "$RUN/bypass" ]; then
@@ -1149,10 +1222,8 @@ daemon_main() {
                         redirect_remove; _applied=0
                         log "redirect: held off while Unbound cannot resolve"
                     fi
-                elif [ "$_applied" = 0 ]; then
-                    redirect_apply && _applied=1
-                elif redirect_missing "$_scope"; then
-                    redirect_repair || _applied=0
+                else
+                    redirect_tick
                 fi
                 if [ "$_pd_done" = 0 ] && [ "$(getprop sys.boot_completed 2>/dev/null)" = 1 ]; then
                     private_dns_disable && _pd_done=1
@@ -1223,13 +1294,19 @@ daemon_main() {
         kill "$_watch" 2>/dev/null
         wait "$_watch" 2>/dev/null
     fi
-    all_down
-    if module_off; then
-        module_status               # the description alone, as installed
-        private_dns_restore
-        log "daemon: module disabled or removed"
+    if takeover_keeps; then
+        # The new supervisor takes over the redirect, and writes its own
+        # status: none here, as apps do not use the network's DNS.
+        all_down keep
     else
-        module_status "Stopped · Apps use the network's DNS"
+        all_down
+        if module_off; then
+            module_status           # the description alone, as installed
+            private_dns_restore
+            log "daemon: module disabled or removed"
+        else
+            module_status "Stopped · Apps use the network's DNS"
+        fi
     fi
     rm -f "$RUN/daemon.pid" "$RUN/stop"
     log "daemon: stopped"
