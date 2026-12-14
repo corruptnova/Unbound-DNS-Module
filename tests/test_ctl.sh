@@ -2292,24 +2292,34 @@ assert_eq "lock: one being taken (no pid yet) is not broken" "busy" "$(sh "$TMP/
 touch -d "@$(( $(date +%s) - 20 ))" "$D/run/fresh.lock"
 assert_eq "lock: one with no pid for 10 s is taken" "got" "$(sh "$TMP/lock1.sh" fresh ctl.sh)"
 rm -rf "$D/run/fresh.lock"
+# Each taker notes, as it gets the lock, the pid in it, whether that holder
+# is seen as alive, and the lock's age: printed when two held it at once.
 printf '%s\n' '. "$UNBOUND_MODDIR/lib/common.sh"' 'lock_wait "$1" 60 || exit 1' \
-    'echo in >> "$2"; sleep 0.1; echo out >> "$2"' 'unlock "$1"' > "$TMP/lockone.sh"
+    '_h="$(cat "$RUN/$1.lock/pid" 2>/dev/null)"; alive "$_h" ctl.sh && _a=alive || _a=dead' \
+    'echo "in $$ holder=$_h $_a age=$(( $(now) - $(stat -c %Y "$RUN/$1.lock" 2>/dev/null || echo 0) ))" >> "$2"' \
+    'sleep 0.1; echo "out $$ holder=$(cat "$RUN/$1.lock/pid" 2>/dev/null)" >> "$2"' 'unlock "$1"' > "$TMP/lockone.sh"
 sh -c ':' & _dead=$!; wait "$_dead"
-_both=0; _miss=0; _r=0
+_both=0; _miss=0; _died=0; _r=0; _bad=""
 while [ "$_r" -lt 3 ]; do
     mkdir -p "$D/run/stress.lock"; echo "$_dead" > "$D/run/stress.lock/pid"; : > "$TMP/lock.trace"
     _k=0; _ws=""
     while [ "$_k" -lt 8 ]; do
         sh "$TMP/lockone.sh" stress "$TMP/lock.trace" ctl.sh 2>/dev/null & _ws="$_ws $!"; _k=$((_k + 1))
     done
-    # shellcheck disable=SC2086
-    wait $_ws
-    awk '/^in/ { n++; if (n > 1) o = 1 } /^out/ { n-- } END { exit !o }' "$TMP/lock.trace" && _both=$((_both + 1))
+    _st=""
+    for _w in $_ws; do wait "$_w"; _e=$?; _st="$_st $_w:$_e"; [ "$_e" = 0 ] || _died=$((_died + 1)); done
+    if awk '/^in/ { n++; if (n > 1) o = 1 } /^out/ { n-- } END { exit !o }' "$TMP/lock.trace"; then
+        _both=$((_both + 1))
+        [ -n "$_bad" ] || _bad="exits:$_st
+$(cat "$TMP/lock.trace")"
+    fi
     [ "$(grep -c '^in' "$TMP/lock.trace")" = 8 ] || _miss=$((_miss + 1))
     _r=$((_r + 1))
 done
 assert_eq "lock: eight takers at once after a dead holder: runs where two held it" 0 "$_both"
+[ -z "$_bad" ] || printf '%s\n' "$_bad" | sed 's/^/    lock | /' >&2
 assert_eq "lock: eight takers at once: runs where one never got it" 0 "$_miss"
+assert_eq "lock: eight takers at once: takers that did not finish" 0 "$_died"
 [ ! -e "$D/run/stress.lock" ] && pass || fail "lock: eight takers leave no lock"
 
 # --- settings: applied to a running Unbound, rolled back when it fails ------------
