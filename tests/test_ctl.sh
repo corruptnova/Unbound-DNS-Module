@@ -1529,6 +1529,19 @@ assert_eq "local names: a reload before a lift: the zone put back before it is f
         on && /^unbound-control forward_add \+i 168\.192\.in-addr\.arpa\. / { exit }
         on && /^unbound-control local_zone 168\.192\.in-addr\.arpa\. static$/ { print; exit }')"
 
+# Clear DNS cache marks local names for a full redo before its reload and
+# again once Unbound answers; a pass in between may already have made every
+# zone again on the reloaded Unbound. Turned off before the pass that takes
+# the second mark, every zone still goes. Here the supervisor is held while
+# the mark and the switch land, so that pass sees both.
+ln_ctl 1; wait_for 10 eval 'zones_are 192.168.2.1 && lifted_all' || fail "local names: off after a reload: on first"
+_dp="$(cat "$D/run/daemon.pid")"; kill -STOP "$_dp"
+: > "$D/run/localnames.reload"; ln_ctl 0
+kill -CONT "$_dp"
+wait_for 10 eval 'no_zones && lifted_none' && pass \
+    || fail "local names: turned off as a reload is marked done: every zone goes (forwarded: $(zones_now | tr '\n' '|') lifted: $(lifted_now))"
+ln_ctl 1; wait_for 10 eval 'zones_are 192.168.2.1 && lifted_all' || fail "local names: off after a reload: on again"
+
 # Zones custom.conf sets itself (a forward-zone, stub-zone, local-zone or
 # domain-insecure for it) are left alone: not lifted, forwarded, removed or
 # put back. Here a forward of lan, as the shipped custom.conf's example

@@ -202,6 +202,18 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 42. **Clock note** (PR #29, `f7f9643`): every check reads the time from
     https://1.1.1.1/, whatever the resolver. The owner chose to keep it and
     say so: the card now does, under the check's title.
+45. **Local names off after a reload** (its own PR, after #33): the CI
+    failure "local names: a reload before a lift: off first" (run
+    48826543838). Clear DNS cache marks local names for a full redo before
+    its reload and again once Unbound answers, and a supervisor pass in
+    between makes every zone on the reloaded Unbound. Turned off before the
+    pass that takes the second mark, local names found nothing to undo (a
+    forced redo took the reloaded Unbound to forward nothing), so every
+    zone stayed forwarded to the router and lifted. A forced redo now starts
+    from the zones in `run/localnames` and makes them all again; undoing one
+    that is not there costs nothing. The new check holds the supervisor
+    (SIGSTOP) while the mark and the switch land, so it fails every time
+    without the fix.
 
 ## What is left
 
@@ -234,11 +246,6 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 
 ### Open, not looked into further
 
-- One CI failure is unexplained: "local names: a reload before a lift: off
-  first" (run 48826543838, PR #18's branch, 2026-12-11). Its 10 s wait for
-  the zones to be undone timed out; it passed in every run since.
-  `test_ctl.sh` prints no module log on a failure, so the log does not say
-  whether the runner was slow or the order wrong.
 - The emulator's Action button check failed once (run 48024669141,
   2026-12-08) although the redirect did go off; the re-run passed. The
   check now prints what `action.sh` said (`3a8c5c5`); it has not failed

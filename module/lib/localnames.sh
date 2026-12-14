@@ -100,8 +100,9 @@ localnames_tick() {
 
 # localnames_apply [force]: make Unbound forward what it should now, for
 # the default network as "dumpsys connectivity" has it (netdns_read).
-# "force": Unbound was just reloaded or started, so it forwards nothing,
-# and what it answered for these names meanwhile is flushed.
+# "force": Unbound was just reloaded or started, so every zone is made
+# again (_ln_begin), and what it answered for these names meanwhile is
+# flushed.
 localnames_apply() {
     [ "${1:-}" = force ] && rm -f "$RUN/localnames.reload"
     _ln_begin "${1:-}"
@@ -233,14 +234,18 @@ _ln_save() {
 }
 
 # _ln_begin [force]: what is applied now, from run/localnames: Unbound
-# forwards $_la_have to $_la_hsrv. A reloaded or new Unbound forwards
-# nothing; one that did not take every change last time is given all of
-# them again.
+# forwards $_la_have to $_la_hsrv. One that did not take every change last
+# time is given all of them again ($_la_hsrv "?"). So is a reloaded or new
+# Unbound ("force"), which forwards nothing, unless a pass has made the
+# zones again since: Clear DNS cache marks its reload before it and again
+# once Unbound answers, and a pass in between makes every zone on the
+# reloaded Unbound. Every zone that goes is still put back and removed,
+# which costs nothing where it is not there.
 _ln_begin() {
     _la_ctx=1
     _ln_load
     _la_have="$_ls_zones"; _la_hsrv="$_ls_servers"; _la_flush="${1:-}"
-    if [ "$_la_flush" = force ]; then _la_have=""; _la_hsrv=""; fi
+    [ "$_la_flush" = force ] && _la_hsrv="?"
     [ "${_ln_dirty:-0}" = 1 ] && _la_hsrv="?"
     _ln_dirty=0
     _la_net="$_ls_net"; _la_ann="$_ls_domains"; _la_checked="$_ls_checked"; _la_rebind="$_ls_rebind"
