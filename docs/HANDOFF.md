@@ -213,7 +213,11 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     from the zones in `run/localnames` and makes them all again; undoing one
     that is not there costs nothing. The new check holds the supervisor
     (SIGSTOP) while the mark and the switch land, so it fails every time
-    without the fix.
+    without the fix. Its branch's emulator job then showed a gap in the
+    smoke test: the emulator, out of memory just after boot, gave an empty
+    CPU ABI, which the test took for arm and installed arm binaries on
+    x86_64. `dev_prop` now reads it again until it answers, and an ABI it
+    does not know stops the test.
 
 ## What is left
 
