@@ -266,6 +266,17 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     CPU ABI, which the test took for arm and installed arm binaries on
     x86_64. `dev_prop` now reads it again until it answers, and an ABI it
     does not know stops the test.
+48. **Fail-closed test gaps** (left from its reviews): `test_ctl.sh` checks
+    that the "kept" line is logged once over several passes, a second
+    outage after the supervisor's own recovery (kept again, never removed,
+    logged again once), and the IPv6 reject while Unbound is down (kept,
+    put back, removed by Stop, there from the start while Unbound cannot
+    start). The stale-hold check now has a hold to clear: the network's DNS
+    fails too (`probe-network none`), else a look switched to it first. The
+    WebUI test makes the module write `run/redirect.v6` (`ip6tables.nonat`
+    from a fresh start); the emulator stage counts the "kept" line by the
+    emulator's clock in `module.log.1` and `module.log`, and checks it is
+    logged once. Each new check was seen to fail with the behaviour broken.
 
 ## What is left
 
@@ -295,12 +306,6 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 - Hot install (`hotinstall.sh`, `ctl.sh takeover`) runs only in the stubbed
   tests: the emulator has no KernelSU. A change to it needs the owner's
   phone; PR #33 made one (see "Where things stand").
-- Fail closed, left from its reviews: no test counts the "kept" log line
-  per outage, has a second outage after a recovery, or checks the IPv6
-  reject while Unbound is down; `test_ctl.sh` notes instead of failing when
-  the held-off check finds no hold; the WebUI test writes `run/redirect.v6`
-  by hand; the emulator stage counts the "kept" line assuming the module
-  log is not rotated meanwhile.
 
 ### Open, not looked into further
 

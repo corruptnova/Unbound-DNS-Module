@@ -2029,6 +2029,20 @@ assert_eq "fail closed: NAT64 discovery exempt from the IPv6 reject, after the u
 assert_contains "diag: the IPv6 reject chain" "-- ip6tables filter UNBOUND_DNS6" "$(ctl diag)"
 rm -f "$STUB_STATE/ip6tables/filter/UNBOUND_DNS6"; : > "$STUB_STATE/ip6tables/filter/OUTPUT"   # another app flushed them
 wait_for 10 v6_block_present && pass || fail "fail closed: the IPv6 reject put back"
+# While Unbound is down the reject stays, and is put back, as the redirect
+# is; so it is from the supervisor's start while Unbound cannot start.
+echo 1000 > "$STUB_STATE/start-fails"; kill "$(cat "$D/run/unbound.pid")"
+wait_for 10 eval 'ctl status | grep -q "\"running\":false"' || fail "fail closed, no IPv6 NAT: Unbound down"
+v6_block_present && pass || fail "fail closed: IPv6 DNS still rejected while Unbound is down"
+assert_contains "fail closed: status says ipv6 blocked while Unbound is down" '"ipv6":"blocked"' "$(ctl status)"
+rm -f "$STUB_STATE/ip6tables/filter/UNBOUND_DNS6"; : > "$STUB_STATE/ip6tables/filter/OUTPUT"
+wait_for 10 v6_block_present && pass || fail "fail closed: the IPv6 reject put back while Unbound is down"
+ctl stop >/dev/null
+v6_block_present && fail "fail closed: Stop removes the IPv6 reject" || pass
+UNBOUND_POLL=1 UNBOUND_MAINT=2 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 v6_block_present && pass || fail "fail closed: IPv6 DNS rejected from the start while Unbound cannot start"
+rm -f "$STUB_STATE/start-fails"; : > "$D/run/restart"
+wait_for 20 eval 'ctl status | grep -q "\"running\":true"' || fail "fail closed, no IPv6 NAT: Unbound up again"
 ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
 wait_for 10 eval '! v6_block_present' && pass || fail "falling back on: IPv6 DNS not rejected"
 wait_for 10 eval 'ctl status | grep -q "\"ipv6\":\"unsupported\""' && pass || fail "falling back on: ipv6 unsupported again"
@@ -2078,6 +2092,8 @@ echo 1000 > "$STUB_STATE/start-fails"; kill "$(cat "$D/run/unbound.pid")"
 wait_for 10 eval 'ctl status | grep -q "\"running\":false"' || fail "fail closed: Unbound down"
 jump_present && pass || fail "fail closed: redirect kept while Unbound is down"
 wait_for 5 new_log_has 'redirect: kept while Unbound is not running (falling back is off)' && pass || fail "fail closed: logged"
+sleep 3                                                     # a pass a second here, each with a failed start
+assert_eq "fail closed: logged once over several passes" 1 "$(new_log_count 'redirect: kept while Unbound is not running')"
 iptables -w -t nat -D OUTPUT -j UNBOUND_DNS                 # another app removed it
 wait_for 5 jump_present && pass || fail "fail closed: put back while Unbound is down"
 ctl redirect off >/dev/null; wait_for 10 jump_absent && pass || fail "fail closed: Action still turns the redirect off"
@@ -2086,6 +2102,20 @@ assert_eq "fail closed: redirect on says so while Unbound is down" "redirect: on
 ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
 wait_for 10 jump_absent && pass || fail "falling back on while Unbound is down: redirect removed"
 ctl settings-apply NETWORK_FALLBACK=0 >/dev/null; wait_for 10 jump_present || fail "fail closed again"
+# Unbound recovers (the supervisor's own start), then a second outage: the
+# redirect is kept again, never removed meanwhile, and logged again, once.
+log_mark="$(wc -l < "$D/log/module.log")"
+rm -f "$STUB_STATE/start-fails"; : > "$D/run/restart"
+wait_for 20 new_log_has 'unbound: running (pid' || fail "fail closed: recovers before a second outage"
+log_mark="$(wc -l < "$D/log/module.log")"; _m="$(calls_mark)"
+echo 1000 > "$STUB_STATE/start-fails"; kill "$(cat "$D/run/unbound.pid")"
+wait_for 10 eval 'ctl status | grep -q "\"running\":false"' || fail "fail closed: second outage: Unbound down"
+wait_for 5 new_log_has 'redirect: kept while Unbound is not running' && pass || fail "fail closed: second outage: logged again"
+sleep 3
+jump_present && pass || fail "fail closed: second outage: redirect kept"
+assert_eq "fail closed: second outage: redirect never removed" "" \
+    "$(calls_after "$_m" | grep -- '-t nat -D OUTPUT -j UNBOUND_DNS')"
+assert_eq "fail closed: second outage: logged once" 1 "$(new_log_count 'redirect: kept while Unbound is not running')"
 ctl stop >/dev/null; jump_absent && pass || fail "fail closed: Stop removes the redirect"
 # So does disabling the module in the manager.
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
@@ -2167,22 +2197,24 @@ wait_desc 10 "⚠ Not running · Unbound does not start, so apps use the network
 ctl stop >/dev/null
 rm -f "$STUB_STATE/start-fails"
 # A hold from before, then the switch turned off while Unbound is down: the
-# redirect is applied and no hold is left to say "held off".
+# redirect is applied and no hold is left to say "held off". The network's
+# DNS fails too, so the hold stays (a look that switched to the network's
+# servers would end it before Unbound goes down).
 export UNBOUND_HEALTH=1 UNBOUND_HEALTH_RETRY=1
 health_daemon
-echo none > "$STUB_STATE/probe"; counts 10 10
+echo none > "$STUB_STATE/probe"; echo none > "$STUB_STATE/probe-network"; counts 10 10
 wait_for 10 bypassed || fail "say so: held off"
 wait_for 10 jump_absent || fail "say so: redirect held off"
 echo 1000 > "$STUB_STATE/start-fails"; kill "$(cat "$D/run/unbound.pid")"
 wait_for 10 eval 'ctl status | grep -q "\"running\":false"' || fail "say so: Unbound down after the hold"
-[ -f "$D/run/bypass" ] || echo "note: no hold left by the down Unbound; the stale-hold check below is vacuous"
+[ -f "$D/run/bypass" ] && pass || fail "say so: the hold is still there once Unbound is down"
 ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
 wait_for 10 jump_present && pass || fail "say so: redirect applied once falling back is off"
 [ -f "$D/run/bypass" ] && fail "say so: no stale hold under fail closed" || pass
 assert_eq "say so: redirect on is not held off" "redirect: on" "$(ctl redirect on)"
 ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
 ctl stop >/dev/null
-rm -f "$STUB_STATE/start-fails"; echo 3 > "$STUB_STATE/probe"
+rm -f "$STUB_STATE/start-fails" "$STUB_STATE/probe-network"; echo 3 > "$STUB_STATE/probe"
 counts 0 0
 unset UNBOUND_NOTIFY_AFTER UNBOUND_HEALTH UNBOUND_HEALTH_RETRY
 
