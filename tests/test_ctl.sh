@@ -2283,8 +2283,8 @@ ctl set refresh_hours 12 >/dev/null; ctl redirect on >/dev/null
 
 # The lock itself. One still being taken (made, its pid not written yet) is
 # not broken; one whose holder died before writing its pid is, once it has
-# had no pid for 10 s. Writers that all find a dead holder's lock at once
-# take it one at a time, so none of their changes is lost.
+# had no pid for 10 s. Takers that all find a dead holder's lock at once get
+# it one at a time (each waits up to 60 s, so none goes ahead without it).
 printf '. "$UNBOUND_MODDIR/lib/common.sh"\nlock "$1" && echo got || echo busy\n' > "$TMP/lock1.sh"
 mkdir "$D/run/fresh.lock"
 assert_eq "lock: one being taken (no pid yet) is not broken" "busy" "$(sh "$TMP/lock1.sh" fresh ctl.sh)"
@@ -2292,23 +2292,25 @@ assert_eq "lock: one being taken (no pid yet) is not broken" "busy" "$(sh "$TMP/
 touch -d "@$(( $(date +%s) - 20 ))" "$D/run/fresh.lock"
 assert_eq "lock: one with no pid for 10 s is taken" "got" "$(sh "$TMP/lock1.sh" fresh ctl.sh)"
 rm -rf "$D/run/fresh.lock"
-printf '. "$UNBOUND_MODDIR/lib/common.sh"\nsetting_set "$1" 1\n' > "$TMP/setkey.sh"
+printf '%s\n' '. "$UNBOUND_MODDIR/lib/common.sh"' 'lock_wait "$1" 60 || exit 1' \
+    'echo in >> "$2"; sleep 0.1; echo out >> "$2"' 'unlock "$1"' > "$TMP/lockone.sh"
 sh -c ':' & _dead=$!; wait "$_dead"
-_lost=0; _r=0
+_both=0; _miss=0; _r=0
 while [ "$_r" -lt 3 ]; do
-    mkdir -p "$D/run/settings.lock"; echo "$_dead" > "$D/run/settings.lock/pid"
+    mkdir -p "$D/run/stress.lock"; echo "$_dead" > "$D/run/stress.lock/pid"; : > "$TMP/lock.trace"
     _k=0; _ws=""
     while [ "$_k" -lt 8 ]; do
-        sh "$TMP/setkey.sh" "LOCKTEST$_k" ctl.sh 2>/dev/null & _ws="$_ws $!"; _k=$((_k + 1))
+        sh "$TMP/lockone.sh" stress "$TMP/lock.trace" ctl.sh 2>/dev/null & _ws="$_ws $!"; _k=$((_k + 1))
     done
     # shellcheck disable=SC2086
     wait $_ws
-    [ "$(grep -c '^LOCKTEST' "$D/settings.conf")" = 8 ] || _lost=$((_lost + 1))
-    sed -i '/^LOCKTEST/d' "$D/settings.conf"
+    awk '/^in/ { n++; if (n > 1) o = 1 } /^out/ { n-- } END { exit !o }' "$TMP/lock.trace" && _both=$((_both + 1))
+    [ "$(grep -c '^in' "$TMP/lock.trace")" = 8 ] || _miss=$((_miss + 1))
     _r=$((_r + 1))
 done
-assert_eq "lock: eight writers at once after a dead holder: runs that lost a change" 0 "$_lost"
-[ ! -e "$D/run/settings.lock" ] && pass || fail "lock: eight writers leave no settings lock"
+assert_eq "lock: eight takers at once after a dead holder: runs where two held it" 0 "$_both"
+assert_eq "lock: eight takers at once: runs where one never got it" 0 "$_miss"
+[ ! -e "$D/run/stress.lock" ] && pass || fail "lock: eight takers leave no lock"
 
 # --- settings: applied to a running Unbound, rolled back when it fails ------------
 echo 'cache-max-ttl: 999' > "$STUB_STATE/fail-if"
