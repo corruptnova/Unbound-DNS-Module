@@ -1294,13 +1294,19 @@ daemon_main() {
         kill "$_watch" 2>/dev/null
         wait "$_watch" 2>/dev/null
     fi
-    down_for_takeover
-    if module_off; then
-        module_status               # the description alone, as installed
-        private_dns_restore
-        log "daemon: module disabled or removed"
+    if takeover_keeps; then
+        # The new supervisor takes over the redirect, and writes its own
+        # status: none here, as apps do not use the network's DNS.
+        all_down keep
     else
-        module_status "Stopped · Apps use the network's DNS"
+        all_down
+        if module_off; then
+            module_status           # the description alone, as installed
+            private_dns_restore
+            log "daemon: module disabled or removed"
+        else
+            module_status "Stopped · Apps use the network's DNS"
+        fi
     fi
     rm -f "$RUN/daemon.pid" "$RUN/stop"
     log "daemon: stopped"

@@ -1194,7 +1194,10 @@ echo none > "$STUB_STATE/probe"; counts 10 10
 wait_for 10 in_fallback || fail "into the fallback (dumpsys)"
 assert_eq "fallback: dumpsys read once on entry" 1 \
     "$(calls_after "$_m" | awk '/^unbound-control forward_add/ { exit } /^dropexec probe/ { n = 0; next } /^dumpsys connectivity/ { n++ } END { print n + 0 }')"
-# Diagnostics show what the test Unbound wrote at the last check.
+# Diagnostics show what the test Unbound wrote at the last check. The
+# supervisor is stopped first: its next check starts a test Unbound, which
+# empties that log.
+ctl stop >/dev/null
 echo "test-unbound-diag-line" > "$D/run/test-unbound.log"
 assert_contains "diagnostics: the test Unbound's output" "test-unbound-diag-line" "$(ctl diag)"
 
@@ -2002,13 +2005,26 @@ ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
 wait_for 10 v6_block_present && pass || fail "fail closed: IPv6 DNS rejected without IPv6 NAT"
 assert_contains "fail closed: status says ipv6 blocked" '"ipv6":"blocked"' "$(ctl status)"
 head -n 1 "$STUB_STATE/ip6tables/filter/UNBOUND_DNS6" | grep -q -- '--uid-owner' && pass || fail "fail closed: exempt uids first"
+# NAT64 discovery (ipv4only.arpa) is exempt here too, as in UNBOUND_DNS:
+# after the uids, before the rejects.
+nat64_v6="-p udp --dport 53 -m string --algo bm --icase --from 60 --to 75 --hex-string |08|ipv4only|04|arpa|00| -m string --algo bm --icase --from 61 --to 65535 ! --hex-string |08|ipv4only|04|arpa|00| -j RETURN"
+assert_eq "fail closed: NAT64 discovery exempt from the IPv6 reject, after the uids, before the rejects" ok \
+    "$(awk -v r="$nat64_v6" '/--uid-owner/ { u = NR } $0 == r { n = NR } /REJECT/ && !j { j = NR }
+        END { if (u && n > u && n < j) print "ok"; else print "uids to " u ", NAT64 at " n ", rejects from " j }' \
+        "$STUB_STATE/ip6tables/filter/UNBOUND_DNS6")"
+assert_contains "diag: the IPv6 reject chain" "-- ip6tables filter UNBOUND_DNS6" "$(ctl diag)"
 rm -f "$STUB_STATE/ip6tables/filter/UNBOUND_DNS6"; : > "$STUB_STATE/ip6tables/filter/OUTPUT"   # another app flushed them
 wait_for 10 v6_block_present && pass || fail "fail closed: the IPv6 reject put back"
 ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
 wait_for 10 eval '! v6_block_present' && pass || fail "falling back on: IPv6 DNS not rejected"
 wait_for 10 eval 'ctl status | grep -q "\"ipv6\":\"unsupported\""' && pass || fail "falling back on: ipv6 unsupported again"
+# Without the string match the reject is built all the same, without the
+# NAT64 exemption.
+touch "$STUB_STATE/ip6tables.nostring"
 ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
-wait_for 10 v6_block_present || fail "fail closed: IPv6 DNS rejected again"
+wait_for 10 v6_block_present && pass || fail "fail closed: IPv6 DNS rejected again, without the string match"
+grep -q ipv4only "$STUB_STATE/ip6tables/filter/UNBOUND_DNS6" && fail "fail closed: no NAT64 exemption without the string match" || pass
+rm -f "$STUB_STATE/ip6tables.nostring"
 ctl redirect off >/dev/null
 v6_block_present && fail "redirect off: no IPv6 reject" || pass
 ctl redirect on >/dev/null
@@ -3291,8 +3307,17 @@ new_log_has "install: the new version took over without a reboot" && pass \
     || fail "takeover: logged (log: $(tail -n 3 "$D/log/module.log"))"
 
 # Update: the running (old) supervisor stops, a new one starts, one only.
+# Falling back on, nothing is kept: no marker, as before there was one.
 old="$(dpid)"
-ctl takeover >/dev/null 2>&1
+rm -f "$TMP/takeover.done"
+{ ctl takeover >/dev/null 2>&1; : > "$TMP/takeover.done"; } & _tkp=$!
+_seen=0; _i=0
+while [ ! -f "$TMP/takeover.done" ] && [ "$_i" -lt 900 ]; do
+    [ -e "$D/run/takeover" ] && _seen=1
+    sleep 0.1; _i=$((_i + 1))
+done
+wait "$_tkp"
+assert_eq "takeover: update: no marker with falling back on" 0 "$_seen"
 wait_for 30 new_dpid "$old" && pass || fail "takeover: update: a new supervisor"
 # Gone, or a zombie its parent has yet to reap (as the module's alive() sees
 # it): where the reaper is slow, an old supervisor that has exited can still
@@ -3354,7 +3379,15 @@ assert_eq "fail closed: stuck: no chain emptied while its jump was live" "" "$(f
 assert_eq "fail closed: stuck: the chains hold each rule once" "$_rules0" "$(our_rules)"
 jump_present && pass || fail "fail closed: stuck: redirect on"
 [ -e "$D/run/takeover" ] && fail "fail closed: stuck: marker gone" || pass
+# A supervisor that stops for such a takeover leaves the module list to the
+# new one: it does not say apps use the network's DNS, as the redirect stays.
+wait_for 10 eval 'desc | grep -q "Running ·"' || fail "fail closed: exit: running first (module list shows: $(desc))"
+: > "$D/run/takeover"; kill "$(dpid)"; wait_for 10 daemon_gone
+jump_present && pass || fail "fail closed: exit for a takeover: redirect kept"
+assert_not_contains "fail closed: exit for a takeover: module list not 'Stopped'" "Stopped · Apps use the network's DNS" "$(desc)"
+rm -f "$D/run/takeover"
 ctl stop >/dev/null; wait_for 10 daemon_gone
+jump_absent && pass || fail "fail closed: stop after such an exit removes the redirect"
 ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
 
 # hotinstall.sh, as KernelSU runs it: returns at once, the takeover goes on.

@@ -570,6 +570,8 @@ cmd_diag() {
         echo "-- $_i filter $DOT_CHAIN"
         "$_i" -w -L "$DOT_CHAIN" -v -n 2>&1
     done
+    echo "-- ip6tables filter $V6_CHAIN"
+    ip6tables -w -L "$V6_CHAIN" -v -n 2>&1
     _sec "networks and their DNS servers"
     dumpsys connectivity 2>/dev/null | grep -oE 'ni\{[A-Z_]+[^}]*\}|InterfaceName: [^ ]+|DnsAddresses: \[[^]]*\]|PrivateDnsServerName: [^ ]+|UsePrivateDns: [a-z]+' | head -n 40
     echo "private_dns_mode: $(settings get global private_dns_mode 2>/dev/null)"
@@ -687,7 +689,9 @@ cmd_takeover() {
     leave_app_cgroups                   # started by the installer, in the manager's cgroups
     # With falling back off, the redirect stays through the switch-over: the
     # marker tells both supervisors (the old one's exit, the new one's start).
-    : > "$RUN/takeover"
+    # With it on, nothing is kept and there is no marker.
+    _tk=0
+    if fail_closed; then : > "$RUN/takeover"; _tk=1; fi
     if ! stop_daemon "${UNBOUND_TAKEOVER_WAIT:-60}"; then
         kill -9 "$(cat "$RUN/daemon.pid")" 2>/dev/null
         log "install: the old supervisor did not stop; killed it"
@@ -695,13 +699,15 @@ cmd_takeover() {
     down_for_takeover
     rm -f "$RUN/daemon.pid"
     cmd_start >/dev/null
-    # The new supervisor removes the marker once its start is done; wait for
-    # that, then remove it here too in case it never got that far.
-    _t=0
-    while [ -f "$RUN/takeover" ] && [ "$_t" -lt 10 ]; do
-        sleep 1; _t=$((_t + 1))
-    done
-    rm -f "$RUN/takeover"
+    if [ "$_tk" = 1 ]; then
+        # The new supervisor removes the marker once its start is done; wait
+        # for that, then remove it here too in case it never got that far.
+        _t=0
+        while [ -f "$RUN/takeover" ] && [ "$_t" -lt 10 ]; do
+            sleep 1; _t=$((_t + 1))
+        done
+        rm -f "$RUN/takeover"
+    fi
     log "install: the new version took over without a reboot"
 }
 

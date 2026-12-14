@@ -5,7 +5,8 @@
 # REDIRECT udp/tcp 53 to UB_PORT. filter/OUTPUT -> UNBOUND_DOT: REJECT 853 (DNS-over-TLS/QUIC) so
 # nothing quietly bypasses the resolver. IPv6 is best effort: kernels without
 # IPv6 NAT keep their IPv6 DNS untouched rather than losing DNS altogether,
-# unless falling back is off: then filter/OUTPUT -> UNBOUND_DNS6 rejects it.
+# unless falling back is off: then filter/OUTPUT -> UNBOUND_DNS6 rejects it
+# (the same exemptions RETURN first).
 
 NAT_CHAIN=UNBOUND_DNS
 DOT_CHAIN=UNBOUND_DOT
@@ -83,6 +84,21 @@ _chain_close() {
     _old=0
 }
 
+# _nat64_return IPT TABLE CHAIN: append the RETURN that lets NAT64 discovery
+# through CHAIN. Needs the kernel's string match. Kernels before 6.5 read
+# --to as the last offset the pattern may start at, newer ones as where it
+# must end; so the name must be found in the question slot and, in a second
+# match, nowhere after its first byte.
+_nat64_return() {
+    if [ "$1" = ip6tables ]; then _at="$NAT64_AT_V6"; else _at="$NAT64_AT_V4"; fi
+    _ipt "$1" -w -t "$2" -A "$3" -p udp --dport 53 \
+        -m string --algo bm --icase --from "$_at" --to "$((_at + NAT64_QNAME_LEN))" \
+            --hex-string "$NAT64_QNAME" \
+        -m string --algo bm --icase --from "$((_at + 1))" --to 65535 \
+            ! --hex-string "$NAT64_QNAME" \
+        -j RETURN
+}
+
 # _nat_chain IPT: (re)build our nat chain. Fails if the kernel has no NAT.
 _nat_chain() {
     _i="$1"
@@ -90,17 +106,8 @@ _nat_chain() {
     for _u in $(exempt_uids | awk '!seen[$0]++'); do
         _ipt "$_i" -w -t nat -A "$NAT_CHAIN" -m owner --uid-owner "$_u" -j RETURN || return 1
     done
-    # Needs the kernel's string match; without it, keep redirecting anyway.
-    # Kernels before 6.5 read --to as the last offset the pattern may start
-    # at, newer ones as where it must end; so the name must be found in the
-    # question slot and, in a second match, nowhere after its first byte.
-    if [ "$_i" = ip6tables ]; then _at="$NAT64_AT_V6"; else _at="$NAT64_AT_V4"; fi
-    if _ipt "$_i" -w -t nat -A "$NAT_CHAIN" -p udp --dport 53 \
-            -m string --algo bm --icase --from "$_at" --to "$((_at + NAT64_QNAME_LEN))" \
-                --hex-string "$NAT64_QNAME" \
-            -m string --algo bm --icase --from "$((_at + 1))" --to 65535 \
-                ! --hex-string "$NAT64_QNAME" \
-            -j RETURN; then
+    # Without the string match, keep redirecting anyway.
+    if _nat64_return "$_i" nat "$NAT_CHAIN"; then
         echo ok > "$RUN/nat64.$_i"
     else
         echo unsupported > "$RUN/nat64.$_i"
@@ -137,12 +144,14 @@ _dot_add() {
 }
 
 # _v6_block_add: (re)build the IPv6 DNS reject (kernels without IPv6 NAT,
-# falling back off) and its jump; 0 when it is in place.
+# falling back off) and its jump; 0 when it is in place. NAT64 discovery
+# stays exempt where the kernel has the string match, as in our nat chain.
 _v6_block_add() {
     _chain_open ip6tables filter "$V6_CHAIN" || return 1
     for _u in $(exempt_uids | awk '!seen[$0]++'); do
         _ipt ip6tables -w -A "$V6_CHAIN" -m owner --uid-owner "$_u" -j RETURN || return 1
     done
+    _nat64_return ip6tables filter "$V6_CHAIN"
     _ipt ip6tables -w -A "$V6_CHAIN" -p udp --dport 53 -j REJECT || return 1
     _ipt ip6tables -w -A "$V6_CHAIN" -p tcp --dport 53 -j REJECT --reject-with tcp-reset || return 1
     _chain_close ip6tables filter "$V6_CHAIN"
@@ -325,12 +334,17 @@ redirect_repair() {
 # redirect_v6_sync [retry]: without IPv6 NAT, make the IPv6 DNS handling
 # match NETWORK_FALLBACK now: rejected when off, left alone when on. A reject
 # that could not be built is tried again only with "retry" (maintenance
-# passes). Cheap when there is nothing to change.
+# passes). Builtins only when there is nothing to change (it overwrites $_sv).
+# shellcheck disable=SC2154  # _sv is set by setting_var (common.sh)
 redirect_v6_sync() {
-    if _v6_is unsupported && [ "$(opt NETWORK_FALLBACK)" = 0 ]; then
+    if _v6_is unsupported; then
+        setting_var NETWORK_FALLBACK 1
+        [ "$_sv" = 0 ] || return 0
         [ ! -f "$RUN/v6.failed" ] || [ "${1:-}" = retry ] || return 0
         _v6_none
-    elif _v6_is blocked && [ "$(opt NETWORK_FALLBACK)" != 0 ]; then
-        _v6_none
+    elif _v6_is blocked; then
+        setting_var NETWORK_FALLBACK 1
+        [ "$_sv" = 0 ] || _v6_none
     fi
+    return 0
 }
