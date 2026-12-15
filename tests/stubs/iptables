@@ -4,7 +4,9 @@
 # NUM (delete the NUMth rule, from 1), and -S CHAIN (as the real one: "-N
 # CHAIN", then "-A CHAIN rule" per rule).
 # Options (files in $STUB_STATE): iptables.nonat (the nat table fails),
-# iptables.nostring (no string match), iptables.nolist (-S fails).
+# iptables.nostring (no string match), iptables.nolist (-S fails),
+# iptables.slowjump (sleep that many seconds before adding the nat OUTPUT
+# jump: a supervisor pass caught putting the redirect back).
 name="${0##*/}"
 echo "$name $*" >> "$STUB_STATE/calls.log"
 case "$*" in *"-m string"*) [ -f "$STUB_STATE/$name.nostring" ] && exit 1 ;; esac
@@ -24,6 +26,10 @@ f="$dir/$chain"
 builtin_chain() { case "$chain" in OUTPUT|INPUT|FORWARD|PREROUTING|POSTROUTING) return 0 ;; esac; return 1; }
 builtin_chain && [ ! -e "$f" ] && : > "$f"
 rule="$*"
+case "$op $table $chain $rule" in
+    "-A nat OUTPUT -j UNBOUND_DNS"|"-I nat OUTPUT -j UNBOUND_DNS")
+        [ -f "$STUB_STATE/$name.slowjump" ] && sleep "$(cat "$STUB_STATE/$name.slowjump")" ;;
+esac
 case "$op" in
     -N) [ -e "$f" ] && exit 1; : > "$f" ;;
     -F) [ -e "$f" ] || exit 1; : > "$f" ;;

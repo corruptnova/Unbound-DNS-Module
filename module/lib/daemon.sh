@@ -1139,7 +1139,7 @@ daemon_main() {
     # left behind by an earlier run must not point at nothing. A takeover
     # keeps the redirect (if falling back is off) and is done with its marker.
     down_for_takeover
-    rm -f "$RUN/takeover"
+    rm -f "$RUN/takeover" "$RUN/redirect.seen"
     # A fallback cut short (the phone shut down meanwhile) held the full
     # blocklist aside: it goes back, unless a list update has written a
     # newer one since (lists_rebuild drops it then). Without its count, the
@@ -1166,6 +1166,9 @@ daemon_main() {
     _h_netlook=0; _h_netkey=""; _h_said=""; _h_tusaid=""
     while [ "$_stop" = 0 ] && [ ! -f "$RUN/stop" ] && ! module_off; do
         _woken=0                                # this pass looks at everything
+        # ctl.sh redirect waits for a pass that began after its change (one
+        # under way may have read the old setting and still be applying it).
+        [ -e "$RUN/redirect.asked" ] && mv -f "$RUN/redirect.asked" "$RUN/redirect.seen"
         uptime_now
         _maint=0
         if [ "$_now" -ge "$_next_maint" ]; then
@@ -1240,6 +1243,8 @@ daemon_main() {
                 sh "$MODDIR/ctl.sh" update-lists >/dev/null 2>&1 &
             fi
         fi
+        # The redirect is as this pass's setting wants: ctl.sh redirect may answer.
+        [ -e "$RUN/redirect.seen" ] && rm -f "$RUN/redirect.seen"
 
         [ "$_maint" = 1 ] && lists_late_check
         # Settings applied with a reload (ctl.sh): the resolver now in use.

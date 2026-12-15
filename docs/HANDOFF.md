@@ -277,6 +277,24 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     from a fresh start); the emulator stage counts the "kept" line by the
     emulator's clock in `module.log.1` and `module.log`, and checks it is
     logged once. Each new check was seen to fail with the behaviour broken.
+49. **Minor items** (PR #37): the emulator's Action
+    button check failed once (run 48024669141, before its output was kept):
+    the action printed iptables' "Couldn't find target `UNBOUND_DNS'" and
+    no "redirect: off", yet the rules were gone a second later. A
+    supervisor pass that read REDIRECT before the change was putting the
+    rules back, so `cmd_redirect` took a moment's state for the answer. It
+    now writes `run/redirect.asked` before waking the supervisor and, while
+    Unbound runs, answers only after a pass that began after it (the pass
+    renames it `redirect.seen` as it begins and removes that once the
+    redirect is done). Not while Unbound is down or starting
+    (`run/blocklist.starting`): a start can take 90 s, its wait already
+    removes the redirect when it is turned off (the "way out" check caught
+    a first version that waited through it), and the pass reads the setting
+    after the start. Local names no longer say
+    "off (mobile data)" for every network that is not Wi-Fi, Ethernet or a
+    VPN: CELLULAR is mobile data, another type is named ("not Wi-Fi or
+    Ethernet: BLUETOOTH"), and a default network whose line was not read
+    says Android did not list its type.
 
 ## What is left
 
@@ -309,12 +327,6 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 
 ### Open, not looked into further
 
-- The emulator's Action button check failed once (run 48024669141,
-  2026-12-08) although the redirect did go off; the re-run passed. The
-  check now prints what `action.sh` said (`3a8c5c5`); it has not failed
-  since.
-- Local names say "off (mobile data)" for any default network that is not
-  Wi-Fi, Ethernet or a VPN, also one whose `dumpsys` line was not read.
 - DNS-over-TLS with no CA bundle fails closed: checked 2026-12-13 with
   Unbound 1.19.2 against a self-signed server, which it refused with and
   without `tls-cert-bundle`. So a phone with no bundle gets failing
