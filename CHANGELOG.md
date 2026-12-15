@@ -4,7 +4,7 @@ Notes for module revisions. Releases list the bundled versions on top of
 these notes. Keep each entry to a line or two about what changed for the
 user; the how and why belong in the commit message.
 
-## Unreleased
+## v1.26.3-r4
 
 - Fix: after an update without a reboot, the module ran under Android's own shell instead of the root manager's busybox, where it could keep one CPU core busy until the next reboot, stop following changes (settings, Wi-Fi to mobile data), and leave Unbound running when stopped.
 - The module no longer handles signals while it runs, so it also works with busybox 1.38, whose shell then went round at full CPU.
