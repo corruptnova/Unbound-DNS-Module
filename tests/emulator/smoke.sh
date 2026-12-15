@@ -648,6 +648,52 @@ wait_until 40 "redirect put back within a poll" redirect_active
 restore_logged() { sh_dev "grep -c 'put back our rules that were removed: iptables/UNBOUND_DNS' /data/adb/unbound/log/module.log" | grep -qv '^0'; }
 wait_until 10 "restore logged" restore_logged
 
+say "hot install (hotinstall.sh run as KernelSU runs it)"
+# KernelSU runs hotinstall.sh like a boot script, through its busybox, with
+# stdin /dev/null and SIGPIPE ignored, and waits at most 30 s. The supervisor
+# that takes over must then work as one started at boot does: one of it,
+# idle between passes, its passes going on, and TERM stopping it cleanly.
+adb push "$(dirname "$0")/procs.sh" /data/local/tmp/procs.sh >/dev/null
+procs() { sh_dev "sh /data/local/tmp/procs.sh"; }
+# The CPU ticks of every process running the supervisor's script.
+daemon_cpu() { procs | awk '/ctl\.sh daemon/ { sub(/^cpu=/, "", $4); n += $4 } END { print n + 0 }'; }
+ho_pid() { sh_dev "cat /data/adb/unbound/run/daemon.pid 2>/dev/null" | tr -dc 0-9; }
+ho_new() { local p; p="$(ho_pid)"; [ -n "$p" ] && [ "$p" != "$ho_old" ] && sh_dev "test -d /proc/$p"; }
+ho_gone() { ! sh_dev "test -d /proc/$ho_sup"; }
+ho_old="$(ho_pid)"
+sh_dev "trap '' PIPE; cd $MOD && ASH_STANDALONE=1 timeout 30 /data/adb/ksu/bin/busybox sh $MOD/hotinstall.sh </dev/null >/dev/null 2>&1"
+wait_until 90 "a new supervisor took over" ho_new
+wait_until 90 "Unbound runs under it" fc_up
+ho_sup="$(ho_pid)"
+sleep 30                                    # its first passes
+# Another supervisor: a process running its script whose parent does not (a
+# fork of one, as for a pipeline, keeps its command line).
+ho_others="$(procs | awk -v s="$ho_sup" '/ctl\.sh daemon/ { pid[$1] = 1; pp[$1] = substr($3, 6) }
+    END { for (p in pid) if (p != s && !(pp[p] in pid)) print p }')"
+[ -z "$ho_others" ] && ok "one supervisor" || bad "another supervisor beside $ho_sup: $ho_others"
+ho_c0="$(daemon_cpu)"; sleep 30; ho_c1="$(daemon_cpu)"
+# 30 s at 100 ticks a second: 300 would be 10% of a core.
+if [ "$((ho_c1 - ho_c0))" -lt 300 ]; then
+    ok "the supervisor is idle between passes ($((ho_c1 - ho_c0)) ticks in 30 s)"
+else
+    bad "the supervisor used $((ho_c1 - ho_c0)) ticks in 30 s"
+    procs
+fi
+# ctl.sh redirect waits for a pass: passes go on.
+ctl redirect off >/dev/null
+wait_until 40 "its passes go on (redirect off)" redirect_inactive
+ctl redirect on >/dev/null
+wait_until 40 "its passes go on (redirect on)" redirect_active
+ho_t1="$(sh_dev "date '+%Y-%m-%d %H:%M:%S'")"    # the old supervisor logged its own stop
+sh_dev "kill $ho_sup"
+wait_until 30 "TERM stops it" ho_gone
+ho_stopped() { sh_dev "cat /data/adb/unbound/log/module.log" | awk -v t="$ho_t1" 'substr($0, 1, 19) >= t && /daemon: stopped/ { f = 1 } END { exit !f }'; }
+ho_stopped && ok "it logs daemon: stopped" || bad "no daemon: stopped after TERM"
+fc_down && ok "no Unbound left behind" || bad "Unbound left running after TERM (status: $(ctl status))"
+if [ "$FAILS" -gt 0 ]; then echo "--- processes"; procs; fi
+ctl start >/dev/null
+wait_until 60 "running again after the hot install stage" redirect_active
+
 say "disable in manager"
 case "$(sh_dev "cat /data/adb/unbound/log/module.log")" in
     *"inotifyd not available"*) bad "inotifyd watcher did not start" ;;
