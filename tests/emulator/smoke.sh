@@ -662,6 +662,7 @@ ho_new() { local p; p="$(ho_pid)"; [ -n "$p" ] && [ "$p" != "$ho_old" ] && sh_de
 ho_gone() { ! sh_dev "test -d /proc/$ho_sup"; }
 ho_old="$(ho_pid)"
 echo "--- the supervisor started at boot"; procs | grep 'ctl\.sh daemon'
+echo "--- its environment:"; sh_dev "tr '\\0' '\\n' < /proc/$ho_old/environ" | sort
 # Diagnosis: the supervisor that takes over traces itself (this copy only).
 sh_dev "sed -i 's|^daemon_main() {\$|daemon_main() { exec 2>>/data/adb/unbound/run/trace.log; set -x;|' $MOD/lib/daemon.sh"
 sh_dev "trap '' PIPE; cd $MOD && ASH_STANDALONE=1 timeout 30 /data/adb/ksu/bin/busybox sh $MOD/hotinstall.sh </dev/null >/dev/null 2>&1"
@@ -682,8 +683,11 @@ else
     bad "the supervisor used $((ho_c1 - ho_c0)) ticks in 30 s"
     procs
     echo "--- its system call now: $(sh_dev "cat /proc/$ho_sup/syscall")"
-    echo "--- its trace ($(sh_dev "wc -l < /data/adb/unbound/run/trace.log") lines), the last 60"
-    sh_dev "tail -n 60 /data/adb/unbound/run/trace.log"
+    echo "--- its environment:"; sh_dev "tr '\\0' '\\n' < /proc/$ho_sup/environ" | sort
+    sh_dev "kill -9 $ho_sup"                # diagnosis: stop it and its trace
+    ho_n="$(sh_dev "grep -n -m1 '^+ _nd_trs=' /data/adb/unbound/run/trace.log" | cut -d: -f1)"
+    echo "--- its trace ($(sh_dev "wc -l < /data/adb/unbound/run/trace.log") lines): before the loop (from line $ho_n)"
+    [ -n "$ho_n" ] && sh_dev "sed -n '$((ho_n > 200 ? ho_n - 200 : 1)),$((ho_n + 15))p' /data/adb/unbound/run/trace.log"
 fi
 # ctl.sh redirect waits for a pass: passes go on.
 ctl redirect off >/dev/null
