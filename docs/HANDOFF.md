@@ -286,8 +286,11 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     now writes `run/redirect.asked` before waking the supervisor and, while
     Unbound runs, answers only after a pass that began after it (the pass
     renames it `redirect.seen` as it begins and removes that once the
-    redirect is done). Not while Unbound is down: a starting pass can take
-    90 s and reads the setting after the start. Local names no longer say
+    redirect is done). Not while Unbound is down or starting
+    (`run/blocklist.starting`): a start can take 90 s, its wait already
+    removes the redirect when it is turned off (the "way out" check caught
+    a first version that waited through it), and the pass reads the setting
+    after the start. Local names no longer say
     "off (mobile data)" for every network that is not Wi-Fi, Ethernet or a
     VPN: CELLULAR is mobile data, another type is named ("not Wi-Fi or
     Ethernet: BLUETOOTH"), and a default network whose line was not read
