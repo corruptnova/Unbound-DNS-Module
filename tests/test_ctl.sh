@@ -2266,23 +2266,35 @@ counts 0 0
 unset UNBOUND_NOTIFY_AFTER UNBOUND_HEALTH UNBOUND_HEALTH_RETRY
 
 # --- daemon: run by busybox ash, as on the phone ----------------------------------
-# Some busybox ash builds (1.38, say) keep a "got a signal" flag after any
-# trapped signal, for the rest of the process: "read" then never returns, at
-# 100% of a core, and some pattern expansions go wrong. So the supervisor
-# keeps no signal handlers while it runs: its sleep ends when a child exits
-# ("wait -n") or when a wake cuts it short. It sleeps 30 s here, so each check
-# below relies on that. UNBOUND_TEST_BUSYBOX names another busybox to use.
+# The root managers run module scripts with their busybox, but "sh" on PATH
+# is Android's own shell (mksh), which nohup runs: ctl.sh must run itself
+# under the busybox whatever started it. mksh reads some patterns otherwise
+# (an unquoted | is an alternative there), and a supervisor left under it
+# after a hot install went round a loop for ever. Here "sh" is mksh too,
+# where there is one, and UNBOUND_BUSYBOX names the busybox.
+# Some busybox ash builds (1.38) keep a "got a signal" flag after any trapped
+# signal: "read" then never returns, at 100% of a core. So the supervisor
+# keeps no signal handlers while it runs: a wake cuts its sleep short
+# (Unbound's end is one). It sleeps 30 s here, so each check below relies on
+# that. UNBOUND_TEST_BUSYBOX names another busybox to use.
 bb_sh="${UNBOUND_TEST_BUSYBOX:-busybox}"
 if command -v "$bb_sh" >/dev/null 2>&1; then
-    # Every "sh" it starts (a hot install's new supervisor, its cleanup) is
-    # busybox's too, as on the phone, also with a busybox that runs no
-    # applets by itself.
+    bb_path="$(command -v "$bb_sh")"
     mkdir -p "$TMP/bbsh"
-    printf '#!/bin/sh\nexec "%s" sh "$@"\n' "$(command -v "$bb_sh")" > "$TMP/bbsh/sh"
-    chmod 755 "$TMP/bbsh/sh"
+    if command -v mksh >/dev/null 2>&1; then
+        ln -sf "$(command -v mksh)" "$TMP/bbsh/sh"
+    else
+        echo "note: no mksh; dash plays Android's sh in the busybox supervisor checks"
+        ln -sf "$(command -v dash || echo /bin/sh)" "$TMP/bbsh/sh"
+    fi
     bbctl() {
-        PATH="$TMP/bbsh:$PATH" UNBOUND_IN_BB=1 ASH_STANDALONE=1 UNBOUND_POLL=30 \
-            "$bb_sh" sh "$MOD/ctl.sh" "$@"
+        PATH="$TMP/bbsh:$PATH" UNBOUND_NO_BUSYBOX_REEXEC='' UNBOUND_BUSYBOX="$bb_path" UNBOUND_POLL=30 \
+            "$TMP/bbsh/sh" "$MOD/ctl.sh" "$@"
+    }
+    # bb_under WHEN: the supervisor is run by the busybox.
+    bb_under() {
+        [ "/proc/$(bb_pid)/exe" -ef "$bb_path" ] && pass \
+            || fail "busybox supervisor: run by the busybox $1 ($(readlink "/proc/$(bb_pid)/exe"))"
     }
     bb_pid() { cat "$D/run/daemon.pid" 2>/dev/null; }
     bb_cpu() { awk '{ print $14 + $15 }' "/proc/$(bb_pid)/stat" 2>/dev/null; }
@@ -2307,6 +2319,7 @@ if command -v "$bb_sh" >/dev/null 2>&1; then
     log_mark="$(wc -l < "$D/log/module.log")"
     bbctl daemon >/dev/null 2>&1 &
     wait_for 15 jump_present || fail "busybox supervisor: redirect up"
+    bb_under "at boot"
     # Unbound's start and every look have had children exit by now; then a
     # wake, as ctl.sh does after a change.
     wake; sleep 2
@@ -2345,6 +2358,7 @@ if command -v "$bb_sh" >/dev/null 2>&1; then
     wait_for 15 eval '[ -n "$(bb_pid)" ] && [ "$(bb_pid)" != "$_old" ] && [ -d "/proc/$(bb_pid)" ]' && pass \
         || fail "busybox supervisor: kill -9: a new one took over"
     wait_for 10 jump_present && pass || fail "busybox supervisor: kill -9: redirect on"
+    bb_under "after a hot install"
     _ns="$(supervisors)"
     [ "$_ns" = 1 ] && pass || {
         fail "busybox supervisor: kill -9: one supervisor ($_ns)"

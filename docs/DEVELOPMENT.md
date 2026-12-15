@@ -66,6 +66,14 @@ node tests/webui/webui.test.cjs  # the WebUI, in Chromium (Playwright)
 
 ## How it works
 
+**Shell.** Every script runs under the root manager's busybox ash.
+`ctl.sh` switches to it whatever started it: the WebUI uses
+`/system/bin/sh`, and `sh` on `PATH` (which `nohup` runs) is Android's own
+mksh, which reads some patterns otherwise (an unquoted `|` is an
+alternative there). It looks at `/proc/$$/exe`; an inherited variable once
+kept a supervisor started by a hot install under mksh, where a loop never
+ended.
+
 **Supervisor.** `ctl.sh daemon`, started at boot by `service.sh`, runs
 Unbound and keeps everything else in step: the redirect, the
 health check, the status line in `module.prop`, notifications, scheduled

@@ -41,7 +41,7 @@ jobs:
       - name: Install test tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq busybox toybox shellcheck unbound dnsutils >/dev/null
+          sudo apt-get install -y -qq busybox toybox mksh shellcheck unbound dnsutils >/dev/null
           sudo systemctl stop unbound || true
       - name: shellcheck
         run: |

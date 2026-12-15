@@ -1041,13 +1041,13 @@ problem_tick() {
 #     update at its end, and Unbound's end (its keeper, start_unbound).
 #   - inotifyd watches the module folder and wakes us the moment the manager
 #     creates "disable" or "remove". Without inotifyd we look every 10 s.
-#   - We keep no signal handlers while we run. In some busybox builds' ash, a
+#   - We keep no signal handlers while we run. In busybox 1.38's ash, a
 #     signal with a trap leaves a flag set that nothing clears; from then on
-#     "read" (busybox 1.38) or a pattern strip goes round forever at full
-#     CPU. So no SIGCHLD; SIGUSR1, which versions before this one sent to
-#     wake us, is ignored; SIGTERM and SIGINT have us exec a fresh shell for
-#     the cleanup (daemon_exit_cmd). "wait -n" is no way out either: busybox
-#     1.38's returns only for a job that exited with 0.
+#     "read" goes round forever at full CPU. So no SIGCHLD; SIGUSR1, which
+#     versions before this one sent to wake us, is ignored; SIGTERM and
+#     SIGINT have us exec a fresh shell for the cleanup (daemon_exit_cmd).
+#     "wait -n" is no way out either: busybox 1.38's returns only for a job
+#     that exited with 0.
 #   - Every UNBOUND_POLL seconds (30) we look for stop/disable flags (shell
 #     builtins) and check that the redirect's jump is still in the small nat
 #     table (one iptables-save, which takes no lock). Legacy iptables

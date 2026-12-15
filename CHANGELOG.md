@@ -6,7 +6,8 @@ user; the how and why belong in the commit message.
 
 ## Unreleased
 
-- Fix: after an update without a reboot, the module could keep one CPU core busy until the next reboot, stop following changes (settings, Wi-Fi to mobile data), and leave Unbound running when stopped. Seen with the busybox of some root managers.
+- Fix: after an update without a reboot, the module ran under Android's own shell instead of the root manager's busybox, where it could keep one CPU core busy until the next reboot, stop following changes (settings, Wi-Fi to mobile data), and leave Unbound running when stopped.
+- The module no longer handles signals while it runs, so it also works with busybox 1.38, whose shell then went round at full CPU.
 - Fix: the Action button could say the redirect was still on after turning it off, when the module was putting back rules another app had removed at that moment.
 - Fix: Local names turned off just after Unbound reloaded (Clear DNS cache, a settings change or a list update) could stay on, local names still asked of the router, until its next change.
 - With "Fall back to the network's DNS" off, DNS now also fails while Unbound is not running, instead of going to the network's DNS; IPv6 DNS that cannot be redirected is blocked too.

@@ -299,38 +299,51 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 50. **Supervisor at 100% CPU after a hot install** (reported on a Pixel 10,
     Android 17, KernelSU): the supervisor that took over ran one core at
     100% for a day, logged nothing after "redirect: on", and SIGTERM did
-    not stop it. Busybox 1.38's ash sets a "got a signal" flag whenever a
-    signal with a trap arrives and, in a script, never clears it; its
-    `read` then returns EINTR at once and goes round again, forever. Every
-    child's exit fired the supervisor's `trap ':' CHLD`, so its next `read`
-    spun. On the emulator's busybox only the supervisor that took over
-    spun, in `netdns_read`: a pattern strip there (`${x#*|}`) gave its
-    input back, so the loop never ended. The supervisor now keeps no
-    signal handlers while it runs. A wake is a `run/wake` file plus its
-    sleep killed (`wake_daemon`; the sleep's pid in `run/daemon.sleep`,
-    killed only if it is the supervisor's child); SIGUSR1 is ignored.
-    Unbound is started by a keeper subshell that waits for it and wakes
-    the supervisor when it ends (SIGCHLD before). SIGTERM and SIGINT exec
-    `ctl.sh daemon-exit`, a fresh shell in the same process that lets go
-    of the locks and the sleep the cut-short pass held and runs the
-    cleanup (`daemon_exit`). The traps are set before the pid file is
-    written, and the cleanup ignores SIGTERM. `stop_daemon` writes
-    `run/stop` and wakes it, then sends SIGTERM after 3 s (a long step, or a
-    supervisor of a version before this one); one that came during the
-    cleanup started it over (a slow stop saved the cache twice).
-    A trap runs only between commands (or in `wait`/`read`), so nothing a
-    cut-short pass ran in the foreground goes on beside the cleanup.
-    `_stop` became `stopping` (the stop file). `wait -n`
-    was tried first and dropped: busybox 1.38's returns only for a job
-    that exited with 0, so a sleep killed by a wake, or Unbound's crash,
-    left it waiting. `test_ctl.sh` runs the supervisor under busybox ash
-    (`UNBOUND_TEST_BUSYBOX` for another build) with 30 s between passes,
-    and checks a wake, SIGUSR1, Unbound's end, SIGTERM, and a takeover
-    after `kill -9` (with a lock it held, then local names after a switch
-    to mobile data); with busybox 1.38 the old code fails 17 of its 27. The
-    emulator's hot-install stage runs `hotinstall.sh` as KernelSU does and
-    checks one supervisor, its CPU, its passes, local names following
-    Wi-Fi, and SIGTERM.
+    not stop it. It ran under Android's mksh, not busybox: `hotinstall.sh`
+    runs `ctl.sh takeover` under busybox with `UNBOUND_IN_BB=1` exported,
+    `cmd_start`'s `nohup sh` runs `sh` from `PATH` (`/system/bin/sh`), and
+    `ctl.sh` took the inherited variable for "already under busybox". In
+    mksh an unquoted `|` in a pattern is an alternative, so in
+    `netdns_read` `${x%%|*}` gave "" and `${x#*|}` gave its input back, and
+    the loop never ended; its TERM trap only set `_stop`, which the loop
+    never looked at. The emulator's hot-install stage (run as KernelSU runs
+    it) showed it: the supervisor's caught signals were bionic's (a
+    dynamically linked program), the boot one's busybox's. `ctl.sh` now
+    looks at `/proc/$$/exe` (`-ef` the busybox) and `UNBOUND_IN_BB` only
+    holds the pid that switched, against a loop; `UNBOUND_BUSYBOX` names
+    the busybox in tests.
+    Found on the way, with busybox 1.38's ash (the managers may ship it
+    one day): it sets a "got a signal" flag whenever a signal with a trap
+    arrives and, in a script, never clears it, so `read` then returns EINTR
+    at once and goes round for ever; every child's exit fired the
+    supervisor's `trap ':' CHLD`. So the supervisor now keeps no signal
+    handlers while it runs. A wake is a `run/wake` file plus its sleep
+    killed (`wake_daemon`; the sleep's pid in `run/daemon.sleep`, killed
+    only if it is the supervisor's child); SIGUSR1 is ignored. Unbound is
+    started by a keeper subshell that waits for it and wakes the supervisor
+    when it ends (SIGCHLD before). SIGTERM and SIGINT exec `ctl.sh
+    daemon-exit`, a fresh shell in the same process that lets go of the
+    locks and the sleep the cut-short pass held and runs the cleanup
+    (`daemon_exit`). The traps are set before the pid file is written, and
+    the cleanup ignores SIGTERM. `stop_daemon` writes `run/stop` and wakes
+    it, then sends SIGTERM after 3 s (a long step, or a supervisor of a
+    version before this one); one that came during the cleanup started it
+    over (a slow stop saved the cache twice). A trap runs only between
+    commands (or in `wait`/`read`), so nothing a cut-short pass ran in the
+    foreground goes on beside the cleanup. `_stop` became `stopping` (the
+    stop file). `wait -n` was tried and dropped: busybox 1.38's returns
+    only for a job that exited with 0, so a killed sleep or a crashed
+    Unbound left it waiting.
+    `test_ctl.sh` runs a supervisor as on the phone: `sh` is mksh (CI
+    installs it), the busybox found through `UNBOUND_BUSYBOX`, 30 s between
+    passes. It checks that the supervisor is run by the busybox at boot and
+    after a takeover that follows a `kill -9`, a wake, SIGUSR1, Unbound's
+    end, SIGTERM, a lock the killed one held, and local names after a
+    switch to mobile data. Before the `ctl.sh` fix the one after the
+    takeover ran under mksh and spun; with busybox 1.38, the code before
+    the signal change fails 17 of the 27 checks. The emulator's
+    hot-install stage checks one supervisor, its CPU, its passes, local
+    names following Wi-Fi, and SIGTERM.
 
 ## What is left
 
@@ -662,7 +675,8 @@ passes. Every job passed, the emulator included; PR #29 too.
 - Its supervisors run under `sh` (dash on CI), except in the section
   "daemon: run by busybox ash, as on the phone".
   `UNBOUND_TEST_BUSYBOX=/path/to/busybox` runs that section with another
-  busybox (a 1.38 build shows the signal bug of item 50).
+  busybox (a 1.38 build shows the signal bug of item 50). `sh` there is
+  mksh, as Android's is, when it is installed.
 - The Android emulator smoke test (`tests/emulator/smoke.sh`) runs only in
   CI (`build.yml`, job `emulator`, ~25 min). It runs under
   `set -uo pipefail`: `grep -c` exits 1 on a zero count, so compare counts
