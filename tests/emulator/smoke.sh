@@ -652,7 +652,8 @@ say "hot install (hotinstall.sh run as KernelSU runs it)"
 # KernelSU runs hotinstall.sh like a boot script, through its busybox, with
 # stdin /dev/null and SIGPIPE ignored, and waits at most 30 s. The supervisor
 # that takes over must then work as one started at boot does: one of it,
-# idle between passes, its passes going on, and TERM stopping it cleanly.
+# idle between passes, its passes going on (local names follow Wi-Fi), and
+# SIGTERM stopping it cleanly.
 adb push "$(dirname "$0")/procs.sh" /data/local/tmp/procs.sh >/dev/null
 procs() { sh_dev "sh /data/local/tmp/procs.sh"; }
 # The CPU ticks of every process running the supervisor's script.
@@ -661,17 +662,13 @@ ho_pid() { sh_dev "cat /data/adb/unbound/run/daemon.pid 2>/dev/null" | tr -dc 0-
 ho_new() { local p; p="$(ho_pid)"; [ -n "$p" ] && [ "$p" != "$ho_old" ] && sh_dev "test -d /proc/$p"; }
 ho_gone() { ! sh_dev "test -d /proc/$ho_sup"; }
 ho_old="$(ho_pid)"
-echo "--- the supervisor started at boot"; procs | grep 'ctl\.sh daemon'
-echo "--- its environment:"; sh_dev "tr '\\0' '\\n' < /proc/$ho_old/environ" | sort
-# Diagnosis: the supervisor that takes over traces itself (this copy only).
-sh_dev "sed -i 's|^daemon_main() {\$|daemon_main() { exec 2>>/data/adb/unbound/run/trace.log; set -x;|' $MOD/lib/daemon.sh"
 sh_dev "trap '' PIPE; cd $MOD && ASH_STANDALONE=1 timeout 30 /data/adb/ksu/bin/busybox sh $MOD/hotinstall.sh </dev/null >/dev/null 2>&1"
 wait_until 90 "a new supervisor took over" ho_new
 wait_until 90 "Unbound runs under it" fc_up
 ho_sup="$(ho_pid)"
 sleep 30                                    # its first passes
 # Another supervisor: a process running its script whose parent does not (a
-# fork of one, as for a pipeline, keeps its command line).
+# fork of one, as Unbound's keeper, keeps its command line).
 ho_others="$(procs | awk -v s="$ho_sup" '/ctl\.sh daemon/ { pid[$1] = 1; pp[$1] = substr($3, 6) }
     END { for (p in pid) if (p != s && !(pp[p] in pid)) print p }')"
 [ -z "$ho_others" ] && ok "one supervisor" || bad "another supervisor beside $ho_sup: $ho_others"
@@ -683,26 +680,30 @@ else
     bad "the supervisor used $((ho_c1 - ho_c0)) ticks in 30 s"
     procs
     echo "--- its system call now: $(sh_dev "cat /proc/$ho_sup/syscall")"
-    echo "--- its environment:"; sh_dev "tr '\\0' '\\n' < /proc/$ho_sup/environ" | sort
-    sh_dev "kill -9 $ho_sup"                # diagnosis: stop it and its trace
-    ho_n="$(sh_dev "grep -n -m1 '^+ _nd_trs=' /data/adb/unbound/run/trace.log" | cut -d: -f1)"
-    echo "--- its trace ($(sh_dev "wc -l < /data/adb/unbound/run/trace.log") lines): before the loop (from line $ho_n)"
-    [ -n "$ho_n" ] && sh_dev "sed -n '$((ho_n > 200 ? ho_n - 200 : 1)),$((ho_n + 15))p' /data/adb/unbound/run/trace.log"
 fi
 # ctl.sh redirect waits for a pass: passes go on.
 ctl redirect off >/dev/null
 wait_until 40 "its passes go on (redirect off)" redirect_inactive
 ctl redirect on >/dev/null
 wait_until 40 "its passes go on (redirect on)" redirect_active
+# Its passes read the network too: local names follow Wi-Fi going and coming.
+if ln_asking; then
+    sh_dev "svc wifi disable"
+    wait_until 60 "local names: off once Wi-Fi is off (after the takeover)" ln_off
+    sh_dev "svc wifi enable"
+    wait_until 60 "local names: asking again once Wi-Fi is back (after the takeover)" ln_asking
+else
+    echo "note: local names not asking a Wi-Fi's server now; skipped that check after the takeover"
+fi
+sh_dev "svc wifi enable" || true
 ho_t1="$(sh_dev "date '+%Y-%m-%d %H:%M:%S'")"    # the old supervisor logged its own stop
 sh_dev "kill $ho_sup"
-wait_until 30 "TERM stops it" ho_gone
+wait_until 30 "SIGTERM stops it" ho_gone
 ho_stopped() { sh_dev "cat /data/adb/unbound/log/module.log" | awk -v t="$ho_t1" 'substr($0, 1, 19) >= t && /daemon: stopped/ { f = 1 } END { exit !f }'; }
-ho_stopped && ok "it logs daemon: stopped" || bad "no daemon: stopped after TERM"
-fc_down && ok "no Unbound left behind" || bad "Unbound left running after TERM (status: $(ctl status))"
+ho_stopped && ok "it logs daemon: stopped" || bad "no daemon: stopped after SIGTERM"
+fc_down && ok "no Unbound left behind" || bad "Unbound left running after SIGTERM (status: $(ctl status))"
 if [ "$FAILS" -gt 0 ]; then echo "--- processes"; procs; fi
 ho_gone || sh_dev "kill -9 $ho_sup"
-sh_dev "sed -i 's|^daemon_main() { exec 2>>/data/adb/unbound/run/trace.log; set -x;|daemon_main() {|' $MOD/lib/daemon.sh; rm -f /data/adb/unbound/run/trace.log"
 ctl start >/dev/null
 wait_until 60 "running again after the hot install stage" redirect_active
 
