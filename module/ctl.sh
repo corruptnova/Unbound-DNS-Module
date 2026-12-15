@@ -668,13 +668,17 @@ cmd_redirect() {
 }
 
 # stop_daemon SECONDS: ask the supervisor to stop and wait for it at most
-# SECONDS. Returns 1 if it is still running then.
+# SECONDS. Returns 1 if it is still running then. Woken, it ends after its
+# pass, which cuts any long look short. One still there after 3 s (in a
+# long step, or a version from before the wake file) gets SIGTERM.
 stop_daemon() {
     touch "$RUN/stop"
-    daemon_running || return 0
-    kill "$(cat "$RUN/daemon.pid")" 2>/dev/null
+    wake_daemon || return 0
     _t=0
-    while daemon_running && [ "$_t" -lt "$1" ]; do sleep 1; _t=$((_t + 1)); done
+    while daemon_running && [ "$_t" -lt "$1" ]; do
+        [ "$_t" = 3 ] && kill "$(cat "$RUN/daemon.pid")" 2>/dev/null
+        sleep 1; _t=$((_t + 1))
+    done
     ! daemon_running
 }
 
@@ -733,6 +737,7 @@ case "$cmd" in
     lists) lists_json ;;
     setup) setup_data ;;
     daemon) leave_app_cgroups; daemon_main ;;
+    daemon-exit) daemon_exit_cmd ;;     # the supervisor's own, on SIGTERM
     start) cmd_start ;;
     stop) cmd_stop ;;
     takeover) cmd_takeover ;;

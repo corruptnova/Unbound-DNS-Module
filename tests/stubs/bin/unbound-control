@@ -156,10 +156,15 @@ case "$1" in
     set_option) up && [ ! -f "$STUB_STATE/set-option-fails" ] && echo ok ;;
     insecure_remove|flush_zone|flush_negative) up && echo ok ;;
     # The cache as text: answer I has 300 x I seconds left. With
-    # $STUB_STATE/dump-cut, Unbound goes before the dump's EOF line.
+    # $STUB_STATE/dump-cut, Unbound goes before the dump's EOF line. With
+    # $STUB_STATE/dump-delay N, the next dump stops N s after its first line.
     dump_cache)
         up || exit 1
         echo START_RRSET_CACHE
+        if [ -f "$STUB_STATE/dump-delay" ]; then
+            _dd="$(cat "$STUB_STATE/dump-delay")"; rm -f "$STUB_STATE/dump-delay"
+            sleep "$_dd"
+        fi
         i=1; while [ "$i" -le "$c" ]; do
             printf ';rrset %s 1 0 8 0\nn%s.example.\t%s\tIN\tA\t192.0.2.%s\n' "$((300 * i))" "$i" "$((300 * i))" "$i"
             i=$((i + 1))

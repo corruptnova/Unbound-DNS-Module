@@ -139,8 +139,30 @@ pidfile_alive() { [ -f "$1" ] && alive "$(cat "$1" 2>/dev/null)" "${2:-}"; }
 unbound_pid() { cat "$RUN/unbound.pid" 2>/dev/null; }
 unbound_running() { pidfile_alive "$RUN/unbound.pid" unbound; }
 daemon_running() { pidfile_alive "$RUN/daemon.pid" ctl.sh; }
-# wake_daemon: ask the supervisor to look at everything now.
-wake_daemon() { daemon_running && kill -USR1 "$(cat "$RUN/daemon.pid")" 2>/dev/null; }
+
+# child_of PID PARENT: PID is a process whose parent is PARENT.
+child_of() {
+    [ -n "$1" ] && [ -n "$2" ] || return 1
+    _co=""
+    read -r _co < "/proc/$1/stat" 2>/dev/null || return 1
+    _co="${_co##*) }"; _co="${_co#* }"         # after the name: state, then the parent
+    [ "${_co%% *}" = "$2" ]
+}
+
+# wake_daemon: ask the supervisor to look at everything now. The "wake" file
+# makes it start another pass, and its sleep, if it is in one, is cut short.
+# No signal: see "supervisor" in daemon.sh. Returns 1 if none runs.
+wake_daemon() {
+    daemon_running || return 1
+    : > "$RUN/wake"
+    _wk="$(cat "$RUN/daemon.sleep" 2>/dev/null)"
+    child_of "$_wk" "$(cat "$RUN/daemon.pid" 2>/dev/null)" && kill "$_wk" 2>/dev/null
+    return 0
+}
+
+# stopping: the supervisor has been asked to stop (ctl.sh stop_daemon). Only
+# ever true in the supervisor: long looks there are cut short.
+stopping() { [ "${_in_daemon:-0}" = 1 ] && [ -f "$RUN/stop" ]; }
 
 ubctl() { "$BIN/unbound-control" -c "$CTRL_CONF" "$@"; }
 

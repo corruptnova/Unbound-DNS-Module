@@ -233,9 +233,18 @@ start_unbound() {
     # supervisor restarts it for DNS-over-TLS when the copy changes (trust.sh).
     { cksum < "$CA_IN_CHROOT" > "$RUN/ca.started.tmp" && mv -f "$RUN/ca.started.tmp" "$RUN/ca.started"; } 2>/dev/null \
         || rm -f "$RUN/ca.started" "$RUN/ca.started.tmp"
-    "$BIN/unbound" -d -c "$CONF" >> "$UBLOG" 2>&1 &
-    _ub=$!
-    echo "$_ub" > "$RUN/unbound.pid"
+    # Started by a keeper, our child, that waits for it and wakes us at its
+    # end: the supervisor has no SIGCHLD handler (see "supervisor" below).
+    rm -f "$RUN/unbound.pid"
+    (
+        "$BIN/unbound" -d -c "$CONF" >> "$UBLOG" 2>&1 &
+        echo $! > "$RUN/unbound.pid"
+        wait $!
+        wake_daemon
+    ) &
+    _keeper=$!
+    until [ -s "$RUN/unbound.pid" ] || ! proc_alive "$_keeper"; do sleep 0.1; done
+    _ub="$(cat "$RUN/unbound.pid" 2>/dev/null)"
     _t=0
     while [ "$_t" -lt "${UNBOUND_START_TIMEOUT:-90}" ]; do
         if ! alive "$_ub"; then
@@ -635,13 +644,13 @@ health_report() {
             echo "$_child $_nd_dns" > "$RUN/netdns"
             if ! upstream_network $_nd_dns; then
                 _hr_why="Unbound did not take the network's DNS servers"
-            elif health_probe || { [ "${_stop:-0}" != 1 ] && health_probe; }; then
+            elif health_probe || { ! stopping && health_probe; }; then
                 _hr_ok=1
                 [ "$_hr_new" = 0 ] || log "health: switched to the network's DNS servers ($_nd_dns)"
             fi
         fi
         # Stopping: the supervisor's exit puts Unbound back as it was.
-        [ "${_stop:-0}" = 1 ] && return 0
+        stopping && return 0
         [ "$_hr_ok" = 1 ] || [ -n "$_hr_why" ] || _hr_why="the network's DNS servers do not answer either"
     fi
     if [ "$_hr_ok" = 1 ]; then
@@ -708,7 +717,7 @@ health_tick() {
         # test Unbound tells whether it could resolve on its own again.
         if netdns_switched; then
             test_unbound_check; _ht=$?
-            if [ "$_ht" = 2 ] && [ "$_stop" != 1 ]; then
+            if [ "$_ht" = 2 ] && ! stopping; then
                 # It did not start (something else has its port, say): Unbound
                 # itself is asked, on its own upstream, for one probe, so the
                 # fallback cannot outlast what caused it.
@@ -726,7 +735,7 @@ health_tick() {
         else
             health_probe; _ht=$?
         fi
-        [ "$_stop" = 1 ] && return 0            # cut short: stopping
+        stopping && return 0            # cut short: stopping
         if [ "$_ht" = 0 ]; then
             health_clear
             # What failed before does not count again.
@@ -746,12 +755,12 @@ health_tick() {
     [ "$_now" -ge "$_h_quiet" ] || return 0
     # Twice, so that one lost packet on the way out does not decide; not a
     # second time once the supervisor is stopping.
-    if health_probe || { [ "$_stop" != 1 ] && health_probe; }; then
+    if health_probe || { ! stopping && health_probe; }; then
         # Failures of a few names only; probed again in UNBOUND_MAINT at the soonest.
         _h_quiet=$((_now + _maint_every))
         return 0
     fi
-    [ "$_stop" = 1 ] && return 0                # cut short: stopping
+    stopping && return 0                # cut short: stopping
     # No network at all: falling back would not help, and coming back
     # would wait for the next probe.
     health_network || return 0
@@ -1026,10 +1035,19 @@ problem_tick() {
 # --- supervisor -------------------------------------------------------------------
 #
 # Event-driven so it costs next to nothing while the phone is awake:
-#   - Unbound is our child; when it exits, SIGCHLD wakes us at once.
-#   - ctl.sh (WebUI, Action button) sends SIGUSR1 after changing anything.
+#   - Between passes we wait for a sleep of ours. Whatever should have us
+#     look at once cuts it short (wake_daemon: a "wake" file, and the sleep
+#     stopped): ctl.sh (WebUI, Action button) after changing anything, a list
+#     update at its end, and Unbound's end (its keeper, start_unbound).
 #   - inotifyd watches the module folder and wakes us the moment the manager
 #     creates "disable" or "remove". Without inotifyd we look every 10 s.
+#   - We keep no signal handlers while we run. In some busybox builds' ash, a
+#     signal with a trap leaves a flag set that nothing clears; from then on
+#     "read" (busybox 1.38) or a pattern strip goes round forever at full
+#     CPU. So no SIGCHLD; SIGUSR1, which versions before this one sent to
+#     wake us, is ignored; SIGTERM and SIGINT have us exec a fresh shell for
+#     the cleanup (daemon_exit_cmd). "wait -n" is no way out either: busybox
+#     1.38's returns only for a job that exited with 0.
 #   - Every UNBOUND_POLL seconds (30) we look for stop/disable flags (shell
 #     builtins) and check that the redirect's jump is still in the small nat
 #     table (one iptables-save, which takes no lock). Legacy iptables
@@ -1094,8 +1112,9 @@ redirect_drop() {
 # The mask starts with a spare "n" because toybox 0.8.9 skips the first
 # letter after ":".
 watch_start() {
-    UNBOUND_DAEMON_PID=$$ inotifyd "$LIB_DIR/notify.sh" "$MODDIR:nny" >/dev/null 2>&1 &
+    inotifyd "$LIB_DIR/notify.sh" "$MODDIR:nny" >/dev/null 2>&1 &
     _watch=$!
+    echo "$_watch" > "$RUN/daemon.watch"        # for daemon_exit_cmd
 }
 
 # all_down [keep]: no redirect (first, so apps use the network's DNS at once),
@@ -1123,12 +1142,14 @@ down_for_takeover() {
 daemon_main() {
     setup_data
     if daemon_running; then echo "daemon already running" >&2; return 0; fi
+    # No signal handlers while we run (see above): SIGUSR1 ignored, and a
+    # stop by signal done by a fresh shell, which ignores any further one.
+    # Set before our pid is there for anyone to signal.
+    trap '' USR1
+    trap 'trap "" TERM INT; exec sh "$MODDIR/ctl.sh" daemon-exit' TERM INT
     echo $$ > "$RUN/daemon.pid"
-    rm -f "$RUN/stop"
-    _stop=0
-    trap '_stop=1' TERM INT
-    trap '_woken=1' USR1                # "something changed": look now
-    trap ':' CHLD                       # Unbound or a list update exited: look now
+    rm -f "$RUN/stop" "$RUN/wake" "$RUN/daemon.sleep" "$RUN/daemon.watch"
+    _in_daemon=1
     log "daemon: started ($(module_version), unbound $(unbound_version))"
     _ms_shown="Starting"; _ms_res=""
     module_status "$_ms_shown"
@@ -1157,15 +1178,15 @@ daemon_main() {
 
     _poll="${UNBOUND_POLL:-30}"
     _maint_every="${UNBOUND_MAINT:-300}"
-    _child=""; _applied=0; _pd_done=0; _backoff=5; _next_try=0; _bl_cleared=""
+    _child=""; _keeper=""; _applied=0; _pd_done=0; _backoff=5; _next_try=0; _bl_cleared=""
     _sf_last=""; _sf_count=0; _kept_said=""
     watch_start
     uptime_now; _next_maint="$_now"
     _cs_next=$((_now + ${UNBOUND_CACHE_SAVE:-1800})); _cs_count=""
     _h_next=$((_now + ${UNBOUND_HEALTH:-60})); _h_quiet=0
     _h_netlook=0; _h_netkey=""; _h_said=""; _h_tusaid=""
-    while [ "$_stop" = 0 ] && [ ! -f "$RUN/stop" ] && ! module_off; do
-        _woken=0                                # this pass looks at everything
+    while ! stopping && ! module_off; do
+        [ -f "$RUN/wake" ] && rm -f "$RUN/wake"     # this pass looks at everything
         # ctl.sh redirect waits for a pass that began after its change (one
         # under way may have read the old setting and still be applying it).
         [ -e "$RUN/redirect.asked" ] && mv -f "$RUN/redirect.asked" "$RUN/redirect.seen"
@@ -1180,7 +1201,8 @@ daemon_main() {
         fi
 
         if ! child_alive; then
-            [ -n "$_child" ] && wait "$_child" 2>/dev/null
+            # Its keeper is done with it, or about to be: reaped if done.
+            proc_alive "$_keeper" || { [ -n "$_keeper" ] && wait "$_keeper" 2>/dev/null; }
             _child=""
             if fail_closed; then
                 # Falling back is off: while Unbound is down, apps' DNS fails
@@ -1219,7 +1241,7 @@ daemon_main() {
             setting_var REDIRECT 1
             if [ "$_sv" = 1 ]; then
                 health_tick
-                [ "$_stop" = 1 ] && break       # stopping: no redirect for an Unbound about to go
+                stopping && break       # stopping: no redirect for an Unbound about to go
                 if [ -f "$RUN/bypass" ]; then
                     if [ "$_applied" = 1 ]; then
                         redirect_remove; _applied=0
@@ -1269,19 +1291,18 @@ daemon_main() {
             ca_tick
         fi
 
-        # Checked just before sleeping: a child that exited during this pass
-        # has already had its SIGCHLD and will not wake us again.
+        # No inotifyd (or it ended): we look for "disable" every 10 s instead.
         if [ -n "$_watch" ] && ! proc_alive "$_watch"; then
             wait "$_watch" 2>/dev/null
-            _watch=""
+            _watch=""; rm -f "$RUN/daemon.watch"
             [ "$_poll" -gt 10 ] && _poll=10
             log "daemon: inotifyd not available; checking for disable every $_poll s"
         fi
 
-        # Sleep until the next poll, a retry is due, a signal arrives or a
-        # child exits, whichever comes first. Not at all when woken during
+        # Sleep until the next poll, a retry is due or a wake comes (Unbound's
+        # end is one), whichever comes first. Not at all when woken during
         # this pass (a long health look, say): that wake would be lost.
-        [ "$_woken" = 1 ] && continue
+        [ -f "$RUN/wake" ] && continue
         _wait="$_poll"
         if ! child_alive; then
             uptime_now
@@ -1291,10 +1312,21 @@ daemon_main() {
         fi
         sleep "$_wait" &
         _sl=$!
+        echo "$_sl" > "$RUN/daemon.sleep"
+        # A wake since the look above found no sleep to cut short.
+        [ -f "$RUN/wake" ] && kill "$_sl" 2>/dev/null
         wait "$_sl" 2>/dev/null
-        kill "$_sl" 2>/dev/null
+        rm -f "$RUN/daemon.sleep"
     done
+    daemon_exit
+}
 
+# daemon_exit: the supervisor's end. Unbound, inotifyd and the redirect go
+# (the redirect stays during a takeover with falling back off), and the
+# module list says so. A SIGTERM now (stop_daemon's, after 3 s) would only
+# start it over in a fresh shell: ignored.
+daemon_exit() {
+    trap '' TERM INT
     if [ -n "$_watch" ]; then
         kill "$_watch" 2>/dev/null
         wait "$_watch" 2>/dev/null
@@ -1313,6 +1345,23 @@ daemon_main() {
             module_status "Stopped · Apps use the network's DNS"
         fi
     fi
-    rm -f "$RUN/daemon.pid" "$RUN/stop"
+    rm -f "$RUN/daemon.pid" "$RUN/stop" "$RUN/wake" "$RUN/daemon.sleep" "$RUN/daemon.watch"
     log "daemon: stopped"
+}
+
+# daemon_exit_cmd: "ctl.sh daemon-exit", which the supervisor's SIGTERM and
+# SIGINT trap execs: the same process in a fresh shell, so the cleanup does
+# not depend on what the old shell was doing. Our children are still ours;
+# what the cut-short pass held (a lock, its sleep) is let go first.
+daemon_exit_cmd() {
+    [ "$(cat "$RUN/daemon.pid" 2>/dev/null)" = "$$" ] || return 0
+    _in_daemon=1
+    for _l in "$RUN"/*.lock; do
+        [ "$(cat "$_l/pid" 2>/dev/null)" = "$$" ] && rm -rf "$_l"
+    done
+    _sl="$(cat "$RUN/daemon.sleep" 2>/dev/null)"
+    child_of "$_sl" $$ && kill "$_sl" 2>/dev/null
+    _watch="$(cat "$RUN/daemon.watch" 2>/dev/null)"
+    child_of "$_watch" $$ || _watch=""
+    daemon_exit
 }

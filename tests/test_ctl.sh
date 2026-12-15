@@ -41,6 +41,26 @@ Main:
 EOF
 
 ctl() { sh "$MOD/ctl.sh" "$@"; }
+# wake: what ctl.sh does after a change: the supervisor looks at once.
+wake() { ( . "$MOD/lib/common.sh"; wake_daemon ); }
+# supervisors: how many supervisors (ctl.sh daemon) of this test run. Their
+# forks (Unbound's keeper; with busybox, a sleep) keep their command line:
+# one whose parent is a supervisor is not counted, nor one gone meanwhile.
+supervisors() {
+    _sp=" "
+    for _c in /proc/[0-9]*/cmdline; do
+        case "$(tr '\0' ' ' 2>/dev/null < "$_c")" in
+            *"$MOD/ctl.sh daemon "*) _c="${_c#/proc/}"; _sp="$_sp${_c%/cmdline} " ;;
+        esac
+    done
+    _sn=0
+    for _c in $_sp; do
+        _pp="$(awk '{ sub(/.*\) /, ""); print $2 }' "/proc/$_c/stat" 2>/dev/null)"
+        [ -n "$_pp" ] || continue                   # ended meanwhile
+        case "$_sp" in *" $_pp "*) ;; *) _sn=$((_sn + 1)) ;; esac
+    done
+    echo "$_sn"
+}
 D="$UNBOUND_DATA"
 nat() { cat "$STUB_STATE/$1/nat/$2" 2>/dev/null; }
 
@@ -688,7 +708,7 @@ wait_desc 5 "$RUNNING · $(blocked_now)" "module list: running after redirect on
 echo 3 > "$STUB_STATE/iptables.slowjump"
 iptables -w -t nat -D OUTPUT -j UNBOUND_DNS
 _mk="$(wc -l < "$STUB_STATE/calls.log")"
-kill -USR1 "$(cat "$D/run/daemon.pid")"
+wake
 wait_for 5 eval 'tail -n "+$((_mk + 1))" "$STUB_STATE/calls.log" | grep -qx "iptables -w -t nat -I OUTPUT -j UNBOUND_DNS"' \
     || fail "redirect off during a repair: the supervisor began putting the jump back"
 _r="$(ctl redirect off)"
@@ -1099,7 +1119,7 @@ rm -f "$STUB_STATE/test-start-delay" "$STUB_STATE/probe-delay"; echo 3 > "$STUB_
 assert_eq "slow look: back in the fallback" "redirect: on, network DNS fallback (Unbound cannot resolve here)" "$(ctl redirect on)"
 # Turned off during a look that keeps the fallback: off once the look is over.
 echo 5 > "$STUB_STATE/test-start-delay"; echo 3 > "$STUB_STATE/probe-delay"
-touch "$D/run/recheck"; kill -USR1 "$(cat "$D/run/daemon.pid")"
+touch "$D/run/recheck"; wake
 sleep 2
 assert_eq "slow look: redirect off waits for it" "redirect: off" "$(ctl redirect off)"
 jump_absent && pass || fail "slow look: the redirect is off"
@@ -1875,7 +1895,7 @@ rm -f "$STUB_STATE/start-delay"
 assert_eq "module list stays at running during a restart" "" "$seen"
 wait_for 10 jump_present
 ino="$(stat -c %i "$MOD/module.prop")"
-kill -USR1 "$(cat "$D/run/daemon.pid")"; sleep 1; kill -USR1 "$(cat "$D/run/daemon.pid")"; sleep 1
+wake; sleep 1; wake; sleep 1
 assert_eq "module.prop not rewritten while nothing changes" "$ino" "$(stat -c %i "$MOD/module.prop")"
 ctl stop >/dev/null
 assert_eq "module list: stopped" "[Stopped · Apps use the network's DNS] $BASE" "$(desc)"
@@ -2244,6 +2264,110 @@ ctl stop >/dev/null
 rm -f "$STUB_STATE/start-fails" "$STUB_STATE/probe-network"; echo 3 > "$STUB_STATE/probe"
 counts 0 0
 unset UNBOUND_NOTIFY_AFTER UNBOUND_HEALTH UNBOUND_HEALTH_RETRY
+
+# --- daemon: run by busybox ash, as on the phone ----------------------------------
+# Some busybox ash builds (1.38, say) keep a "got a signal" flag after any
+# trapped signal, for the rest of the process: "read" then never returns, at
+# 100% of a core, and some pattern expansions go wrong. So the supervisor
+# keeps no signal handlers while it runs: its sleep ends when a child exits
+# ("wait -n") or when a wake cuts it short. It sleeps 30 s here, so each check
+# below relies on that. UNBOUND_TEST_BUSYBOX names another busybox to use.
+bb_sh="${UNBOUND_TEST_BUSYBOX:-busybox}"
+if command -v "$bb_sh" >/dev/null 2>&1; then
+    # Every "sh" it starts (a hot install's new supervisor, its cleanup) is
+    # busybox's too, as on the phone, also with a busybox that runs no
+    # applets by itself.
+    mkdir -p "$TMP/bbsh"
+    printf '#!/bin/sh\nexec "%s" sh "$@"\n' "$(command -v "$bb_sh")" > "$TMP/bbsh/sh"
+    chmod 755 "$TMP/bbsh/sh"
+    bbctl() {
+        PATH="$TMP/bbsh:$PATH" UNBOUND_IN_BB=1 ASH_STANDALONE=1 UNBOUND_POLL=30 \
+            "$bb_sh" sh "$MOD/ctl.sh" "$@"
+    }
+    bb_pid() { cat "$D/run/daemon.pid" 2>/dev/null; }
+    bb_cpu() { awk '{ print $14 + $15 }' "/proc/$(bb_pid)/stat" 2>/dev/null; }
+    # bb_idle WHEN: the supervisor takes next to no CPU for 3 s.
+    bb_idle() {
+        _c0="$(bb_cpu)"; sleep 3; _c1="$(bb_cpu)"
+        [ -n "$_c0" ] && [ -n "$_c1" ] && [ $((_c1 - _c0)) -lt 100 ] && pass \
+            || fail "busybox supervisor: idle $1 (${_c0:-?} to ${_c1:-?} ticks in 3 s)"
+    }
+    # bb_term WHAT: SIGTERM stops the supervisor, and a fresh shell cleans up.
+    bb_term() {
+        log_mark="$(wc -l < "$D/log/module.log")"; _bp="$(bb_pid)"
+        kill "$_bp"
+        wait_for 15 eval '[ ! -d "/proc/$_bp" ]' && pass || fail "busybox supervisor: $1: SIGTERM stops it"
+        new_log_has 'daemon: stopped' && pass || fail "busybox supervisor: $1: SIGTERM: daemon: stopped logged"
+        ctl status | grep -q '"running":false' && pass || fail "busybox supervisor: $1: SIGTERM: no Unbound left behind"
+        jump_absent && pass || fail "busybox supervisor: $1: SIGTERM: the redirect removed"
+        [ ! -e "$D/run/daemon.pid" ] && pass || fail "busybox supervisor: $1: SIGTERM: its pid file removed"
+        [ -d "/proc/$_bp" ] && kill -9 "$_bp" 2>/dev/null
+        ctl stop >/dev/null
+    }
+    log_mark="$(wc -l < "$D/log/module.log")"
+    bbctl daemon >/dev/null 2>&1 &
+    wait_for 15 jump_present || fail "busybox supervisor: redirect up"
+    # Unbound's start and every look have had children exit by now; then a
+    # wake, as ctl.sh does after a change.
+    wake; sleep 2
+    bb_idle "after its start"
+    # What versions before this one sent to wake it: ignored, not its end.
+    kill -USR1 "$(bb_pid)"; sleep 1
+    [ -d "/proc/$(bb_pid)" ] && pass || fail "busybox supervisor: SIGUSR1 ignored"
+    bb_idle "after a SIGUSR1"
+    ctl redirect off >/dev/null
+    wait_for 10 jump_absent && pass || fail "busybox supervisor: woken at once (redirect off)"
+    ctl redirect on >/dev/null
+    wait_for 10 jump_present && pass || fail "busybox supervisor: woken at once (redirect on)"
+    # Unbound's end ends its sleep.
+    log_mark="$(wc -l < "$D/log/module.log")"
+    kill -9 "$(cat "$STUB_STATE/unbound.pid")"
+    wait_for 10 new_log_has "unbound: running" && pass || fail "busybox supervisor: Unbound's end noticed at once"
+    bb_idle "after Unbound's restart"
+    bb_term "started at boot"
+
+    # A hot install after the old supervisor was killed with kill -9: the new
+    # one runs alone, idle and awake, and what the old one held is let go.
+    bbctl daemon >/dev/null 2>&1 &
+    wait_for 15 jump_present || fail "busybox supervisor: kill -9: setup: redirect up"
+    _old="$(bb_pid)"
+    wait_for 5 eval '[ -s "$D/run/daemon.sleep" ]'      # between passes
+    _oldsl="$(cat "$D/run/daemon.sleep")"
+    kill -9 "$_old"; wait_for 5 eval '[ ! -d "/proc/$_old" ]'
+    # Its sleep (a fork, with its command line) would end within a poll, 30 s
+    # here. Its Unbound's keeper must end with that Unbound, which the
+    # takeover stops: the count of supervisors below checks that.
+    kill "$_oldsl" 2>/dev/null
+    mkdir "$D/run/update.lock" && echo "$_old" > "$D/run/update.lock/pid"     # held when killed
+    printf ' /192.168.1.1 ' > "$STUB_STATE/dns-servers"      # on Wi-Fi with a DNS server
+    log_mark="$(wc -l < "$D/log/module.log")"
+    bbctl takeover >/dev/null 2>&1
+    wait_for 15 eval '[ -n "$(bb_pid)" ] && [ "$(bb_pid)" != "$_old" ] && [ -d "/proc/$(bb_pid)" ]' && pass \
+        || fail "busybox supervisor: kill -9: a new one took over"
+    wait_for 10 jump_present && pass || fail "busybox supervisor: kill -9: redirect on"
+    _ns="$(supervisors)"
+    [ "$_ns" = 1 ] && pass || {
+        fail "busybox supervisor: kill -9: one supervisor ($_ns)"
+        ps -eo pid,ppid,stat,etime,args | grep "[c]tl\.sh daemon" >&2
+    }
+    wait_for 10 new_log_has 'local names: asking 192\.168\.1\.1 ' && pass \
+        || fail "busybox supervisor: kill -9: local names"
+    bb_idle "after the takeover"
+    _t0="$(date +%s)"
+    ctl rebuild >/dev/null 2>&1 && [ $(( $(date +%s) - _t0 )) -lt 10 ] && pass \
+        || fail "busybox supervisor: kill -9: the old one's lock does not block"
+    # A switch to mobile data (its addresses change), seen by the next pass.
+    log_mark="$(wc -l < "$D/log/module.log")"
+    cp "$TMP/fib_trie" "$TMP/fib_trie.bb"
+    sed 's/192\.168\.1\.23$/192.168.1.99/' "$TMP/fib_trie.bb" > "$TMP/fib_trie.new" && mv -f "$TMP/fib_trie.new" "$TMP/fib_trie"
+    echo CELLULAR > "$STUB_STATE/transport"; wake
+    wait_for 10 new_log_has 'local names: off (mobile data)' && pass \
+        || fail "busybox supervisor: kill -9: local names after a switch to mobile data"
+    bb_term "after a takeover"
+    mv -f "$TMP/fib_trie.bb" "$TMP/fib_trie"; rm -f "$STUB_STATE/transport" "$STUB_STATE/dns-servers"
+else
+    echo "note: no busybox; the supervisor is not run by busybox ash here"
+fi
 
 # --- daemon: kernel without the string match -------------------------------------
 touch "$STUB_STATE/iptables.nostring" "$STUB_STATE/ip6tables.nostring"
@@ -2808,6 +2932,13 @@ assert_eq "crash: the last save loaded" 5 "$(cat "$STUB_STATE/ub.cached")"
 # Unchanged since the last save: not written again.
 _t1="$(stat -c %Y "$D/run/cache.dump")"; sleep 5
 assert_eq "periodic save skipped when nothing changed" "$_t1" "$(stat -c %Y "$D/run/cache.dump")"
+# A stop whose save takes long: the SIGTERM sent after 3 s (stop_daemon)
+# does not start the supervisor's cleanup over, so the cache is saved once.
+ctl stop >/dev/null; cache_up
+echo 5 > "$STUB_STATE/dump-delay"; _m="$(calls_mark)"
+ctl stop >/dev/null
+assert_eq "a stop's slow save: done once" 1 "$(calls_after "$_m" | grep -c '^unbound-control dump_cache$')"
+assert_eq "a stop's slow save: whole" EOF "$(tail -n 1 "$D/run/cache.dump")"
 # Forgotten where answers must not come back.
 ctl stop >/dev/null; cache_up
 echo 3 > "$STUB_STATE/ub.cached"; restart_wait
@@ -3412,16 +3543,6 @@ assert_eq "rebuild without a listing: the new rules only" "$_want" "$(our_rules)
 rm -f "$STUB_STATE/iptables.nolist"; rremove
 
 # --- hot install: the new version's supervisor takes over ------------------------
-# supervisors: how many supervisors (ctl.sh daemon) of this test run.
-supervisors() {
-    _sn=0
-    for _c in /proc/[0-9]*/cmdline; do
-        case "$(tr '\0' ' ' 2>/dev/null < "$_c")" in
-            *"$MOD/ctl.sh daemon"*) _sn=$((_sn + 1)) ;;
-        esac
-    done
-    echo "$_sn"
-}
 dpid() { cat "$D/run/daemon.pid" 2>/dev/null; }
 new_dpid() { _np="$(dpid)"; [ -n "$_np" ] && [ "$_np" != "$1" ] && [ -d "/proc/$_np" ]; }
 log_mark="$(wc -l < "$D/log/module.log")"
