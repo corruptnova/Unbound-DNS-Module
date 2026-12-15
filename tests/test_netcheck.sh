@@ -39,7 +39,9 @@ assert_contains "with the name, at its address" "curl --connect-to dns.quad9.net
 assert_contains "as Unbound's user, the CA bundle on fd 3" "dropexec run 3003 3003 3003 $MOD/bin/curl -q -s --connect-timeout 4 --max-time 5 -o /dev/null --cacert /proc/self/fd/3" \
     "$(cat "$STUB_STATE/calls.log")"
 assert_contains "no ALPN, as a DNS-over-TLS client" "curl --no-alpn" "$(cat "$STUB_STATE/calls.log")"
-assert_contains "clock right" '"clock":0' "$j"
+# The Date header is stamped a moment before the phone's clock is read: a
+# second may turn in between.
+case "$j" in *'"clock":0,'*|*'"clock":1,'*) pass ;; *) fail "clock right: $j" ;; esac
 assert_contains "certificates checked" '"certs":true' "$j"
 assert_contains "said in a sentence" "Encrypted DNS gets through on this network." "$j"
 assert_contains "logged" "network check: ok" "$(cat "$D/log/module.log")"

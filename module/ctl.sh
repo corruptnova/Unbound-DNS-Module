@@ -2,14 +2,21 @@
 # Unbound DNS module control script. Boot (service.sh), the manager's Action
 # button and the WebUI all go through here. Run "ctl.sh help" for commands.
 
-# The WebUI runs commands with /system/bin/sh; switch to the root manager's
-# busybox so every script sees the same awk/sed/sort.
-if [ -z "${UNBOUND_NO_BUSYBOX_REEXEC:-}" ] && [ -z "${UNBOUND_IN_BB:-}" ]; then
-    for _bb in /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox /data/adb/magisk/busybox; do
-        if [ -x "$_bb" ]; then
-            UNBOUND_IN_BB=1 ASH_STANDALONE=1 exec "$_bb" sh "$0" "$@"
+# Run under the root manager's busybox, whatever started us, so every script
+# sees the same shell and awk/sed/sort. The WebUI uses /system/bin/sh, and
+# "sh" on PATH (as nohup runs it) is Android's own too: mksh, which reads
+# some patterns otherwise (an unquoted | is an alternative there). So what
+# runs us is looked at, not inherited: UNBOUND_IN_BB only holds the pid that
+# switched, so a busybox not recognised as one is not switched to for ever.
+if [ -z "${UNBOUND_NO_BUSYBOX_REEXEC:-}" ]; then
+    for _bb in ${UNBOUND_BUSYBOX:-/data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox /data/adb/magisk/busybox}; do
+        [ -x "$_bb" ] || continue
+        if ! [ "/proc/$$/exe" -ef "$_bb" ] && [ "${UNBOUND_IN_BB:-}" != "$$" ]; then
+            UNBOUND_IN_BB=$$ ASH_STANDALONE=1 exec "$_bb" sh "$0" "$@"
         fi
+        break
     done
+    export UNBOUND_IN_BB=switched
 fi
 
 UNBOUND_MODDIR="${UNBOUND_MODDIR:-$(cd "${0%/*}" && pwd)}"
@@ -668,13 +675,17 @@ cmd_redirect() {
 }
 
 # stop_daemon SECONDS: ask the supervisor to stop and wait for it at most
-# SECONDS. Returns 1 if it is still running then.
+# SECONDS. Returns 1 if it is still running then. Woken, it ends after its
+# pass, which cuts any long look short. One still there after 3 s (in a
+# long step, or a version from before the wake file) gets SIGTERM.
 stop_daemon() {
     touch "$RUN/stop"
-    daemon_running || return 0
-    kill "$(cat "$RUN/daemon.pid")" 2>/dev/null
+    wake_daemon || return 0
     _t=0
-    while daemon_running && [ "$_t" -lt "$1" ]; do sleep 1; _t=$((_t + 1)); done
+    while daemon_running && [ "$_t" -lt "$1" ]; do
+        [ "$_t" = 3 ] && kill "$(cat "$RUN/daemon.pid")" 2>/dev/null
+        sleep 1; _t=$((_t + 1))
+    done
     ! daemon_running
 }
 
@@ -733,6 +744,7 @@ case "$cmd" in
     lists) lists_json ;;
     setup) setup_data ;;
     daemon) leave_app_cgroups; daemon_main ;;
+    daemon-exit) daemon_exit_cmd ;;     # the supervisor's own, on SIGTERM
     start) cmd_start ;;
     stop) cmd_stop ;;
     takeover) cmd_takeover ;;

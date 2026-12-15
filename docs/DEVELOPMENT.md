@@ -33,7 +33,9 @@ node tests/webui/webui.test.cjs  # the WebUI, in Chromium (Playwright)
 
 - `tests/test_ctl.sh` (about 10 minutes) runs `ctl.sh` and the supervisor
   against fakes of Android's tools and the module's binaries in
-  `tests/stubs/`, steered by files in `$STUB_STATE`.
+  `tests/stubs/`, steered by files in `$STUB_STATE`. One section runs the
+  supervisor under busybox ash, as on the phone; `UNBOUND_TEST_BUSYBOX`
+  names another busybox for it (a busybox 1.38 build, say).
 - `tests/test_unbound_live.sh` runs the shipped config with the build
   host's real Unbound (CI's is older than the bundled one).
 - `tests/test_cacheage.sh` checks the cache ageing on Unbound's dump format.
@@ -64,11 +66,26 @@ node tests/webui/webui.test.cjs  # the WebUI, in Chromium (Playwright)
 
 ## How it works
 
+**Shell.** Every script runs under the root manager's busybox ash.
+`ctl.sh` switches to it whatever started it: the WebUI uses
+`/system/bin/sh`, and `sh` on `PATH` (which `nohup` runs) is Android's own
+mksh, which reads some patterns otherwise (an unquoted `|` is an
+alternative there). It looks at `/proc/$$/exe`; an inherited variable once
+kept a supervisor started by a hot install under mksh, where a loop never
+ended.
+
 **Supervisor.** `ctl.sh daemon`, started at boot by `service.sh`, runs
-Unbound as its child and keeps everything else in step: the redirect, the
+Unbound and keeps everything else in step: the redirect, the
 health check, the status line in `module.prop`, notifications, scheduled
 list refreshes, statistics and the saved cache. The WebUI and the Action
-button run `ctl.sh` commands, which wake it. Locks in `run/` keep list
+button run `ctl.sh` commands, which wake it: a `run/wake` file, and the
+sleep it waits for between passes cut short. It keeps no signal handlers
+while it runs, as busybox 1.38's ash, once a signal with a trap has
+arrived, goes round forever in `read` at full CPU. So Unbound is started by
+a keeper, the supervisor's child, that waits for it and wakes the
+supervisor when it ends; SIGUSR1 (how versions before wake it) is ignored;
+and SIGTERM has it exec a fresh shell in the same process for its cleanup
+(`ctl.sh daemon-exit`). Locks in `run/` keep list
 updates and settings changes from running at once. A lock is a folder
 holding its holder's pid; a waiter takes it over only when the holder is
 gone (no live `ctl.sh` with that pid, or no pid for 10 s), one waiter at a

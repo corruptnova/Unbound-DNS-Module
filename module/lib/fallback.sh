@@ -282,10 +282,10 @@ test_unbound_check() {
     _tu_end=$(( $(now) + ${UNBOUND_TEST_START_TIMEOUT:-10} ))
     _tu_at="$(printf '0100007F:%04X' "$TEST_PORT")"   # 127.0.0.1:5336 in /proc/net/udp
     _tu_ok=2                                        # it never listened
-    while alive "$_tu" && [ "${_stop:-0}" != 1 ]; do
+    while alive "$_tu" && ! stopping; do
         if test_unbound_listens; then
             _tu_ok=1
-            if health_probe "$TEST_PORT" || { [ "${_stop:-0}" != 1 ] && health_probe "$TEST_PORT"; }; then
+            if health_probe "$TEST_PORT" || { ! stopping && health_probe "$TEST_PORT"; }; then
                 _tu_ok=0
             fi
             break

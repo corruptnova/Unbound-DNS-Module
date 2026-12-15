@@ -68,7 +68,7 @@ net_key() {
 # can keep every address), in or out of the network DNS fallback; or
 # after a reload or a start, or when the switch changed.
 localnames_tick() {
-    [ "${_stop:-0}" = 1 ] && return 0
+    stopping && return 0
     if [ -f "$RUN/localnames.reload" ]; then
         localnames_apply force
         return 0
@@ -338,7 +338,7 @@ _ln_judge() {
             *" $_lp:0 "*) continue ;;
         esac
         # Stopping, or Unbound gone: its restart is not held up.
-        { [ "${_stop:-0}" = 1 ] || _ln_gone; } && break
+        { stopping || _ln_gone; } && break
         # Not asked while Unbound cannot resolve (health_tick): it would
         # only wait for its timeout. The next look once it resolves asks.
         [ "${_h_down:-0}" = 1 ] && continue
