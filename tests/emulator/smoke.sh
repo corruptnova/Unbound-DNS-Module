@@ -661,6 +661,9 @@ ho_pid() { sh_dev "cat /data/adb/unbound/run/daemon.pid 2>/dev/null" | tr -dc 0-
 ho_new() { local p; p="$(ho_pid)"; [ -n "$p" ] && [ "$p" != "$ho_old" ] && sh_dev "test -d /proc/$p"; }
 ho_gone() { ! sh_dev "test -d /proc/$ho_sup"; }
 ho_old="$(ho_pid)"
+echo "--- the supervisor started at boot"; procs | grep 'ctl\.sh daemon'
+# Diagnosis: the supervisor that takes over traces itself (this copy only).
+sh_dev "sed -i 's|^daemon_main() {\$|daemon_main() { exec 2>>/data/adb/unbound/run/trace.log; set -x;|' $MOD/lib/daemon.sh"
 sh_dev "trap '' PIPE; cd $MOD && ASH_STANDALONE=1 timeout 30 /data/adb/ksu/bin/busybox sh $MOD/hotinstall.sh </dev/null >/dev/null 2>&1"
 wait_until 90 "a new supervisor took over" ho_new
 wait_until 90 "Unbound runs under it" fc_up
@@ -678,6 +681,9 @@ if [ "$((ho_c1 - ho_c0))" -lt 300 ]; then
 else
     bad "the supervisor used $((ho_c1 - ho_c0)) ticks in 30 s"
     procs
+    echo "--- its system call now: $(sh_dev "cat /proc/$ho_sup/syscall")"
+    echo "--- its trace ($(sh_dev "wc -l < /data/adb/unbound/run/trace.log") lines), the last 60"
+    sh_dev "tail -n 60 /data/adb/unbound/run/trace.log"
 fi
 # ctl.sh redirect waits for a pass: passes go on.
 ctl redirect off >/dev/null
@@ -691,6 +697,8 @@ ho_stopped() { sh_dev "cat /data/adb/unbound/log/module.log" | awk -v t="$ho_t1"
 ho_stopped && ok "it logs daemon: stopped" || bad "no daemon: stopped after TERM"
 fc_down && ok "no Unbound left behind" || bad "Unbound left running after TERM (status: $(ctl status))"
 if [ "$FAILS" -gt 0 ]; then echo "--- processes"; procs; fi
+ho_gone || sh_dev "kill -9 $ho_sup"
+sh_dev "sed -i 's|^daemon_main() { exec 2>>/data/adb/unbound/run/trace.log; set -x;|daemon_main() {|' $MOD/lib/daemon.sh; rm -f /data/adb/unbound/run/trace.log"
 ctl start >/dev/null
 wait_until 60 "running again after the hot install stage" redirect_active
 
