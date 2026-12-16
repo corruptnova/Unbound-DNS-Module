@@ -36,7 +36,7 @@ release is published whenever Unbound or one of its libraries updates.
    your root manager.
 2. Choose a resolver when asked (Vol+ = next, Vol− = choose; no key for 10 s
    keeps Recursive or your current choice). On KernelSU v3.3.2 or newer,
-   KernelSU-Next or FinaSU it starts right away; on Magisk and APatch,
+   KernelSU-Next it starts right away; on Magisk and APatch,
    reboot.
 3. Add blocklists in the WebUI. Nothing is blocked until you do.
 
