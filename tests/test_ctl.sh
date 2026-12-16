@@ -1176,15 +1176,18 @@ wait_for 10 eval 'in_net && in_fallback && ! bypassed' && ! new_log_has "redirec
     || fail "fallback: a lost switch made again at the next check"
 
 # Settings applied meanwhile reload Unbound, which drops the switch: the
-# same Unbound is switched again.
+# same Unbound is switched again, with the redirect on all along.
 into_fallback
-_ub="$(cat "$STUB_STATE/unbound.pid")"
+_ub="$(cat "$STUB_STATE/unbound.pid")"; _m="$(calls_mark)"; log_mark="$(wc -l < "$D/log/module.log")"
 assert_contains "fallback: settings applied" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
 wait_for 10 eval 'in_net && in_fallback && jump_present && [ "$(cat "$STUB_STATE/unbound.pid")" = "$_ub" ]' && pass \
     || fail "fallback: switched again after a settings reload"
 assert_contains "fallback: resolver changed" '"applied":true' "$(ctl settings-apply RESOLVER=quad9)"
 wait_for 10 eval 'in_net && in_fallback && jump_present && [ "$(cat "$STUB_STATE/unbound.pid")" = "$_ub" ]' \
     || fail "fallback: switched after the resolver change"
+assert_eq "fallback: the redirect never removed during the settings reloads" "" \
+    "$(calls_after "$_m" | grep -- '-t nat -D OUTPUT -j UNBOUND_DNS')"
+new_log_has 'redirect: held off\|redirect: removed' && fail "fallback: the redirect held off during the settings reloads" || pass
 echo 3 > "$STUB_STATE/probe"; _m="$(calls_mark)"; ctl redirect on >/dev/null
 wait_for 10 eval '[ -z "$(netdns)" ]'
 assert_contains "fallback: a resolver changed meanwhile is restored" \
@@ -1265,9 +1268,22 @@ wait_for 10 bypassed || fail "held off (slow checks)"
 echo 4 > "$STUB_STATE/probe-delay"; export UNBOUND_PROBE_TIMEOUT=4
 assert_contains "held off: settings applied though the checks are slow" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
 ctl settings-apply PREFETCH=1 >/dev/null
+# The same through a restart (where Unbound sends from, which only a start
+# takes): its wait has three probes more than UNBOUND_APPLY_TIMEOUT
+# (apply_timeout), and needs them here.
+_ub="$(cat "$STUB_STATE/unbound.pid")"; _m="$(calls_mark)"; _s="$(date +%s)"
+assert_contains "held off: a restart's settings applied though the checks are slow" '"applied":true' \
+    "$(ctl settings-apply UPSTREAM_IPV6=0)"
+_e=$(( $(date +%s) - _s ))
+calls_after "$_m" | grep -q '^unbound-control reload' && fail "held off, slow checks: a restart, not a reload" || pass
+[ "$(cat "$STUB_STATE/unbound.pid")" != "$_ub" ] && pass || fail "held off, slow checks: Unbound restarted"
+[ "$_e" -gt "$UNBOUND_APPLY_TIMEOUT" ] && pass \
+    || fail "held off, slow checks: the restart took ${_e} s, not the more than UNBOUND_APPLY_TIMEOUT it needs here"
+bypassed && pass || fail "held off, slow checks: held off with the new Unbound"
 rm -f "$STUB_STATE/probe-delay"; unset UNBOUND_PROBE_TIMEOUT
 echo 3 > "$STUB_STATE/probe"; echo 3 > "$STUB_STATE/probe-network"; ctl redirect on >/dev/null
 wait_for 10 not_bypassed || fail "resolves again (slow checks)"
+ctl settings-apply UPSTREAM_IPV6=1 >/dev/null
 
 # Stopped during a slow check: the supervisor stops after the probe under
 # way, not after all the probes that would follow.

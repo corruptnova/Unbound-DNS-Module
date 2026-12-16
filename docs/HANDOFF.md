@@ -1,34 +1,32 @@
 # Handoff: state of the work, and what is left
 
-Updated 2026-12-14 for the next agent working on this repository. It covers
-the working sessions of 2026-12-02 to 2026-12-14. Read the README for what
+Updated 2026-12-16 for the next agent working on this repository. It covers
+the working sessions of 2026-12-02 to 2026-12-16. Read the README for what
 the module does and `docs/DEVELOPMENT.md` for how it is built and how it
 works; this file is about where things stand.
 
 ## Where things stand
 
-- **main** is at PR #34's merge (before it, `95bb735`, PR #35: this
-  file). `versions.env` names **v1.26.3-r3** (`MODULE_REVISION=3`), which
-  is released. `CHANGELOG.md`'s `## Unreleased` holds eight lines for the
-  next release: hot install (PR #27), the two fixes of PR #28, the clock
-  note of PR #29, settings written under a lock (PR #32, finished in
-  PR #33), the localhost ranges in rebind protection (PR #31), fail closed
-  (PR #33) and local names off after a reload (PR #34). No release is
-  planned; the owner decides when.
-- **Hot install after PR #33:** PR #33 changed `cmd_takeover` and how our
-  chains are rebuilt; the owner ran a hot install on a phone again
-  (2026-12-14) and it works. Whether "Fall back to the network's DNS" was
-  off then was not said.
-- The latest published release is **v1.26.3-r3** (2026-12-12, the
-  `release` workflow): Hide server name, the Network card and the review
-  fixes of PRs #21 to #23. Before that: **v1.26.3-r2** (2026-12-11:
-  hardening, the local-names recheck, libevent), **v1.26.3-r1**
-  (2026-12-09, the automatic upstream update: Unbound 1.26.2 -> 1.26.3,
-  curl 8.23.0 -> 8.24.0) and **v1.26.2-r18** (2026-12-08, local network
-  names).
+- **main** has the release commit of **v1.26.3-r4** (PR #39,
+  `MODULE_REVISION=4`) and the owner's README fix `0850623`. r4 is
+  released; `CHANGELOG.md` has no `## Unreleased` section until the next
+  change for users. No release is planned; the owner decides when.
+- **Hot install** works on the owner's phone with r4 (2026-12-16): the
+  update went in without a reboot and the supervisor is idle (item 50).
+- The latest published release is **v1.26.3-r4** (2026-12-15, the
+  `release` workflow, run 49640010271): the supervisor after a hot install
+  (item 50), fail closed, hot install itself, settings under a lock, the
+  localhost ranges in rebind protection, local names off after a reload,
+  and the Action button race. Before that: **v1.26.3-r3** (2026-12-12:
+  Hide server name, the Network card, the review fixes of PRs #21 to #23),
+  **v1.26.3-r2** (2026-12-11: hardening, the local-names recheck,
+  libevent) and **v1.26.3-r1** (2026-12-09, the automatic upstream update:
+  Unbound 1.26.2 -> 1.26.3, curl 8.23.0 -> 8.24.0).
 - **Branches:** on the remote, `claude/settings-lock-test-logs` (PR #32),
   `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33 and #35) and
-  `claude/affectionate-mccarthy-vhps8n` (PR #34) are fully merged.
+  `claude/minor-items` (PR #37) are fully merged;
+  `claude/affectionate-mccarthy-vhps8n` (PRs #34, #38, #39) also holds the
+  test gaps of item 51.
 - No scheduled tasks are left running.
 
 ## What was done
@@ -345,6 +343,16 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     hot-install stage checks one supervisor, its CPU, its passes, local
     names following Wi-Fi, and SIGTERM.
 
+51. **Two test gaps closed** (left from the reviews of 2026-12-06): a
+    settings change that restarts Unbound (`UPSTREAM_IPV6`) while DNS is
+    held off and the checks are slow now runs in `test_ctl.sh`; its wait
+    needs the three probes `apply_timeout` adds (it takes longer than
+    `UNBOUND_APPLY_TIMEOUT`, and fails without them). The fallback's
+    settings test now checks the redirect all along (`calls.log`: the jump
+    never deleted; the log: never held off or removed), not only at the
+    end; a supervisor that dropped it on a settings reload passed the old
+    checks and fails this one.
+
 ## What is left
 
 ### Decided by the owner
@@ -357,22 +365,21 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 - **Immutable releases** stay off: the owner decided not to turn the
   setting on. Do not enable it.
 
-### After the r3 release
+### Release provenance, checked by hand
 
-- r3 is the first release whose publish job verifies the attestation of
-  `update.json` as well as the zip, and it passed (release run
-  48975806517). A check by hand from outside GitHub is still not recorded:
-  `gh attestation verify unbound-dns-v1.26.3-r3.zip --repo corruptnova/Unbound-DNS-Module`
-  and the same for `update.json`.
+- r4's zip and `update.json` verify from outside GitHub (2026-12-16):
+  `gh attestation verify FILE --repo corruptnova/Unbound-DNS-Module` passes
+  for each; one SLSA provenance attestation covers both, signed by
+  `release.yml` on `refs/heads/main`, with the files' own digests. The
+  publish job verifies both before it publishes (since r3).
 
 ### Test gaps
 
-- The restart path's longer `apply_timeout` while DNS is held off is
-  untested.
-- The fallback settings test checks the redirect only at the end.
-- Hot install (`hotinstall.sh`, `ctl.sh takeover`) runs only in the stubbed
-  tests: the emulator has no KernelSU. A change to it needs the owner's
-  phone; PR #33 made one (see "Where things stand").
+- Hot install: the emulator runs `hotinstall.sh` the way KernelSU does
+  (its busybox, stdin `/dev/null`, SIGPIPE ignored, 30 s at most) and
+  checks the supervisor that takes over (item 50), but has no KernelSU:
+  the manager's own part (the old folder moved aside, its timing) is only
+  tried on the owner's phone.
 
 ### Open, not looked into further
 
@@ -652,10 +659,10 @@ shellcheck -S warning -s dash -x module/ctl.sh module/lib/*.sh module/service.sh
 shellcheck -S warning -x -P scripts scripts/*.sh tests/emulator/smoke.sh
 ```
 
-Counts on CI (PR #28's last commit, 2026-12-13): blocklist 21, build 7,
-cacheage 8, ctl 1113, dropexec 88, install 39, netcheck 61, signatures 10,
-live Unbound 74 (fewer where loopback has no `::1`), and the WebUI test
-passes. Every job passed, the emulator included; PR #29 too.
+Counts on CI (r4's release run 49640010271, 2026-12-15): blocklist 21,
+build 7, cacheage 8, ctl 1254, dropexec 88, install 39, netcheck 61,
+signatures 10, live Unbound 79 (fewer where loopback has no `::1`), and
+the WebUI test passes. Every job passed, the emulator included.
 
 - The shell tests expect root (CI runs them with `sudo`). As another user
   about 39 `test_ctl.sh` checks fail on file owners (Unbound's uid 3003)
