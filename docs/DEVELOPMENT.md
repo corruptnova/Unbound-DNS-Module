@@ -30,6 +30,7 @@ key in `keys/` (see `keys/README.md`) and match the sha256 pinned in
 sh tests/run.sh                  # every tests/test_*.sh, under BusyBox ash when present
 sh tests/run.sh test_ctl_cache.sh            # only the files named
 sh tests/run.sh --except test_ctl.sh         # all but the files named
+sh tests/run.sh -j 4                         # 4 files at once (CI runs one at a time)
 node tests/webui/webui.test.cjs  # the WebUI, in Chromium (Playwright)
 ```
 
@@ -40,7 +41,9 @@ node tests/webui/webui.test.cjs  # the WebUI, in Chromium (Playwright)
   more than one file uses, and `ctl_fixture`, which starts every file but
   `test_ctl.sh` from what that file's first sections leave (the module set
   up, a blocklist loaded). A section that needs more than that belongs in
-  the file of the section that leaves it. One section of
+  the file of the section that leaves it. A check that something never
+  happens waits for whole supervisor passes (`passes`), not only for a
+  fixed time, so a slow machine cannot pass it unchecked. One section of
   `test_ctl_daemon.sh` runs the supervisor under busybox ash, as on the
   phone; `UNBOUND_TEST_BUSYBOX` names another busybox for it (a busybox
   1.38 build, say).
