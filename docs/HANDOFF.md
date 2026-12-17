@@ -7,26 +7,33 @@ works; this file is about where things stand.
 
 ## Where things stand
 
-- **main** has the release commit of **v1.26.3-r4** (PR #39,
-  `MODULE_REVISION=4`) and the owner's README fix `0850623`. r4 is
-  released. `CHANGELOG.md`'s `## Unreleased` has the fix of item 52 (PR
-  #41). No release is planned; the owner decides when.
+- **main** has the release commit of **v1.26.3-r5** (PR #42,
+  `MODULE_REVISION=5`). r5 is released; `CHANGELOG.md` has no
+  `## Unreleased` section until the next change for users. No release is
+  planned; the owner decides when.
+- **Wake-ups (item 52):** the owner added the new rule by hand before r5
+  to measure the radio wake-ups; with r5 the module makes it. Before the
+  fix, BetterBatteryStats put Unbound at about 23% of the phone's radio
+  wake-ups, and batterystats counted 267 Wi-Fi wake-ups for Unbound in a
+  day. No measurement with the rule yet.
 - **Hot install** works on the owner's phone with r4 (2026-12-16): the
   update went in without a reboot and the supervisor is idle (item 50).
-- The latest published release is **v1.26.3-r4** (2026-12-15, the
-  `release` workflow, run 49640010271): the supervisor after a hot install
-  (item 50), fail closed, hot install itself, settings under a lock, the
+- The latest published release is **v1.26.3-r5** (2026-12-17, the
+  `release` workflow, run 50048414080): the wake-ups from closed
+  DNS-over-TLS connections (item 52). Before that: **v1.26.3-r4**
+  (2026-12-15, run 49640010271: the supervisor after a hot install, item
+  50, fail closed, hot install itself, settings under a lock, the
   localhost ranges in rebind protection, local names off after a reload,
-  and the Action button race. Before that: **v1.26.3-r3** (2026-12-12:
+  and the Action button race), **v1.26.3-r3** (2026-12-12:
   Hide server name, the Network card, the review fixes of PRs #21 to #23),
   **v1.26.3-r2** (2026-12-11: hardening, the local-names recheck,
   libevent) and **v1.26.3-r1** (2026-12-09, the automatic upstream update:
   Unbound 1.26.2 -> 1.26.3, curl 8.23.0 -> 8.24.0).
 - **Branches:** on the remote, `claude/settings-lock-test-logs` (PR #32),
   `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33 and #35) and
-  `claude/minor-items` (PR #37) are fully merged;
-  `claude/affectionate-mccarthy-vhps8n` (PRs #34, #38 to #40) holds PR
-  #41, open: items 52 and 53.
+  `claude/minor-items` (PR #37) are fully merged, and so is
+  `claude/affectionate-mccarthy-vhps8n` (PRs #34, #38 to #42) up to this
+  file's update.
 - No scheduled tasks are left running.
 
 ## What was done
@@ -353,27 +360,27 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     end; a supervisor that dropped it on a settings reload passed the old
     checks and fails this one.
 
-52. **Wake-ups from closed DNS-over-TLS connections** (reported with
-    BetterBatteryStats: Unbound 23% of the phone's radio wake-ups; Custom
-    servers, encrypted, 9.9.9.11 and 1.1.1.1). `dumpsys connmetrics` listed
-    the wake-up packets: from port 853, mostly `uid: -1` (no socket any
-    more), again and again to the same closed port at growing intervals, the
-    server sending again. The DoT block (`UNBOUND_DOT`) let through only the
-    exempt uids, and the kernel's last ACK or reset of a closed connection
-    has no socket, so no uid: it was rejected (the chain's REJECT counter:
-    about 2000 packets of 42 bytes on average, bare ACKs and resets, not
-    apps opening connections), so the server never heard it. Both DoT chains
-    and the IPv6 DNS reject (`UNBOUND_DNS6`, its TCP port 53) now let
-    packets without a socket through after the exempt uids
-    (`-m owner ! --socket-exists`); an app's own connection always has its
-    socket. Tried first, and wrong: `tcp-reuse-timeout: 2000` and 1 thread
-    doubled the wake-ups (more connections closed), and prefetch and
-    serve-expired counted nothing. `test_ctl.sh` checks the rule's place in
-    all three chains; the emulator checks that Android's iptables holds it
-    in the IPv4 DoT chain and the IPv6 DNS reject (its kernel has no IPv6
-    NAT, so the module makes no IPv6 DoT chain there). The most frequent
-    wake-ups in that list were KDE Connect's (port 1716, every 30 s or so),
-    not ours.
+52. **Wake-ups from closed DNS-over-TLS connections** (PR #41, in r5;
+    reported with BetterBatteryStats: Unbound 23% of the phone's radio
+    wake-ups; Custom servers, encrypted, 9.9.9.11 and 1.1.1.1).
+    `dumpsys connmetrics` listed the wake-up packets: from port 853, mostly
+    `uid: -1` (no socket any more), again and again to the same closed port
+    at growing intervals, the server sending again. The DoT block
+    (`UNBOUND_DOT`) let through only the exempt uids, and the kernel's last
+    ACK or reset of a closed connection has no socket, so no uid: it was
+    rejected (the chain's REJECT counter: about 2000 packets of 42 bytes on
+    average, bare ACKs and resets, not apps opening connections), so the
+    server never heard it. Both DoT chains and the IPv6 DNS reject
+    (`UNBOUND_DNS6`, its TCP port 53) now let packets without a socket
+    through after the exempt uids (`-m owner ! --socket-exists`); an app's
+    own connection always has its socket. Tried first, and wrong:
+    `tcp-reuse-timeout: 2000` and 1 thread doubled the wake-ups (more
+    connections closed), and prefetch and serve-expired counted nothing.
+    `test_ctl.sh` checks the rule's place in all three chains; the emulator
+    checks that Android's iptables holds it in the IPv4 DoT chain and the
+    IPv6 DNS reject (its kernel has no IPv6 NAT, so the module makes no IPv6
+    DoT chain there). The most frequent wake-ups in that list were KDE
+    Connect's (port 1716, every 30 s or so), not ours.
 53. **Faster CI** (PR #41, with item 52; about 40 min before). The emulator
     test no longer waits for the tests: `package` needs only `versions` and
     `build`, and a release still waits for every job (its publish needs the
@@ -417,6 +424,11 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
   for each; one SLSA provenance attestation covers both, signed by
   `release.yml` on `refs/heads/main`, with the files' own digests. The
   publish job verifies both before it publishes (since r3).
+- r5's (2026-12-17) too. Its `update.json` names v1.26.3-r5 (versionCode
+  1260305) and its zip; the zip's `lib/redirect.sh` has the rule of item
+  52. In this cloud environment `gh release download` is refused (it uses
+  GraphQL); the assets download with
+  `gh api -H 'Accept: application/octet-stream' repos/corruptnova/unbound-dns-module/releases/assets/ID`.
 
 ### Test gaps
 
