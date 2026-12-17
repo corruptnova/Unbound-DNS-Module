@@ -269,8 +269,8 @@ _has_jump() {
 _installed() {
     _inst=""
     case "$2" in
-        v6) read -r _inst < "$RUN/redirect.v6" 2>/dev/null ;;
-        dot) read -r _inst < "$RUN/dot.$1" 2>/dev/null ;;
+        v6) read -r _inst 2>/dev/null < "$RUN/redirect.v6" ;;
+        dot) read -r _inst 2>/dev/null < "$RUN/dot.$1" ;;
     esac
     [ "$_inst" = ok ]
 }
@@ -278,7 +278,7 @@ _installed() {
 # _v6_is WORD: run/redirect.v6 says WORD.
 _v6_is() {
     _v6w=""
-    read -r _v6w < "$RUN/redirect.v6" 2>/dev/null
+    read -r _v6w 2>/dev/null < "$RUN/redirect.v6"
     [ "$_v6w" = "$1" ]
 }
 

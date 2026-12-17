@@ -16,7 +16,9 @@ UNWANTED_LAST="$RUN/unwanted.last"      # when Unbound last emptied its cache th
 cache_header() { echo "# unbound $(unbound_version)"; }
 
 # cache_save: the running Unbound's cache to $CACHE_DUMP (root's, 0600, in
-# the root-only run/). Not when turned off, not while Unbound does not
+# the root-only run/). First the log is scanned for Unbound's spoofing
+# defence (unwanted_scan): when it emptied its cache, nothing is saved, and
+# the copy there was is deleted. Not when turned off, not while Unbound does not
 # answer, not in the network DNS fallback (answers from the network's
 # servers, not checked with DNSSEC, are not kept), and not while
 # $_cache_nosave is 1. Nor from an Unbound whose start has not loaded the
@@ -47,7 +49,9 @@ cache_save() {
 }
 
 # cache_load: $CACHE_DUMP into the Unbound that has just started, aged by the
-# time since it was saved. A file "from the future" (the clock went back),
+# time since it was saved. The log is scanned first (unwanted_scan), so a
+# copy saved before Unbound emptied its cache never comes back; a scan that
+# cannot have its lock loads nothing. A file "from the future" (the clock went back),
 # one another Unbound version wrote, one the ageing does not understand and
 # one Unbound refuses are deleted, not loaded. Then this Unbound's cache may
 # be saved (run/cache.loaded). Never fails a start.
@@ -56,7 +60,9 @@ cache_load() {
     # the file for the next start, and this Unbound's cache is not saved.
     unwanted_scan
     if [ $? = 2 ]; then
-        log "cache: the log could not be checked for a spoofing flood; the saved cache is not loaded"
+        if [ "$(setting_get CACHE_KEEP 1)" = 1 ] && [ -f "$CACHE_DUMP" ]; then
+            log "cache: the log could not be checked for a spoofing flood; the saved cache is not loaded"
+        fi
         return 0
     fi
     _cache_load_file && unbound_pid > "$RUN/cache.loaded" 2>/dev/null
@@ -96,7 +102,7 @@ _cache_load_file() {
     fi
     _cln="$(grep -c '^msg ' "$_cls")"
     _clp="$(unbound_pid)"; _clr=0
-    if [ "$(ubctl load_cache < "$_cls" 2>/dev/null)" = ok ]; then
+    if [ "$(ubctl load_cache 2>/dev/null < "$_cls")" = ok ]; then
         log "cache: $_cln answers kept from $((_cla / 60)) minutes ago"
     elif [ -n "$_clp" ] && [ "$(cat "$RUN/unbound.stopped" 2>/dev/null)" = "$_clp" ]; then
         _clr=1
@@ -149,12 +155,14 @@ unwanted_scan() {
 }
 
 # unwanted_found FILE: FILE ("-": stdin) has Unbound's warning; then the
-# saved cache goes, and it is logged and its time kept. 0 when it was there.
+# saved cache goes, and it is logged (the saved copy named when there was
+# one) and its time kept, replaced in one step. 0 when it was there.
 unwanted_found() {
     grep -qF 'unwanted reply total reached threshold' "$1" || return 1
     cache_forget
-    log "unbound: emptied its cache after a flood of unwanted replies, a sign of a spoofing attempt; the saved copy is deleted too"
-    now > "$UNWANTED_LAST"
+    _uwd=""; [ "$_cf_had" = 1 ] && _uwd="; the saved copy is deleted too"
+    log "unbound: emptied its cache after a flood of unwanted replies, a sign of a spoofing attempt$_uwd"
+    now > "$UNWANTED_LAST.tmp" && mv -f "$UNWANTED_LAST.tmp" "$UNWANTED_LAST"
     return 0
 }
 
@@ -163,7 +171,7 @@ unwanted_found() {
 _unwanted_scan_locked() {
     _uwp="$(cat "$UNWANTED_POS" 2>/dev/null)"
     case "$_uwp" in ''|*[!0-9]*) _uwp=0 ;; esac
-    _uws="$(wc -c < "$UBLOG" 2>/dev/null)"
+    _uws="$(wc -c 2>/dev/null < "$UBLOG")"
     case "$_uws" in ''|*[!0-9]*) _uws=0 ;; esac
     [ "$_uws" -ge "$_uwp" ] || _uwp=0
     _uwr=1; _uwk=0
@@ -193,9 +201,10 @@ unwanted_info() {
 }
 
 # cache_forget: no saved cache. A save under way ends first, so that it
-# does not land after.
+# does not land after. $_cf_had: 1 when there was one.
 cache_forget() {
     lock_wait cachesave 30; _cfl=$?
+    _cf_had=0; [ -e "$CACHE_DUMP" ] && _cf_had=1
     rm -f "$CACHE_DUMP" "$CACHE_DUMP".tmp.*
     [ "$_cfl" = 0 ] && unlock cachesave
     return 0

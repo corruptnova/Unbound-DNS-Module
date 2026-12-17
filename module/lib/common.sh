@@ -131,7 +131,7 @@ alive() {
     [ -n "$1" ] && [ -d "/proc/$1" ] || return 1
     grep -q '^State:[[:space:]]*Z' "/proc/$1/status" 2>/dev/null && return 1
     [ -z "${2:-}" ] && return 0
-    tr '\000' ' ' < "/proc/$1/cmdline" 2>/dev/null | grep -q -- "$2"
+    tr '\000' ' ' 2>/dev/null < "/proc/$1/cmdline" | grep -q -- "$2"
 }
 
 pidfile_alive() { [ -f "$1" ] && alive "$(cat "$1" 2>/dev/null)" "${2:-}"; }
@@ -144,7 +144,7 @@ daemon_running() { pidfile_alive "$RUN/daemon.pid" ctl.sh; }
 child_of() {
     [ -n "$1" ] && [ -n "$2" ] || return 1
     _co=""
-    read -r _co < "/proc/$1/stat" 2>/dev/null || return 1
+    read -r _co 2>/dev/null < "/proc/$1/stat" || return 1
     _co="${_co##*) }"; _co="${_co#* }"         # after the name: state, then the parent
     [ "${_co%% *}" = "$2" ]
 }

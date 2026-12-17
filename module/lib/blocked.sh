@@ -29,7 +29,7 @@ _blocked_mark() {
 # $_bfp ($_bfr: as stored). A log smaller than the position is a new one (it
 # was rotated), read from its start.
 _blocked_state() {
-    _bfs="$(wc -c < "$UBLOG" 2>/dev/null)"; _bfs="$((${_bfs:-0} + 0))"
+    _bfs="$(wc -c 2>/dev/null < "$UBLOG")"; _bfs="$((${_bfs:-0} + 0))"
     _bfp=""
     [ -f "$BLOCKED_POS" ] && read -r _bfp < "$BLOCKED_POS"
     case "$_bfp" in ""|*[!0-9]*) _bfp=0 ;; esac

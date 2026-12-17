@@ -10,7 +10,8 @@
  *       caller hands over a file on 3); every other one root has open is
  *       closed first. It also runs with fixed limits it cannot raise: no
  *       core file, 120 s of CPU time (hard limit 125 s), 256 MiB of data
- *       (heap), 128 MiB for any file it writes, 128 open files; all soft
+ *       (RLIMIT_DATA: the heap and, since Linux 4.7, private writable
+ *       mappings), 128 MiB for any file it writes, 128 open files; all soft
  *       and hard alike except CPU time. A program that runs over the CPU
  *       time or the file size limit is killed by SIGXCPU or SIGXFSZ, which
  *       a shell reports as status 152 or 153. The CPU hard limit is above
@@ -187,13 +188,15 @@ static void close_above_3(int keep)
             close((int)i);
 }
 
-/* Set a limit: the program may lower it but never raise the hard value. */
-static void limit(int res, rlim_t soft, rlim_t hard)
+/* Set a limit: the program may lower it but never raise the hard value.
+ * WHAT names it when it cannot be set ("setrlimit RLIMIT_CPU"). */
+#define LIMIT(res, soft, hard) limit(res, "setrlimit " #res, soft, hard)
+static void limit(int res, const char *what, rlim_t soft, rlim_t hard)
 {
     struct rlimit rl = { soft, hard };
 
     if (setrlimit(res, &rl) != 0)
-        die(126, "setrlimit");
+        die(126, what);
 }
 
 static int do_run(char **a)    /* UID GID GROUPS PROG [ARG...] */
@@ -207,11 +210,11 @@ static int do_run(char **a)    /* UID GID GROUPS PROG [ARG...] */
     if (fd < 0)
         die(127, a[3]);
     close_above_3(fd);
-    limit(RLIMIT_CORE, 0, 0);
-    limit(RLIMIT_CPU, 120, 125);
-    limit(RLIMIT_DATA, 256UL << 20, 256UL << 20);
-    limit(RLIMIT_FSIZE, 128UL << 20, 128UL << 20);
-    limit(RLIMIT_NOFILE, 128, 128);
+    LIMIT(RLIMIT_CORE, 0, 0);
+    LIMIT(RLIMIT_CPU, 120, 125);
+    LIMIT(RLIMIT_DATA, 256UL << 20, 256UL << 20);
+    LIMIT(RLIMIT_FSIZE, 128UL << 20, 128UL << 20);
+    LIMIT(RLIMIT_NOFILE, 128, 128);
     /* A script's interpreter reads it as /dev/fd/N; anything else needs no
      * descriptor of it. */
     if (pread(fd, head, 2, 0) != 2 || head[0] != '#' || head[1] != '!')
