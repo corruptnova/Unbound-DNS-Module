@@ -56,7 +56,11 @@ node tests/webui/webui.test.cjs  # the WebUI, in Chromium (Playwright)
   command. It runs the tests in two jobs at once: part 1 the files in
   `PART1` (with shellcheck and the WebUI test), part 2 every other file,
   so a new test file runs there. The emulator test runs beside them, once
-  the zip is built.
+  the zip is built. Each architecture's binaries are reused from an
+  earlier run when nothing that goes into them changed
+  (`scripts/build-inputs.sh`: the pinned versions but not
+  `MODULE_REVISION`, the build scripts, `src/dropexec.c`, the keys) on
+  the same runner image; a release builds them all from source.
 
 ## Releases
 

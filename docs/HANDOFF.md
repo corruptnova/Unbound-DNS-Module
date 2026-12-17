@@ -33,7 +33,7 @@ works; this file is about where things stand.
   `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33 and #35) and
   `claude/minor-items` (PR #37) are fully merged;
   `claude/affectionate-mccarthy-vhps8n` (PRs #34, #38 to #43) holds PR
-  #44, open: item 54.
+  #44, open: items 54 and 55.
 - No scheduled tasks are left running.
 
 ## What was done
@@ -430,6 +430,17 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     passes, the other fails; first used by the next release). `run.sh -j N`
     runs N files at once. The install-failure test's `mv` refusing a folder
     over a file is POSIX, now said in its comment.
+55. **Built binaries reused in CI** (PR #44, with item 54). Each build job keys its
+    `out/<abi>` on `scripts/build-inputs.sh` (the sha256 of `versions.env`
+    without `MODULE_REVISION` and comments, `scripts/build.sh`,
+    `scripts/lib.sh`, `src/dropexec.c`, `keys/*.asc`) and the runner image
+    (`$ImageOS`), and restores it from the Actions cache instead of building
+    when the key matches; it saves what it built. Releases (`release.yml`,
+    `check-updates.yml`) pass `fresh: true`: nothing is restored, every
+    binary is built from source. A job that reuses takes seconds instead of
+    about 2¼ min; ccache was weighed and left out (about 1 min, the
+    configure scripts stay). `test_build.sh` checks what changes the key and
+    that releases build afresh.
 
 ## What is left
 

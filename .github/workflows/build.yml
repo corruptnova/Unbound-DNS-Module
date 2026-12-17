@@ -9,6 +9,10 @@ on:
         description: 'Commit to build (default: the triggering commit)'
         type: string
         default: ''
+      fresh:
+        description: 'Build every binary from source, never reusing an earlier build (releases)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -97,12 +101,34 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
           name: versions
+      # Binaries built before from the same inputs (scripts/build-inputs.sh:
+      # the pinned versions, the build scripts, dropexec's source, the keys)
+      # on the same runner image are reused, except for a release, which
+      # builds from source.
+      - name: What goes into the binaries
+        id: inputs
+        run: echo "key=bin-${ImageOS:-unknown}-${{ matrix.abi }}-$(scripts/build-inputs.sh)" >> "$GITHUB_OUTPUT"
+      - name: Reuse binaries built from the same inputs
+        id: reuse
+        if: ${{ !inputs.fresh }}
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: out/${{ matrix.abi }}
+          key: ${{ steps.inputs.outputs.key }}
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        if: steps.reuse.outputs.cache-hit != 'true'
         with:
           path: .cache/src
           key: src-${{ hashFiles('versions.env') }}
       - name: Build ${{ matrix.abi }}
+        if: steps.reuse.outputs.cache-hit != 'true'
         run: scripts/build.sh ${{ matrix.abi }}
+      - name: Keep the binaries for runs with the same inputs
+        if: steps.reuse.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: out/${{ matrix.abi }}
+          key: ${{ steps.inputs.outputs.key }}
       - name: Show binaries
         run: |
           file out/${{ matrix.abi }}/unbound out/${{ matrix.abi }}/unbound-control out/${{ matrix.abi }}/unbound-anchor out/${{ matrix.abi }}/curl
