@@ -1,7 +1,7 @@
 # Handoff: state of the work, and what is left
 
-Updated 2026-12-16 for the next agent working on this repository. It covers
-the working sessions of 2026-12-02 to 2026-12-16. Read the README for what
+Updated 2026-12-17 for the next agent working on this repository. It covers
+the working sessions of 2026-12-02 to 2026-12-17. Read the README for what
 the module does and `docs/DEVELOPMENT.md` for how it is built and how it
 works; this file is about where things stand.
 
@@ -9,8 +9,8 @@ works; this file is about where things stand.
 
 - **main** has the release commit of **v1.26.3-r4** (PR #39,
   `MODULE_REVISION=4`) and the owner's README fix `0850623`. r4 is
-  released; `CHANGELOG.md` has no `## Unreleased` section until the next
-  change for users. No release is planned; the owner decides when.
+  released. `CHANGELOG.md`'s `## Unreleased` has the fix of item 52 (PR
+  #41). No release is planned; the owner decides when.
 - **Hot install** works on the owner's phone with r4 (2026-12-16): the
   update went in without a reboot and the supervisor is idle (item 50).
 - The latest published release is **v1.26.3-r4** (2026-12-15, the
@@ -25,8 +25,8 @@ works; this file is about where things stand.
 - **Branches:** on the remote, `claude/settings-lock-test-logs` (PR #32),
   `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33 and #35) and
   `claude/minor-items` (PR #37) are fully merged;
-  `claude/affectionate-mccarthy-vhps8n` (PRs #34, #38, #39) also holds the
-  test gaps of item 51.
+  `claude/affectionate-mccarthy-vhps8n` (PRs #34, #38 to #40) holds PR
+  #41, open: items 52 and 53.
 - No scheduled tasks are left running.
 
 ## What was done
@@ -357,21 +357,44 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     BetterBatteryStats: Unbound 23% of the phone's radio wake-ups; Custom
     servers, encrypted, 9.9.9.11 and 1.1.1.1). `dumpsys connmetrics` listed
     the wake-up packets: from port 853, mostly `uid: -1` (no socket any
-    more), again and again to the same closed port at growing intervals,
-    the server sending again. The DoT block (`UNBOUND_DOT`) let through
-    only the exempt uids, and the kernel's last ACK or reset of a closed
-    connection has no socket, so no uid: it was rejected (the chain's
-    REJECT counter: about 2000 packets of 42 bytes on average, bare ACKs
-    and resets, not apps opening connections), so the server never heard
-    it. Both DoT chains and the IPv6 DNS reject (`UNBOUND_DNS6`, its TCP
-    port 53) now let packets without a socket through after the exempt
-    uids (`-m owner ! --socket-exists`); an app's own connection always
-    has its socket. Tried first, and wrong: `tcp-reuse-timeout: 2000` and
-    1 thread doubled the wake-ups (more connections closed), and prefetch
-    and serve-expired counted nothing. `test_ctl.sh` checks the rule's
-    place in all three chains; the emulator checks that Android's
-    iptables holds it in both DoT chains. The most frequent wake-ups in
-    that list were KDE Connect's (port 1716, every 30 s or so), not ours.
+    more), again and again to the same closed port at growing intervals, the
+    server sending again. The DoT block (`UNBOUND_DOT`) let through only the
+    exempt uids, and the kernel's last ACK or reset of a closed connection
+    has no socket, so no uid: it was rejected (the chain's REJECT counter:
+    about 2000 packets of 42 bytes on average, bare ACKs and resets, not
+    apps opening connections), so the server never heard it. Both DoT chains
+    and the IPv6 DNS reject (`UNBOUND_DNS6`, its TCP port 53) now let
+    packets without a socket through after the exempt uids
+    (`-m owner ! --socket-exists`); an app's own connection always has its
+    socket. Tried first, and wrong: `tcp-reuse-timeout: 2000` and 1 thread
+    doubled the wake-ups (more connections closed), and prefetch and
+    serve-expired counted nothing. `test_ctl.sh` checks the rule's place in
+    all three chains; the emulator checks that Android's iptables holds it
+    in the IPv4 DoT chain and the IPv6 DNS reject (its kernel has no IPv6
+    NAT, so the module makes no IPv6 DoT chain there). The most frequent
+    wake-ups in that list were KDE Connect's (port 1716, every 30 s or so),
+    not ours.
+53. **Faster CI** (PR #41, with item 52; about 40 min before). The emulator
+    test no longer waits for the tests: `package` needs only `versions` and
+    `build`, and a release still waits for every job (its publish needs the
+    whole `build.yml`). The tests run as two jobs at once (`test (1)`,
+    `test (2)`): part 1 runs `PART1`'s files with shellcheck and the WebUI
+    test, part 2 every other test file, so a new one is never left out
+    (`run.sh FILE...` and `run.sh --except FILE...`). For that `test_ctl.sh`
+    (35 sections, ~20 min) is now eight files in the old order:
+    `test_ctl.sh` (set-up, lists, status, upstreams, the supervisor's start
+    and health check), `test_ctl_fallback.sh`, `_localnames`, `_daemon`,
+    `_settings`, `_cache`, `_lifecycle` and `_truststore`. The code moved
+    unchanged; 21 helpers that more than one file uses went to `ctl_lib.sh`,
+    with the old header. Four sections in the later files need what the
+    lists section leaves (run alone, 20 of their checks failed);
+    `ctl_fixture` gives every file after `test_ctl.sh` the module set up and
+    one blocklist loaded. The trust anchor section needs the supervisor the
+    settings section leaves running, so they share a file. A supervisor a
+    file leaves running is stopped when it ends. Checked before the push:
+    with both parts running at once (553 s and 695 s here), every section's
+    check count matches the old file's (1264 in all, none failing), and with
+    a fixture that loads no blocklist the same 20 checks fail.
 
 ## What is left
 
@@ -668,8 +691,8 @@ From the session's suggestion lists; none is in the code yet:
 ### Tests
 
 ```sh
-sh tests/run.sh                    # all shell tests, ~13 min (busybox ash if present)
-sh tests/run.sh test_ctl.sh        # one file; test_ctl takes most of the time
+sh tests/run.sh                    # all shell tests, ~21 min (busybox ash if present)
+sh tests/run.sh test_ctl_cache.sh  # the files named; --except FILE... all but them
 node tests/webui/webui.test.cjs    # WebUI (Playwright)
 shellcheck -S warning -s dash -x module/ctl.sh module/lib/*.sh module/service.sh \
     module/action.sh module/uninstall.sh module/customize.sh tests/*.sh \
@@ -697,10 +720,12 @@ the WebUI test passes. Every job passed, the emulator included.
 - `module/` reads `UNBOUND_*` environment variables for timings and paths
   (`UNBOUND_POLL`, `UNBOUND_HEALTH`, `UNBOUND_PROBE_TIMEOUT`,
   `UNBOUND_START_TIMEOUT`, ...); the tests use them to run fast.
-- `test_ctl.sh` copies `module/` at its start, so editing module files
-  while it runs is safe; editing `tests/test_ctl.sh` itself is not.
-- Its supervisors run under `sh` (dash on CI), except in the section
-  "daemon: run by busybox ash, as on the phone".
+- `ctl.sh`'s tests are `test_ctl.sh` and the `test_ctl_*.sh` files after
+  it (item 53), with `ctl_lib.sh` shared. Each copies `module/` at its
+  start, so editing module files while it runs is safe; editing the test
+  file or `ctl_lib.sh` is not (busybox reads a script as it goes).
+- Their supervisors run under `sh` (dash on CI), except in the section
+  "daemon: run by busybox ash, as on the phone" (`test_ctl_daemon.sh`).
   `UNBOUND_TEST_BUSYBOX=/path/to/busybox` runs that section with another
   busybox (a 1.38 build shows the signal bug of item 50). `sh` there is
   mksh, as Android's is, when it is installed.
@@ -714,7 +739,8 @@ the WebUI test passes. Every job passed, the emulator included.
 ### CI and releases
 
 - `ci` (push to any branch but main, manual) calls `build.yml`: versions,
-  test, builds for three ABIs, package, emulator. About 40 min. A merge
+  the tests in two parts, builds for three ABIs, package, emulator; the
+  emulator runs beside the tests (item 53). About 40 min before. A merge
   commit on main gets no run of its own; a release builds and tests main
   again before publishing. Since PR #26: no `pull_request` trigger (a PR
   from a branch here shows the push's checks; a PR from a fork gets no

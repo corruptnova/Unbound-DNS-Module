@@ -28,21 +28,32 @@ key in `keys/` (see `keys/README.md`) and match the sha256 pinned in
 
 ```sh
 sh tests/run.sh                  # every tests/test_*.sh, under BusyBox ash when present
+sh tests/run.sh test_ctl_cache.sh            # only the files named
+sh tests/run.sh --except test_ctl.sh         # all but the files named
 node tests/webui/webui.test.cjs  # the WebUI, in Chromium (Playwright)
 ```
 
-- `tests/test_ctl.sh` (about 10 minutes) runs `ctl.sh` and the supervisor
-  against fakes of Android's tools and the module's binaries in
-  `tests/stubs/`, steered by files in `$STUB_STATE`. One section runs the
-  supervisor under busybox ash, as on the phone; `UNBOUND_TEST_BUSYBOX`
-  names another busybox for it (a busybox 1.38 build, say).
+- `tests/test_ctl*.sh` (about 20 minutes in all; the files can run at the
+  same time) run `ctl.sh` and the supervisor against fakes of Android's
+  tools and the module's binaries in `tests/stubs/`, steered by files in
+  `$STUB_STATE`. They share `tests/ctl_lib.sh`: the set-up, the helpers
+  more than one file uses, and `ctl_fixture`, which starts every file but
+  `test_ctl.sh` from what that file's first sections leave (the module set
+  up, a blocklist loaded). A section that needs more than that belongs in
+  the file of the section that leaves it. One section of
+  `test_ctl_daemon.sh` runs the supervisor under busybox ash, as on the
+  phone; `UNBOUND_TEST_BUSYBOX` names another busybox for it (a busybox
+  1.38 build, say).
 - `tests/test_unbound_live.sh` runs the shipped config with the build
   host's real Unbound (CI's is older than the bundled one).
 - `tests/test_cacheage.sh` checks the cache ageing on Unbound's dump format.
 - `tests/emulator/smoke.sh` runs the built zip on an Android emulator in CI
   with the bundled Unbound.
 - CI also runs shellcheck; see `.github/workflows/build.yml` for the exact
-  command.
+  command. It runs the tests in two jobs at once: part 1 the files in
+  `PART1` (with shellcheck and the WebUI test), part 2 every other file,
+  so a new test file runs there. The emulator test runs beside them, once
+  the zip is built.
 
 ## Releases
 

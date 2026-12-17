@@ -32,8 +32,17 @@ jobs:
           name: versions
           path: versions.env
 
+  # The tests in two parts at once: part 1 runs PART1's files, shellcheck and
+  # the WebUI test; part 2 every other test file, so a new one runs there.
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    env:
+      PART: ${{ matrix.part }}
+      PART1: test_ctl.sh test_ctl_fallback.sh test_ctl_localnames.sh
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
@@ -44,6 +53,7 @@ jobs:
           sudo apt-get install -y -qq busybox toybox mksh shellcheck unbound dnsutils >/dev/null
           sudo systemctl stop unbound || true
       - name: shellcheck
+        if: matrix.part == 1
         run: |
           shellcheck -S warning -x -P scripts scripts/*.sh tests/emulator/smoke.sh
           shellcheck -S warning -s dash -x module/ctl.sh module/lib/*.sh module/service.sh \
@@ -52,17 +62,22 @@ jobs:
       - name: Shell tests (busybox ash)
         # CI=true kept through sudo: the live test fails, not skips, its
         # checks that need the internet's DNS.
-        run: sudo CI="$CI" sh tests/run.sh
+        run: |
+          # $PART1 unquoted: split into its file names.
+          if [ "$PART" = 1 ]; then set -- $PART1; else set -- --except $PART1; fi
+          sudo CI="$CI" sh tests/run.sh "$@"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
+        if: matrix.part == 1
         with:
           node-version: 22
       - name: WebUI test
+        if: matrix.part == 1
         run: |
           npm install --no-save --prefix tests/webui playwright@1.63.0
           npx --prefix tests/webui playwright install --with-deps chromium
           node tests/webui/webui.test.cjs --screenshots webui-screenshots
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
-        if: always()
+        if: always() && matrix.part == 1
         with:
           name: webui-screenshots
           path: webui-screenshots/
@@ -102,8 +117,10 @@ jobs:
           name: build-logs-${{ matrix.abi }}
           path: build/${{ matrix.abi }}/*.log
 
+  # Not after the tests: the emulator runs beside them. A release still waits
+  # for every job, as its publish needs this whole workflow.
   package:
-    needs: [versions, test, build]
+    needs: [versions, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
