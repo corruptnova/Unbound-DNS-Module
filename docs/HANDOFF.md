@@ -430,17 +430,21 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     passes, the other fails; first used by the next release). `run.sh -j N`
     runs N files at once. The install-failure test's `mv` refusing a folder
     over a file is POSIX, now said in its comment.
-55. **Built binaries reused in CI** (PR #44, with item 54). Each build job keys its
-    `out/<abi>` on `scripts/build-inputs.sh` (the sha256 of `versions.env`
-    without `MODULE_REVISION` and comments, `scripts/build.sh`,
-    `scripts/lib.sh`, `src/dropexec.c`, `keys/*.asc`) and the runner image
-    (`$ImageOS`), and restores it from the Actions cache instead of building
-    when the key matches; it saves what it built. Releases (`release.yml`,
-    `check-updates.yml`) pass `fresh: true`: nothing is restored, every
-    binary is built from source. A job that reuses takes seconds instead of
-    about 2¼ min; ccache was weighed and left out (about 1 min, the
-    configure scripts stay). `test_build.sh` checks what changes the key and
-    that releases build afresh.
+55. **Built binaries reused in CI** (PR #44, with item 54). Each build job
+    keys its `out/<abi>` on `scripts/build-inputs.sh` (the sha256 of
+    `versions.env` without `MODULE_REVISION` and comments,
+    `scripts/build.sh`, `scripts/lib.sh`, `src/dropexec.c`, `keys/*.asc`)
+    and the runner image (`$ImageOS`), and restores it from the Actions
+    cache instead of building when the key matches; it saves what it built.
+    Releases (`release.yml`, `check-updates.yml`) pass `fresh: true`:
+    nothing is restored, every binary is built from source. A job that
+    reuses takes seconds instead of about 2¼ min; ccache was weighed and
+    left out (about 1 min, the configure scripts stay). `test_build.sh`
+    checks what changes the key and that releases build afresh. On CI (PR
+    #44): run 50121682197 found nothing, built and saved (18 min); run
+    50125504035, started by hand on the same commit, restored all three in 7
+    to 17 s, the emulator began 47 s in, and the run took 16 min, the
+    emulator (15 min) alone setting the pace.
 
 ## What is left
 
