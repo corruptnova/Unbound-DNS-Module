@@ -123,6 +123,15 @@ _nat_jump() {
     _ipt "$1" -w -t nat -C OUTPUT -j "$NAT_CHAIN" || _ipt "$1" -w -t nat -I OUTPUT -j "$NAT_CHAIN"
 }
 
+# _socketless_return IPT CHAIN: append the RETURN for packets without a
+# socket: the kernel's last ACK or reset of a connection already closed has
+# no uid for the exempt rules to match, and rejected, never reaches the
+# server, which sends again for minutes, each time waking the phone. An
+# app's own connection always has its socket, so nothing else gets by.
+_socketless_return() {
+    _ipt "$1" -w -A "$2" -m owner ! --socket-exists -j RETURN
+}
+
 # _dot_add IPT: (re)build the DoT block and its jump; records dot.IPT when
 # it is in place. Blocking 853 is a hardening extra: it never fails the
 # redirect.
@@ -133,6 +142,7 @@ _dot_add() {
         for _u in $(exempt_uids | awk '!seen[$0]++'); do
             _ipt "$_i" -w -A "$DOT_CHAIN" -m owner --uid-owner "$_u" -j RETURN
         done
+        _socketless_return "$_i" "$DOT_CHAIN"
         _ipt "$_i" -w -A "$DOT_CHAIN" -p tcp --dport 853 -j REJECT --reject-with tcp-reset
         _ipt "$_i" -w -A "$DOT_CHAIN" -p udp --dport 853 -j REJECT
         _chain_close "$_i" filter "$DOT_CHAIN"
@@ -151,6 +161,7 @@ _v6_block_add() {
     for _u in $(exempt_uids | awk '!seen[$0]++'); do
         _ipt ip6tables -w -A "$V6_CHAIN" -m owner --uid-owner "$_u" -j RETURN || return 1
     done
+    _socketless_return ip6tables "$V6_CHAIN"
     _nat64_return ip6tables filter "$V6_CHAIN"
     _ipt ip6tables -w -A "$V6_CHAIN" -p udp --dport 53 -j REJECT || return 1
     _ipt ip6tables -w -A "$V6_CHAIN" -p tcp --dport 53 -j REJECT --reject-with tcp-reset || return 1

@@ -325,6 +325,20 @@ q1="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
 [ "${q1:-0}" -gt "${q0:-0}" ] && ok "Unbound answered ($q0 -> $q1)" || bad "no queries counted ($q0 -> $q1)"
 dot="$(sh_dev "cat /proc/net/tcp /proc/net/tcp6" | awk '$3 ~ /:0355$/ && $8 == 3003' | wc -l)"
 [ "$dot" -gt 0 ] && ok "Unbound has TLS connections to port 853" || bad "no connection to port 853 from Unbound"
+# The kernel's last packets of a closed connection have no socket and pass
+# the port-853 block; else the server sends again and wakes the phone.
+for _f in iptables ip6tables; do
+    # Only where the module built it: no IPv6 NAT, no IPv6 DNS-over-TLS block.
+    if ! sh_dev "test -f /data/adb/unbound/run/dot.$_f"; then
+        echo "note: no $_f DNS-over-TLS block on this kernel; not checked"
+        continue
+    fi
+    _s="$(sh_dev "$_f -w -S UNBOUND_DOT 2>&1")"
+    case "$_s" in
+        *"socket-exists -j RETURN"*) ok "$_f: packets without a socket pass the DNS-over-TLS block" ;;
+        *) bad "$_f: the DNS-over-TLS block has no rule for packets without a socket: $_s" ;;
+    esac
+done
 out="$(ctl settings-apply RESOLVER=recursive)"
 echo "$out" | grep -q '"applied":true' && ok "back to recursive" || bad "back to recursive: $out"
 wait_until 30 "resolves recursively again" resolves www.mozilla.org
@@ -448,6 +462,12 @@ if [ "$v6_off" = 0 ]; then
     wait_until 30 "IPv6 DNS blocked where there is no IPv6 NAT" status_has '"ipv6":"blocked"'
     [ "$(sh_dev "cat /data/adb/unbound/run/redirect.v6")" = blocked ] && ok "run/redirect.v6 says blocked" \
         || bad "run/redirect.v6: $(sh_dev "cat /data/adb/unbound/run/redirect.v6")"
+    # The kernel's last packets of Unbound's closed connections pass it.
+    _s="$(sh_dev "ip6tables -w -S UNBOUND_DNS6 2>&1")"
+    case "$_s" in
+        *"socket-exists -j RETURN"*) ok "ip6tables: packets without a socket pass the IPv6 DNS reject" ;;
+        *) bad "ip6tables: the IPv6 DNS reject has no rule for packets without a socket: $_s" ;;
+    esac
 else
     echo "note: this kernel has IPv6 NAT; the IPv6 block is not checked"
 fi

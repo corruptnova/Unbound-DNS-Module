@@ -1,0 +1,199 @@
+# shellcheck shell=sh
+# Shared by tests/test_ctl*.sh: ctl.sh against fake iptables / settings /
+# unbound / curl (tests/stubs), and the helpers more than one of them uses.
+. "${TESTS_DIR:-$(dirname "$0")}/lib.sh"
+
+MOD="$TMP/module"
+cp -R "$REPO_DIR/module" "$MOD"
+mkdir -p "$MOD/bin"
+cp "$TESTS_DIR"/stubs/bin/* "$MOD/bin/"
+printf 'abi=x86_64\nunbound=1.26.2 openssl=3.5.9\n' > "$MOD/bin/BUILDINFO"
+BASE="Private resolver. Open the WebUI."
+printf 'id=unbound-dns\nversion=v1.26.2-r1\ndescription=%s\nupdateJson=https://example.org/u.json\n' \
+    "$BASE" > "$MOD/module.prop"
+
+export STUB_STATE="$TMP/state"
+export UNBOUND_MODDIR="$MOD" UNBOUND_DATA="$TMP/data" UNBOUND_APPDATA="$TMP/appdata" UNBOUND_USERDATA="$TMP/userdata"
+export UNBOUND_NO_BUSYBOX_REEXEC=1 UNBOUND_POLL=1 UNBOUND_START_TIMEOUT=5 UNBOUND_APPLY_TIMEOUT=10
+export UNBOUND_IF_INET6="$TMP/if_inet6" UNBOUND_CA_BUNDLE="$TMP/ca.pem"
+export UNBOUND_FIB_TRIE="$TMP/fib_trie"
+export UNBOUND_PROC_NET_UDP="$STUB_STATE/proc_net_udp"
+mkdir -p "$TMP/cg/v2" "$TMP/cg/acct"; : > "$TMP/cg/v2/cgroup.procs"; : > "$TMP/cg/acct/cgroup.procs"
+export UNBOUND_CGROUPS="$TMP/cg/v2 $TMP/cg/acct $TMP/cg/missing"
+export PATH="$TESTS_DIR/stubs:$PATH"
+mkdir -p "$STUB_STATE/www" "$STUB_STATE/settings" "$TMP/appdata/com.android.captiveportallogin"
+# The same app for a second user on the phone (its own uid).
+mkdir -p "$TMP/userdata/10/com.android.captiveportallogin"; chown 1010099 "$TMP/userdata/10/com.android.captiveportallogin"
+echo hostname > "$STUB_STATE/settings/private_dns_mode"
+echo dns.example.net > "$STUB_STATE/settings/private_dns_specifier"
+echo "fake" > "$TMP/ca.pem"
+printf '00000000000000000000000000000001 01 80 10 80       lo\n' > "$TMP/if_inet6"
+cat > "$TMP/fib_trie" <<'EOF'
+Main:
+  +-- 0.0.0.0/0 3 0 5
+     +-- 192.168.1.0/24 2 0 2
+        |-- 192.168.1.0
+           /32 link BROADCAST
+           /24 link UNICAST
+        |-- 192.168.1.23
+           /32 host LOCAL
+        |-- 192.168.1.255
+           /32 link BROADCAST
+EOF
+
+ctl() { sh "$MOD/ctl.sh" "$@"; }
+# wake: what ctl.sh does after a change: the supervisor looks at once.
+wake() { ( . "$MOD/lib/common.sh"; wake_daemon ); }
+# supervisors: how many supervisors (ctl.sh daemon) of this test run. Their
+# forks (Unbound's keeper; with busybox, a sleep) keep their command line:
+# one whose parent is a supervisor is not counted, nor one gone meanwhile.
+supervisors() {
+    _sp=" "
+    for _c in /proc/[0-9]*/cmdline; do
+        case "$(tr '\0' ' ' 2>/dev/null < "$_c")" in
+            *"$MOD/ctl.sh daemon "*) _c="${_c#/proc/}"; _sp="$_sp${_c%/cmdline} " ;;
+        esac
+    done
+    _sn=0
+    for _c in $_sp; do
+        _pp="$(awk '{ sub(/.*\) /, ""); print $2 }' "/proc/$_c/stat" 2>/dev/null)"
+        [ -n "$_pp" ] || continue                   # ended meanwhile
+        case "$_sp" in *" $_pp "*) ;; *) _sn=$((_sn + 1)) ;; esac
+    done
+    echo "$_sn"
+}
+D="$UNBOUND_DATA"
+nat() { cat "$STUB_STATE/$1/nat/$2" 2>/dev/null; }
+
+# wait_for SECONDS CMD...: poll until CMD succeeds.
+wait_for() {
+    _s="$1"; shift; _i=0
+    while [ "$_i" -lt "$((_s * 5))" ]; do "$@" && return 0; sleep 0.2; _i=$((_i + 1)); done
+    return 1
+}
+jump_present() { grep -qx -- '-j UNBOUND_DNS' "$STUB_STATE/iptables/nat/OUTPUT" 2>/dev/null; }
+jump_absent() { ! jump_present; }
+# lock_holder NAME: a live holder of run/NAME.lock until release_holder (at
+# most 120 s): a test releases it when it has seen what it waits for, never
+# on a timer. It takes the lock as the module does (mkdir, never -p: the
+# daemon may hold it for a moment, and must not lose it; then the pid file
+# with noclobber, as some mkdirs say they made a folder another just made),
+# and is the holder once its pid is in the lock.
+lock_holder() {
+    rm -f "$D/run/$1.release"
+    sh -c 'l="$1/run/$2.lock"; i=0
+           until mkdir "$l" 2>/dev/null && ( set -C; echo $$ > "$l/pid" ) 2>/dev/null; do
+               p="$(cat "$l/pid" 2>/dev/null)"; [ -z "$p" ] || [ -d "/proc/$p" ] || rm -rf "$l"
+               sleep 0.1; i=$((i+1)); [ $i -lt 300 ] || exit 1
+           done
+           i=0
+           while [ ! -f "$1/run/$2.release" ] && [ $i -lt 600 ]; do sleep 0.2; i=$((i+1)); done
+           rm -rf "$l" "$1/run/$2.release"' ctl.sh "$D" "$1" & _holder=$!
+    wait_for 35 holds_lock "$1"
+}
+holds_lock() { [ "$(cat "$D/run/$1.lock/pid" 2>/dev/null)" = "$_holder" ]; }
+release_holder() { touch "$D/run/$1.release"; wait "$_holder"; }
+# fail_context: printed after each of the first failures (lib.sh's fail):
+# the module log's last lines and the last calls the stubs saw.
+fail_context() {
+    [ -s "$D/log/module.log" ] && tail -n 12 "$D/log/module.log" | sed 's/^/    log  | /'
+    [ -s "$STUB_STATE/calls.log" ] && tail -n 8 "$STUB_STATE/calls.log" | sed 's/^/    call | /'
+    return 0
+}
+# What the root manager's module list shows: module.prop's description.
+desc() { sed -n 's/^description=//p' "$MOD/module.prop"; }
+desc_is() { [ "$(desc)" = "$1" ]; }
+# wait_desc SECONDS TEXT DESCRIPTION: the status in front of the description.
+wait_desc() {
+    wait_for "$1" desc_is "[$2] $BASE" && pass || fail "$3 (module list shows: $(desc))"
+}
+# blocked_now: what the status says about the blocklist (small counts).
+blocked_now() {
+    case "$(cat "$D/blocklist.count")" in
+        0) echo "No blocklist" ;; 1) echo "1 domain blocked" ;; *) echo "$(cat "$D/blocklist.count") domains blocked" ;;
+    esac
+}
+RUNNING="Running · Recursive (on this phone)"
+
+# A supervisor, Unbound or test Unbound a file leaves running is stopped when
+# it ends, before its folder goes.
+trap 'ctl stop >/dev/null 2>&1; rm -rf "$TMP"' EXIT
+
+# ctl_fixture: what test_ctl.sh's first sections leave for the sections in
+# the other files: the module set up, and a blocklist downloaded and loaded
+# (one list, as the lists section leaves it, and a local file).
+ctl_fixture() {
+    ctl setup >/dev/null 2>&1 || fail "fixture: setup"
+    printf '||example.org^\n@@||safe.example.org^\n' > "$STUB_STATE/www/abp.txt"
+    ctl list-add "https://lists.example/abp.txt" >/dev/null || fail "fixture: a list added"
+    ctl update-lists >/dev/null 2>&1 || fail "fixture: the list downloaded"
+    mkdir -p "$D/lists/local"; printf 'local-block.example\n' > "$D/lists/local/mine.txt"
+    ctl rebuild >/dev/null 2>&1 || fail "fixture: the blocklist built"
+}
+
+# new_log_has TEXT / new_log_count TEXT: in the module log since line $log_mark.
+new_log_has() { tail -n +"$((log_mark + 1))" "$D/log/module.log" | grep -q "$1"; }
+new_log_count() { tail -n +"$((log_mark + 1))" "$D/log/module.log" | grep -c "$1"; }
+# calls_mark: where the stubs' call log is now; calls_after MARK: the calls since.
+calls_mark() { wc -l < "$STUB_STATE/calls.log"; }
+calls_after() { tail -n "+$(( $1 + 1 ))" "$STUB_STATE/calls.log"; }
+# reloads_since MARK: Unbound's reloads and restarts since MARK.
+reloads_since() { calls_after "$1" | grep -c '^unbound-control \(reload\|reload_keep_cache\|stop\)$'; }
+# daemon_gone: the supervisor has ended (its pid file gone).
+daemon_gone() { ! [ -f "$D/run/daemon.pid" ]; }
+# socketless_ok FILE: in our chain FILE, packets without a socket (the
+# kernel's last ACK or reset of a connection already closed: no uid to
+# match) are let through after the exempt uids and before any reject. Else
+# the server never hears them, sends again for minutes, and each one can
+# wake the phone (seen: Unbound's closed DNS-over-TLS connections).
+socketless_ok() {
+    awk '/--uid-owner/ { u = NR } $0 == "-m owner ! --socket-exists -j RETURN" { s = NR } /REJECT/ && !j { j = NR }
+        END { if (u && s > u && s < j) print "ok"; else print "uids to " u ", socketless at " s ", rejects from " j }' "$1"
+}
+# stub_counts QUERIES HITS: the statistics the fake Unbound reports.
+stub_counts() { echo "$1" > "$STUB_STATE/ub.queries"; echo "$2" > "$STUB_STATE/ub.hits"; }
+# test_ub: the test Unbound (port 5336, no control or blocklist) runs.
+test_ub() { pgrep -f "unbound -d -c $D/test\\.conf" >/dev/null; }
+
+# The health check (UNBOUND_HEALTH=1). counts MISS SERVFAIL sets Unbound's
+# (cumulative) counts of lookups that needed the network and of SERVFAIL
+# answers, both at once; the probe's answer is in $STUB_STATE/probe ("none":
+# no answer).
+counts() {
+    printf '%s %s\n' "$1" "$2" > "$STUB_STATE/ub.health.new"
+    mv -f "$STUB_STATE/ub.health.new" "$STUB_STATE/ub.health"
+}
+probes() { grep -c '^dropexec probe ' "$STUB_STATE/calls.log"; }
+bypassed() { ctl status | grep -q '"bypassed":true'; }
+not_bypassed() { ctl status | grep -q '"bypassed":false,"health_error":""'; }
+snapshots() { grep -c '^unbound-control stats$' "$STUB_STATE/calls.log"; }
+health_daemon() {
+    ctl stop >/dev/null
+    log_mark="$(wc -l < "$D/log/module.log")"
+    _sn="$(snapshots)"
+    sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+    wait_for 10 jump_present || fail "redirect after starting the supervisor"
+    # Its first statistics snapshot zeroes the counters: set them after it.
+    wait_for 10 sh -c "[ \$(grep -c '^unbound-control stats\$' '$STUB_STATE/calls.log') -gt $_sn ]" \
+        || fail "first statistics snapshot"
+}
+
+# The network DNS fallback: netdns, the network's servers Unbound forwards to.
+netdns() { ctl status | sed -n 's/.*"network_dns":"\([^"]*\)".*/\1/p'; }
+# In it once Unbound answered through the network's servers (run/netdns is
+# written just before the switch).
+in_fallback() { ctl status | grep -q '"health_error":"[^"]*so the network.s DNS servers answer[^"]*","network_dns":"[^"]'; }
+# in_net: Unbound forwards the root to the network's servers.
+in_net() { [ "$(cat "$STUB_STATE/ub.forward" 2>/dev/null)" = "+i . 10.0.2.3 10.0.2.4" ]; }
+# into_fallback: a new supervisor; Unbound fails, the network's servers answer.
+into_fallback() {
+    printf ' /10.0.2.3,/10.0.2.4 ' > "$STUB_STATE/dns-servers"
+    health_daemon
+    echo none > "$STUB_STATE/probe"; counts 10 10
+    wait_for 10 in_fallback || fail "into the fallback (log: $(tail -n 3 "$D/log/module.log"))"
+}
+# queries_now: the lookups the status counts.
+queries_now() { ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p'; }
+# new_ub: Unbound started again since $_ub (its pid then, set by the caller).
+# shellcheck disable=SC2154
+new_ub() { _nu="$(cat "$STUB_STATE/unbound.pid" 2>/dev/null)"; [ -n "$_nu" ] && [ "$_nu" != "$_ub" ]; }
