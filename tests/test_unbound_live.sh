@@ -374,7 +374,7 @@ EOT
     cp "$TMP/custom.keep" "$T/custom.conf"; restart_ub
     kill "$TLSU"; wait "$TLSU" 2>/dev/null
 else
-    echo "note: no openssl; the DNS-over-TLS bundle reload check is skipped"
+    echo "note: no openssl; the DNS-over-TLS bundle check (read at a restart) is skipped"
 fi
 
 # The supervisor's health probe (dropexec probe) against a real Unbound.

@@ -100,7 +100,7 @@ kill -9 "$(cat "$STUB_STATE/unbound.pid")"
 { wait_for 15 new_log_has "unbound: running" && wait_for 10 jump_present; } || fail "crash: back"
 assert_eq "crash: the last save loaded" 5 "$(cat "$STUB_STATE/ub.cached")"
 # Unchanged since the last save: not written again.
-_t1="$(stat -c %Y "$D/run/cache.dump")"; sleep 5
+_t1="$(stat -c %Y "$D/run/cache.dump")"; sleep 5; passes 1
 assert_eq "periodic save skipped when nothing changed" "$_t1" "$(stat -c %Y "$D/run/cache.dump")"
 # A stop whose save takes long: the SIGTERM sent after 3 s (stop_daemon)
 # does not start the supervisor's cleanup over, so the cache is saved once.
@@ -216,6 +216,7 @@ echo 4 > "$STUB_STATE/ub.cached"; restart_wait
 ub_warn; ctl stop >/dev/null
 [ ! -e "$D/run/cache.dump" ] && pass || fail "spoofing: the stop's save deletes the saved cache"
 assert_eq "spoofing: logged" 1 "$(warn_count)"
+new_log_has "spoofing attempt; the saved copy is deleted too" && pass || fail "spoofing: the line says the saved copy went"
 case "$(cat "$D/run/unwanted.last" 2>/dev/null)" in ''|*[!0-9]*) fail "spoofing: the time kept" ;; *) pass ;; esac
 # Once: the same line is not found again.
 cache_up; ctl stop >/dev/null
@@ -236,6 +237,16 @@ echo 999999 > "$D/run/unwanted.pos"; : > "$D/log/unbound.log"; ub_warn
 cache_up
 [ ! -e "$D/run/cache.dump" ] && pass || fail "spoofing: a shrunk log: deleted"
 assert_eq "spoofing: a shrunk log: logged" 3 "$(warn_count)"
+# A position that is no number (the file damaged): scanned from the start.
+ctl stop >/dev/null; cache_up; ctl stop >/dev/null
+[ -e "$D/run/cache.dump" ] && pass || fail "spoofing: a damaged position: a saved cache first"
+echo 12ab > "$D/run/unwanted.pos"; : > "$D/log/unbound.log"; ub_warn
+_ul_i="$(stat -c %i "$D/run/unwanted.last")"
+cache_up
+[ "$(stat -c %i "$D/run/unwanted.last")" != "$_ul_i" ] && pass || fail "spoofing: the time replaced whole, never half-written"
+[ ! -e "$D/run/cache.dump" ] && pass || fail "spoofing: a damaged position: deleted"
+assert_eq "spoofing: a damaged position: logged" 4 "$(warn_count)"
+case "$(cat "$D/run/unwanted.pos" 2>/dev/null)" in ''|*[!0-9]*) fail "spoofing: a damaged position: a number again" ;; *) pass ;; esac
 # A half-written warning waits for its newline.
 ctl stop >/dev/null; cache_up
 echo 4 > "$STUB_STATE/ub.cached"; restart_wait
@@ -245,7 +256,7 @@ restart_wait
 printf 'eshold (10000000) you may be under attack. defensive action: clearing the cache\n' >> "$D/log/unbound.log"
 ctl stop >/dev/null
 [ ! -e "$D/run/cache.dump" ] && pass || fail "spoofing: half a warning, then whole: deleted"
-assert_eq "spoofing: half a warning: logged" 4 "$(warn_count)"
+assert_eq "spoofing: half a warning: logged" 5 "$(warn_count)"
 # Lines rotated away are still found: the log is replaced in one step, the
 # warning last, so no maintenance pass comes between.
 cache_up; echo 4 > "$STUB_STATE/ub.cached"; ctl stop >/dev/null
@@ -261,7 +272,7 @@ UNBOUND_POLL=1 UNBOUND_MAINT=2 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 mv -f "$D/log/unbound.log.new" "$D/log/unbound.log"
 wait_for 10 test -f "$D/log/unbound.log.1" && pass || fail "spoofing: rotation: log rotated"
 wait_for 10 test ! -e "$D/run/cache.dump" && pass || fail "spoofing: rotated lines: saved cache deleted"
-assert_eq "spoofing: rotated lines: logged" 5 "$(warn_count)"
+assert_eq "spoofing: rotated lines: logged" 6 "$(warn_count)"
 # A scan that cannot take its lock is not "nothing found": a start does not
 # load the saved cache unscanned, and a rotation waits for the next pass.
 ctl stop >/dev/null 2>&1
@@ -278,6 +289,23 @@ wait_for 10 jump_present || fail "spoofing: busy: up"
 new_log_has "cache: [0-9]* answers kept" && fail "spoofing: busy: no load unscanned" || pass
 [ -e "$D/run/cache.dump" ] && pass || fail "spoofing: busy: the saved cache stays"
 ctl stop >/dev/null 2>&1
+# Busy with no saved cache: nothing is said about loading one.
+rm -f "$D/run/cache.dump"; : > "$D/log/unbound.log"
+lock_holder unwanted
+log_mark="$(wc -l < "$D/log/module.log")"
+sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 40 jump_present || fail "spoofing: busy, nothing saved: up"
+release_holder unwanted
+new_log_has "the saved cache is not loaded" && fail "spoofing: busy, nothing saved: no word on loading it" || pass
+ctl stop >/dev/null 2>&1
+# Keeping the cache off: no saved copy to delete, and the line says none.
+ctl settings-apply CACHE_KEEP=0 >/dev/null
+rm -f "$D/run/cache.dump"; ub_warn
+log_mark="$(wc -l < "$D/log/module.log")"
+cache_up; ctl stop >/dev/null 2>&1
+new_log_has "emptied its cache after a flood of unwanted replies, a sign of a spoofing attempt" && pass || fail "spoofing: keep off: the flood logged"
+new_log_has "saved copy is deleted" && fail "spoofing: keep off: no saved copy said to go" || pass
+ctl settings-apply CACHE_KEEP=1 >/dev/null
 # A log over 512 KiB is not rotated while the scan cannot have its lock.
 rm -f "$D/log/unbound.log" "$D/log/unbound.log.1" "$D/run/unwanted.pos"; : > "$D/log/unbound.log"
 UNBOUND_POLL=1 UNBOUND_MAINT=2 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
@@ -315,7 +343,7 @@ rm -f "$D/log/unbound.log" "$D/log/unbound.log.1" "$D/run/unwanted.pos"
 # The troubleshooting report.
 assert_contains "diag: spoofing defence" "spoofing defence: Unbound emptied its cache after a flood of unwanted replies" "$(ctl diag)"
 ctl stop >/dev/null 2>&1
-rm -f "$D/log/unbound.log" "$D/log/unbound.log.1"
+rm -f "$D/log/unbound.log" "$D/log/unbound.log.1" "$D/run/unwanted.pos" "$D/run/unwanted.last"
 # Left over from saves cut short (the phone shut down): gone when the
 # supervisor starts; one a live process is writing stays.
 sh -c 'exit 0' & _dead=$!; wait "$_dead"

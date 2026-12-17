@@ -48,7 +48,7 @@ rm -f "$STUB_STATE/start-delay"
 assert_eq "module list stays at running during a restart" "" "$seen"
 wait_for 10 jump_present
 ino="$(stat -c %i "$MOD/module.prop")"
-wake; sleep 1; wake; sleep 1
+wake; sleep 1; wake; sleep 1; passes 1
 assert_eq "module.prop not rewritten while nothing changes" "$ino" "$(stat -c %i "$MOD/module.prop")"
 ctl stop >/dev/null
 assert_eq "module list: stopped" "[Stopped · Apps use the network's DNS] $BASE" "$(desc)"
@@ -77,7 +77,7 @@ assert_eq "held off: what is posted" \
 grep -q '^dropexec run 2000 2000 - [^ ]*/cmd notification post ' "$STUB_STATE/calls.log" && pass \
     || fail "posted as the shell user (2000), through cmd"
 new_log_has "notify: Blocking is off on this network" && pass || fail "post logged"
-sleep 4
+sleep 4; passes 1
 assert_eq "posted once while it lasts" "$((n0 + 1))" "$(posts)"
 # Over; the same kind again within 6 hours is not posted again.
 echo 3 > "$STUB_STATE/probe"
@@ -85,7 +85,7 @@ wait_for 10 jump_present
 wait_for 10 not_bypassed || fail "resolves again (notifications)"
 echo none > "$STUB_STATE/probe"; counts 30 30
 wait_for 10 bypassed || fail "held off again (notifications)"
-sleep 5
+sleep 5; passes 1
 assert_eq "the same kind not posted again within 6 hours" "$((n0 + 1))" "$(posts)"
 # Another kind is: DNS fails with falling back off.
 ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
@@ -123,7 +123,7 @@ assert_contains "setting kept" '"NOTIFY":"0"' "$(ctl settings | grep -o '"settin
 n1="$(posts)"
 ctl block-add too-big.example >/dev/null 2>&1
 wait_for 10 jump_present
-sleep 5
+sleep 5; passes 1
 assert_eq "nothing posted with notifications off" "$n1" "$(posts)"
 # Turned on while the problem lasts: posted then. A blocklist that did not
 # load: its report is what is posted.
@@ -151,7 +151,7 @@ health_daemon
 n1="$(posts)"
 echo none > "$STUB_STATE/probe"; counts 10 10
 wait_for 10 posted_more "$n1" && pass || fail "a post was tried"
-sleep 4
+sleep 4; passes 1
 assert_eq "a refused post is not tried again while it lasts" "$((n1 + 1))" "$(posts)"
 new_log_has "notify: could not post: Blocking is off on this network" && pass || fail "refused post logged"
 rm -f "$STUB_STATE/cmd.fail"; echo 3 > "$STUB_STATE/probe"
@@ -182,7 +182,7 @@ assert_eq "and keeps it while it keeps failing" "$f1" "$(failing_of "$lid")"
 n1="$(posts)"
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present
-sleep 5
+sleep 5; passes 1
 assert_eq "lists failing for less than a day: not posted" "$n1" "$(posts)"
 ctl stop >/dev/null
 # For a day (0 seconds here): posted.
@@ -294,7 +294,7 @@ echo 1000 > "$STUB_STATE/start-fails"; kill "$(cat "$D/run/unbound.pid")"
 wait_for 10 eval 'ctl status | grep -q "\"running\":false"' || fail "fail closed: Unbound down"
 jump_present && pass || fail "fail closed: redirect kept while Unbound is down"
 wait_for 5 new_log_has 'redirect: kept while Unbound is not running (falling back is off)' && pass || fail "fail closed: logged"
-sleep 3                                                     # a pass a second here, each with a failed start
+sleep 3; passes 1                                                     # a pass a second here, each with a failed start
 assert_eq "fail closed: logged once over several passes" 1 "$(new_log_count 'redirect: kept while Unbound is not running')"
 iptables -w -t nat -D OUTPUT -j UNBOUND_DNS                 # another app removed it
 wait_for 5 jump_present && pass || fail "fail closed: put back while Unbound is down"
@@ -313,7 +313,7 @@ log_mark="$(wc -l < "$D/log/module.log")"; _m="$(calls_mark)"
 echo 1000 > "$STUB_STATE/start-fails"; kill "$(cat "$D/run/unbound.pid")"
 wait_for 10 eval 'ctl status | grep -q "\"running\":false"' || fail "fail closed: second outage: Unbound down"
 wait_for 5 new_log_has 'redirect: kept while Unbound is not running' && pass || fail "fail closed: second outage: logged again"
-sleep 3
+sleep 3; passes 1
 jump_present && pass || fail "fail closed: second outage: redirect kept"
 assert_eq "fail closed: second outage: redirect never removed" "" \
     "$(calls_after "$_m" | grep -- '-t nat -D OUTPUT -j UNBOUND_DNS')"

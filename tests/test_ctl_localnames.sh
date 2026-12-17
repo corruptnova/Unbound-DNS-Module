@@ -98,7 +98,7 @@ lifted_all && pass || fail "local names: new servers: Unbound's own zones still 
 assert_eq "local names: no reload or restart for any network change" 0 "$(reloads_since "$_m0")"
 # The same network: not read again (no process on a pass for it).
 sleep 3
-_m="$(calls_mark)"; sleep 3
+_m="$(calls_mark)"; sleep 3; passes 1
 calls_after "$_m" | grep -q '^dumpsys' && fail "local names: the network not read again while the addresses stay" || pass
 # Unbound exits in the middle of a change: nothing more is asked of it, so
 # its restart is not held up, and the next one gets every zone.
@@ -283,7 +283,7 @@ for _n in arpa 'x;y' a.b.c.d.e; do echo '3 1' > "$STUB_STATE/prove.$_n"; done
 _m="$(calls_mark)"
 echo 101 > "$STUB_STATE/default-network"; echo 'com,google.com arpa x;y a.b.c.d.e Lan' > "$STUB_STATE/domains"; fp_change
 wait_for 10 eval '[ "$(calls_after "$_m" | grep -c "^dropexec prove ")" -ge 2 ]' || fail "announced: asked about"
-sleep 3
+sleep 3; passes 1
 zones_are 192.168.2.1 && pass || fail "announced com, google.com, arpa, x;y, a.b.c.d.e: none forwarded ($(zones_now | grep -v 'arpa' | tr '\n' '|'))"
 assert_eq "announced: only plain names, not arpa nor local already, asked about, once" "com google.com" "$(proved_since)"
 echo '3 1' > "$STUB_STATE/prove.fritz.box"
@@ -302,7 +302,7 @@ wait_for 10 eval '[ "$(proves fritz.box)" -gt "$_p" ] && zones_are 192.168.2.1' 
 # The answer is kept for the network: new addresses on it do not ask again;
 # another network does.
 _p="$(proves fritz.box)"; echo '3 1' > "$STUB_STATE/prove.fritz.box"
-fp_change; sleep 3
+fp_change; sleep 3; passes 1
 assert_eq "announced: the same network, new addresses: not asked again" "$_p" "$(proves fritz.box)"
 zones_are 192.168.2.1 && pass || fail "announced: the same network: still not forwarded"
 ln_extra=fritz.box.
@@ -329,7 +329,7 @@ wait_for 10 eval 'new_log_has "local names: asking 192\.168\.2\.1 for .*fritz\.b
 _m="$(calls_mark)"; ln_extra=""
 assert_contains "announced, DNSSEC off: applied" '"applied":true' "$(ctl settings-apply DNSSEC=0)"
 wait_for 10 zones_are 192.168.2.1 && pass || fail "announced, DNSSEC off: not forwarded"
-echo 105 > "$STUB_STATE/default-network"; fp_change; sleep 3
+echo 105 > "$STUB_STATE/default-network"; fp_change; sleep 3; passes 1
 assert_eq "announced, DNSSEC off: nothing asked about" "" "$(proved_since)"
 zones_are 192.168.2.1 && pass || fail "announced, DNSSEC off: the fixed names still forwarded"
 ln_extra=fritz.box.; log_mark="$(wc -l < "$D/log/module.log")"
@@ -368,7 +368,7 @@ for _n in lan home.arpa internal home localdomain fritz.box; do
     assert_contains "rebind: $_n may answer with local addresses" "private-domain: \"$_n\"" "$_o"
 done
 wait_for 10 zones_are 192.168.2.1 || fail "rebind: forwarded again after the reload"
-sleep 2
+sleep 2; passes 1
 assert_eq "rebind on: one reload, the setting's" 1 "$(reloads_since "$_m")"
 # A domain options.conf does not have yet: written, and Unbound reloaded
 # once for it.
@@ -377,7 +377,7 @@ _m="$(calls_mark)"; ln_extra=speedport.ip.
 echo 106 > "$STUB_STATE/default-network"; echo speedport.ip > "$STUB_STATE/domains"; fp_change
 wait_for 10 eval 'grep -qF "private-domain: \"speedport.ip\"" "$D/options.conf" && zones_are 192.168.2.1 && lifted_all' && pass \
     || fail "rebind: the network's domain may answer with local addresses, and is forwarded"
-sleep 3
+sleep 3; passes 1
 assert_eq "rebind: Unbound reloaded once for it, keeping its cache" "unbound-control reload_keep_cache" \
     "$(calls_after "$_m" | grep '^unbound-control \(reload\|reload_keep_cache\|stop\)$')"
 assert_eq "rebind: asked about once" "speedport.ip" "$(proved_since)"
@@ -407,7 +407,7 @@ wait_for 10 zones_are 192.168.2.1 || fail "rebind off: forwarded"
 export UNBOUND_MAINT=2
 ln_daemon
 wait_for 10 zones_are 192.168.2.1 || fail "maintenance: forwarded"
-_p="$(proves speedport.ip)"; _m="$(calls_mark)"; sleep 5
+_p="$(proves speedport.ip)"; _m="$(calls_mark)"; sleep 5; passes 1
 assert_eq "maintenance: the network's domain not asked about again" "$_p" "$(proves speedport.ip)"
 [ "$(calls_after "$_m" | grep -c '^dumpsys')" -ge 2 ] && pass || fail "maintenance: the network read again"
 echo CELLULAR > "$STUB_STATE/transport"
@@ -416,7 +416,7 @@ rm -f "$STUB_STATE/transport"
 wait_for 6 zones_are 192.168.2.1 || fail "maintenance: back on Wi-Fi"
 ctl settings-apply LOCAL_NAMES=0 >/dev/null
 wait_for 6 no_zones || fail "maintenance: off"
-sleep 1; _m="$(calls_mark)"; sleep 5
+sleep 1; _m="$(calls_mark)"; sleep 5; passes 1
 calls_after "$_m" | grep -q '^dumpsys' && fail "maintenance: off, the network is not read" || pass
 ctl settings-apply LOCAL_NAMES=1 >/dev/null
 wait_for 6 zones_are 192.168.2.1 || fail "maintenance: on again"
@@ -440,7 +440,7 @@ echo fritz.box > "$STUB_STATE/domains"; echo 107 > "$STUB_STATE/default-network"
 into_fallback
 wait_for 10 zones_are 10.0.2.3 10.0.2.4 && pass || fail "fallback: the announced domain not forwarded in it"
 _m="$(calls_mark)"
-echo 108 > "$STUB_STATE/default-network"; fp_change; sleep 3
+echo 108 > "$STUB_STATE/default-network"; fp_change; sleep 3; passes 1
 in_fallback && pass || fail "fallback: still in it on the next network"
 assert_eq "fallback: nothing asked about in it" "" "$(proved_since)"
 echo 3 > "$STUB_STATE/probe"; ctl redirect on >/dev/null
@@ -458,7 +458,7 @@ echo none > "$STUB_STATE/probe"; counts 10 10
 wait_for 10 eval '[ -s "$D/run/health.error" ]' || fail "cannot resolve, no fallback (log: $(tail -n 3 "$D/log/module.log"))"
 _m="$(calls_mark)"; fp_change
 wait_for 10 eval 'calls_after "$_m" | grep -q "^dumpsys"' || fail "cannot resolve: the same network looked at"
-sleep 2
+sleep 2; passes 1
 zones_are 10.0.2.3 10.0.2.4 && pass \
     || fail "cannot resolve: the domain proven before stays forwarded ($(zones_now | grep -v arpa | tr '\n' '|'))"
 _m="$(calls_mark)"; ln_extra=""

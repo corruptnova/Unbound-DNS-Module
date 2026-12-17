@@ -22,7 +22,7 @@ assert_contains "fallback: not held off" '"bypassed":false' "$(ctl status)"
 assert_contains "fallback: says why" "so the network's DNS servers answer. Blocking still works, but DNSSEC is off" "$(ctl status)"
 new_log_has "health: switched to the network's DNS servers (10.0.2.3 10.0.2.4)" && pass || fail "fallback: logged"
 wait_desc 5 "⚠ Network DNS fallback · Unbound cannot resolve here · $(blocked_now | sed 's/ blocked$/ still blocked/')" "module list: network DNS fallback"
-sleep 3
+sleep 3; passes 1
 grep -q '^dropexec probe .* 5336 ' "$STUB_STATE/calls.log" && pass || fail "fallback: checks ask the test Unbound"
 assert_eq "fallback: switched once across checks" 1 "$(grep -c "health: switched to the network's DNS servers" "$D/log/module.log")"
 assert_eq "fallback: redirect on says so" "redirect: on, network DNS fallback (Unbound cannot resolve here)" "$(ctl redirect on)"
