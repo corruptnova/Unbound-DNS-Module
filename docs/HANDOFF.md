@@ -394,7 +394,9 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     file leaves running is stopped when it ends. Checked before the push:
     with both parts running at once (553 s and 695 s here), every section's
     check count matches the old file's (1264 in all, none failing), and with
-    a fixture that loads no blocklist the same 20 checks fail.
+    a fixture that loads no blocklist the same 20 checks fail. CI (run
+    50042680349): 18 min; test (1) 13 min, test (2) 12 min, the emulator 15
+    min from 3½ min in; the same counts.
 
 ## What is left
 
@@ -702,13 +704,15 @@ shellcheck -S warning -s dash -x module/ctl.sh module/lib/*.sh module/service.sh
 shellcheck -S warning -x -P scripts scripts/*.sh tests/emulator/smoke.sh
 ```
 
-Counts on CI (r4's release run 49640010271, 2026-12-15): blocklist 21,
-build 7, cacheage 8, ctl 1254, dropexec 88, install 39, netcheck 61,
-signatures 10, live Unbound 79 (fewer where loopback has no `::1`), and
-the WebUI test passes. Every job passed, the emulator included.
+Counts on CI (run 50042680349, 2026-12-17, PR #41): blocklist 21, build 7,
+cacheage 8, ctl 1264 (`test_ctl.sh` 376, fallback 88, localnames 134,
+daemon 140, settings 205, cache 187, lifecycle 63, truststore 71),
+dropexec 88, install 39, netcheck 61, signatures 10, live Unbound 79
+(fewer where loopback has no `::1`), and the WebUI test passes. Every job
+passed, the emulator included.
 
 - The shell tests expect root (CI runs them with `sudo`). As another user
-  about 39 `test_ctl.sh` checks fail on file owners (Unbound's uid 3003)
+  about 39 `test_ctl*.sh` checks fail on file owners (Unbound's uid 3003)
   and on the supervisor starting; compare against a run of the old code
   rather than reading those as new failures.
 
@@ -730,7 +734,7 @@ the WebUI test passes. Every job passed, the emulator included.
   busybox (a 1.38 build shows the signal bug of item 50). `sh` there is
   mksh, as Android's is, when it is installed.
 - The Android emulator smoke test (`tests/emulator/smoke.sh`) runs only in
-  CI (`build.yml`, job `emulator`, ~25 min). It runs under
+  CI (`build.yml`, job `emulator`, ~15 min). It runs under
   `set -uo pipefail`: `grep -c` exits 1 on a zero count, so compare counts
   as text, not via the exit status.
 - Fix bugs test-first: write the check, watch it fail on the old code for
@@ -740,7 +744,8 @@ the WebUI test passes. Every job passed, the emulator included.
 
 - `ci` (push to any branch but main, manual) calls `build.yml`: versions,
   the tests in two parts, builds for three ABIs, package, emulator; the
-  emulator runs beside the tests (item 53). About 40 min before. A merge
+  emulator runs beside the tests (item 53). About 18 min (test parts 13
+  and 12 min, emulator 15 min from 3½ min in); 40 min before. A merge
   commit on main gets no run of its own; a release builds and tests main
   again before publishing. Since PR #26: no `pull_request` trigger (a PR
   from a branch here shows the push's checks; a PR from a fork gets no
