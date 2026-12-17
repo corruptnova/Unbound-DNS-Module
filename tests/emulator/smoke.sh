@@ -325,6 +325,15 @@ q1="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
 [ "${q1:-0}" -gt "${q0:-0}" ] && ok "Unbound answered ($q0 -> $q1)" || bad "no queries counted ($q0 -> $q1)"
 dot="$(sh_dev "cat /proc/net/tcp /proc/net/tcp6" | awk '$3 ~ /:0355$/ && $8 == 3003' | wc -l)"
 [ "$dot" -gt 0 ] && ok "Unbound has TLS connections to port 853" || bad "no connection to port 853 from Unbound"
+# The kernel's last packets of a closed connection have no socket and pass
+# the port-853 block; else the server sends again and wakes the phone.
+for _f in iptables ip6tables; do
+    _s="$(sh_dev "$_f -w -S UNBOUND_DOT 2>&1")"
+    case "$_s" in
+        *"socket-exists -j RETURN"*) ok "$_f: packets without a socket pass the DNS-over-TLS block" ;;
+        *) bad "$_f: the DNS-over-TLS block has no rule for packets without a socket: $_s" ;;
+    esac
+done
 out="$(ctl settings-apply RESOLVER=recursive)"
 echo "$out" | grep -q '"applied":true' && ok "back to recursive" || bad "back to recursive: $out"
 wait_until 30 "resolves recursively again" resolves www.mozilla.org

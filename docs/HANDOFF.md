@@ -353,6 +353,26 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     end; a supervisor that dropped it on a settings reload passed the old
     checks and fails this one.
 
+52. **Wake-ups from closed DNS-over-TLS connections** (reported with
+    BetterBatteryStats: Unbound 23% of the phone's radio wake-ups; Custom
+    servers, encrypted, 9.9.9.11 and 1.1.1.1). `dumpsys connmetrics` listed
+    the wake-up packets: from port 853, mostly `uid: -1` (no socket any
+    more), again and again to the same closed port at growing intervals,
+    the server sending again. The DoT block (`UNBOUND_DOT`) let through
+    only the exempt uids, and the kernel's last ACK or reset of a closed
+    connection has no socket, so no uid: it was rejected (the chain's
+    REJECT counter: about 2000 packets of 42 bytes on average, bare ACKs
+    and resets, not apps opening connections), so the server never heard
+    it. Both DoT chains and the IPv6 DNS reject (`UNBOUND_DNS6`, its TCP
+    port 53) now let packets without a socket through after the exempt
+    uids (`-m owner ! --socket-exists`); an app's own connection always
+    has its socket. Tried first, and wrong: `tcp-reuse-timeout: 2000` and
+    1 thread doubled the wake-ups (more connections closed), and prefetch
+    and serve-expired counted nothing. `test_ctl.sh` checks the rule's
+    place in all three chains; the emulator checks that Android's
+    iptables holds it in both DoT chains. The most frequent wake-ups in
+    that list were KDE Connect's (port 1716, every 30 s or so), not ours.
+
 ## What is left
 
 ### Decided by the owner

@@ -4,6 +4,10 @@ Notes for module revisions. Releases list the bundled versions on top of
 these notes. Keep each entry to a line or two about what changed for the
 user; the how and why belong in the commit message.
 
+## Unreleased
+
+- Fix: with encrypted DNS (DNS-over-TLS), each of Unbound's connections could keep waking the phone for minutes after it ended: the module's block on other apps' encrypted DNS also stopped the phone's last reply to the server, which then kept sending again.
+
 ## v1.26.3-r4
 
 - Fix: after an update without a reboot, the module ran under Android's own shell instead of the root manager's busybox, where it could keep one CPU core busy until the next reboot, stop following changes (settings, Wi-Fi to mobile data), and leave Unbound running when stopped.

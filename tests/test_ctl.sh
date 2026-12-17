@@ -568,6 +568,19 @@ assert_contains "udp redirect" "-p udp --dport 53 -j REDIRECT --to-ports 5335" "
 assert_contains "tcp redirect" "-p tcp --dport 53 -j REDIRECT --to-ports 5335" "$rules"
 assert_contains "ipv6 redirect" "-p udp --dport 53 -j REDIRECT --to-ports 5335" "$(nat ip6tables UNBOUND_DNS)"
 assert_contains "dot rejected" "-p tcp --dport 853 -j REJECT --reject-with tcp-reset" "$(cat "$STUB_STATE/iptables/filter/UNBOUND_DOT")"
+# socketless_ok FILE: in our chain FILE, packets without a socket (the
+# kernel's last ACK or reset of a connection already closed: no uid to
+# match) are let through after the exempt uids and before any reject. Else
+# the server never hears them, sends again for minutes, and each one can
+# wake the phone (seen: Unbound's closed DNS-over-TLS connections).
+socketless_ok() {
+    awk '/--uid-owner/ { u = NR } $0 == "-m owner ! --socket-exists -j RETURN" { s = NR } /REJECT/ && !j { j = NR }
+        END { if (u && s > u && s < j) print "ok"; else print "uids to " u ", socketless at " s ", rejects from " j }' "$1"
+}
+for fam in iptables ip6tables; do
+    assert_eq "$fam dot: packets without a socket let through, after the uids, before the reject" ok \
+        "$(socketless_ok "$STUB_STATE/$fam/filter/UNBOUND_DOT")"
+done
 # NAT64 discovery (ipv4only.arpa) goes to the network's DNS64, ahead of the redirect.
 # Only as the question name: right after the DNS header.
 for fam in iptables ip6tables; do
@@ -2082,6 +2095,8 @@ ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
 wait_for 10 v6_block_present && pass || fail "fail closed: IPv6 DNS rejected without IPv6 NAT"
 assert_contains "fail closed: status says ipv6 blocked" '"ipv6":"blocked"' "$(ctl status)"
 head -n 1 "$STUB_STATE/ip6tables/filter/UNBOUND_DNS6" | grep -q -- '--uid-owner' && pass || fail "fail closed: exempt uids first"
+assert_eq "fail closed: packets without a socket let through the IPv6 reject, after the uids, before the rejects" ok \
+    "$(socketless_ok "$STUB_STATE/ip6tables/filter/UNBOUND_DNS6")"
 # NAT64 discovery (ipv4only.arpa) is exempt here too, as in UNBOUND_DNS:
 # after the uids, before the rejects.
 nat64_v6="-p udp --dport 53 -m string --algo bm --icase --from 60 --to 75 --hex-string |08|ipv4only|04|arpa|00| -m string --algo bm --icase --from 61 --to 65535 ! --hex-string |08|ipv4only|04|arpa|00| -j RETURN"
