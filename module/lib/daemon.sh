@@ -488,7 +488,7 @@ reload_unbound() {
 # answers has read the configuration as it is now. "failfast": give up as
 # soon as the module log says this start failed.
 restart_unbound_wait() {
-    _mark="$(wc -l < "$MODLOG" 2>/dev/null)"
+    _mark="$(wc -l 2>/dev/null < "$MODLOG")"
     _lim="$(apply_timeout)"
     touch "$RUN/restart"
     stop_unbound
@@ -1066,7 +1066,7 @@ uptime_now() { read -r _upt _x < /proc/uptime; _now="${_upt%%.*}"; }
 proc_alive() {
     [ -n "$1" ] || return 1
     _st=""
-    read -r _st < "/proc/$1/stat" 2>/dev/null || return 1
+    read -r _st 2>/dev/null < "/proc/$1/stat" || return 1
     case "$_st" in *") Z "*) return 1 ;; esac
     return 0
 }

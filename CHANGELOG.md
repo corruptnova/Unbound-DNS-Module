@@ -4,6 +4,10 @@ Notes for module revisions. Releases list the bundled versions on top of
 these notes. Keep each entry to a line or two about what changed for the
 user; the how and why belong in the commit message.
 
+## Unreleased
+
+- The module log no longer says a saved cache was deleted, or not loaded, when there was none.
+
 ## v1.26.3-r5
 
 - Fix: with encrypted DNS (DNS-over-TLS), each of Unbound's connections could keep waking the phone for minutes after it ended: the module's block on other apps' encrypted DNS also stopped the phone's last reply to the server, which then kept sending again.

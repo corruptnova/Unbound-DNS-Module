@@ -444,7 +444,7 @@ assert_eq "custom zones: no custom.conf" "" "$(up_net custom_zones)"
 cp "$TMP/custom.keep" "$D/custom.conf"
 
 # --- daemon: start, redirect, private DNS ----------------------------------------
-sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+sh "$MOD/ctl.sh" daemon >/dev/null 2>"$TMP/supervisor.err" &
 wait_for 10 jump_present && pass || fail "redirect applied after start"
 # The lists' tests above ended with a failed update.
 wait_desc 5 "$RUNNING · $(blocked_now) · Last list update failed" "module list: running, the resolver, the blocked count, a failed update"
@@ -615,6 +615,10 @@ assert_eq "stop" "stopped" "$(ctl stop)"
 jump_absent && pass || fail "rules gone after stop"
 assert_eq "module list: stopped" "[Stopped · Apps use the network's DNS] $BASE" "$(desc)"
 [ -f "$STUB_STATE/unbound.pid" ] && fail "unbound still running after stop" || pass
+# Files it reads where they may be gone (a process that ended, a part not
+# set up) put no shell error on its stderr.
+_se="$(grep -E "can.t open|cannot open|open: No such" "$TMP/supervisor.err")"
+[ -z "$_se" ] && pass || fail "supervisor: no shell errors on its stderr: $_se"
 
 # --- daemon: broken config never redirects ---------------------------------------
 echo BROKEN >> "$D/custom.conf"
@@ -624,7 +628,7 @@ log_mark="$(wc -l < "$D/log/module.log")"
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 grep -q "unbound: failed to start" "$D/log/module.log" && pass || fail "start failure logged"
 wait_desc 5 "⚠ Not running · Unbound does not start, so apps use the network's DNS" "module list: not running"
-sleep 2
+sleep 2; passes 1
 jump_absent && pass || fail "no redirect while unbound cannot start"
 assert_contains "status shows error" "syntax error" "$(ctl status)"
 # The error must stay visible through the supervisor's retries, not vanish
@@ -804,7 +808,7 @@ kill "$other"; wait "$other" 2>/dev/null
 export UNBOUND_HEALTH=1 UNBOUND_HEALTH_RETRY=1
 health_daemon
 p0="$(probes)"
-counts 100 6; sleep 2                           # 6 failures in 100 lookups
+counts 100 6; sleep 2; passes 1                           # 6 failures in 100 lookups
 assert_eq "a few failures among many lookups: not asked" "$p0" "$(probes)"
 counts 110 16                                   # 10 lookups, 10 failures
 wait_for 5 sh -c "[ \$(grep -c '^dropexec probe ' '$STUB_STATE/calls.log') -gt $p0 ]" && pass \
@@ -814,7 +818,7 @@ assert_contains "asks the local Unbound for a name in .com, as the download user
 grep '^dropexec probe ' "$STUB_STATE/calls.log" | tail -n 1 | grep -Eq ' [0-9a-f]{12}\.com [0-9]+$' && pass \
     || fail "probe name is random under .com: $(grep '^dropexec probe ' "$STUB_STATE/calls.log" | tail -n 1)"
 grep -q '^unbound-control flush_infra all$' "$STUB_STATE/calls.log" && pass || fail "servers that stopped answering forgotten before asking"
-sleep 2
+sleep 2; passes 1
 jump_present && not_bypassed && pass || fail "Unbound answers the probe: nothing changes"
 p1="$(probes)"; counts 130 34; sleep 2
 assert_eq "asked again only after a while when it answered" "$p1" "$(probes)"
@@ -906,7 +910,7 @@ health_daemon
 echo none > "$STUB_STATE/probe"; echo none > "$STUB_STATE/default-network"
 p1="$(probes)"; counts 10 10
 wait_for 5 sh -c "[ \$(grep -c '^dropexec probe ' '$STUB_STATE/calls.log') -ge $((p1 + 2)) ]"
-sleep 1
+sleep 1; passes 1
 jump_present && not_bypassed && pass || fail "without a network, the redirect stays"
 rm -f "$STUB_STATE/default-network"; echo 3 > "$STUB_STATE/probe"
 ctl stop >/dev/null

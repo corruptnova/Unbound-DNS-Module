@@ -15,7 +15,7 @@ works; this file is about where things stand.
   to measure the radio wake-ups; with r5 the module makes it. Before the
   fix, BetterBatteryStats put Unbound at about 23% of the phone's radio
   wake-ups, and batterystats counted 267 Wi-Fi wake-ups for Unbound in a
-  day. No measurement with the rule yet.
+  day. With the rule (2026-12-17): one radio wake-up in a couple of hours.
 - **Hot install** works on the owner's phone with r4 (2026-12-16): the
   update went in without a reboot and the supervisor is idle (item 50).
 - The latest published release is **v1.26.3-r5** (2026-12-17, the
@@ -31,9 +31,9 @@ works; this file is about where things stand.
   Unbound 1.26.2 -> 1.26.3, curl 8.23.0 -> 8.24.0).
 - **Branches:** on the remote, `claude/settings-lock-test-logs` (PR #32),
   `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33 and #35) and
-  `claude/minor-items` (PR #37) are fully merged, and so is
-  `claude/affectionate-mccarthy-vhps8n` (PRs #34, #38 to #42) up to this
-  file's update.
+  `claude/minor-items` (PR #37) are fully merged;
+  `claude/affectionate-mccarthy-vhps8n` (PRs #34, #38 to #43) holds PR
+  #44, open: items 54 and 55.
 - No scheduled tasks are left running.
 
 ## What was done
@@ -404,6 +404,47 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     a fixture that loads no blocklist the same 20 checks fail. CI (run
     50042680349): 18 min; test (1) 13 min, test (2) 12 min, the emulator 15
     min from 3½ min in; the same counts.
+54. **Review notes cleared** (the list "left for later" in the Hardening
+    part, 2026-12-17). Tests that could pass wrongly: the trust store's
+    "cache: 7 answers kept" mark now starts after the first start; a list
+    update's own download is checked to use the rebuilt bundle (the fake
+    curl keeps the `--cacert` it got); a damaged `run/unwanted.pos` is
+    scanned from the start; the spoofing tests remove `run/unwanted.*` when
+    done; a lock holder a file leaves is let go at its end; and 33 checks
+    that something never happens now wait for a whole supervisor pass after
+    their fixed sleep (`passes` in `ctl_lib.sh`, the handshake
+    `ctl.sh redirect` uses), so a slow machine cannot pass them unchecked.
+    Left as they are: the checks that something does not happen yet (a time
+    bound), and those that wait on a `ctl.sh` command, not the supervisor.
+    Module: the spoofing line names the saved copy only when there was one
+    (`cache_forget` sets `$_cf_had`); a start whose scan cannot have its
+    lock says "not loaded" only when there is a saved cache;
+    `run/unwanted.last` is replaced in one step; `2>/dev/null` comes before
+    `< FILE` in 12 places, as a missing file's error is the shell's own
+    (busybox, dash and mksh all print it otherwise; the supervisor did, for
+    `/proc/PID/stat` of a process just ended), and `test_ctl.sh` checks the
+    first supervisor's stderr for it; `dropexec` names the limit it could
+    not set (`setrlimit RLIMIT_CPU`), tested with `setpriv` dropping
+    `CAP_SYS_RESOURCE`. Releases: both publish jobs verify with
+    `--signer-workflow` (checked by hand against r5: its own workflow
+    passes, the other fails; first used by the next release). `run.sh -j N`
+    runs N files at once. The install-failure test's `mv` refusing a folder
+    over a file is POSIX, now said in its comment.
+55. **Built binaries reused in CI** (PR #44, with item 54). Each build job
+    keys its `out/<abi>` on `scripts/build-inputs.sh` (the sha256 of
+    `versions.env` without `MODULE_REVISION` and comments,
+    `scripts/build.sh`, `scripts/lib.sh`, `src/dropexec.c`, `keys/*.asc`)
+    and the runner image (`$ImageOS`), and restores it from the Actions
+    cache instead of building when the key matches; it saves what it built.
+    Releases (`release.yml`, `check-updates.yml`) pass `fresh: true`:
+    nothing is restored, every binary is built from source. A job that
+    reuses takes seconds instead of about 2¼ min; ccache was weighed and
+    left out (about 1 min, the configure scripts stay). `test_build.sh`
+    checks what changes the key and that releases build afresh. On CI (PR
+    #44): run 50121682197 found nothing, built and saved (18 min); run
+    50125504035, started by hand on the same commit, restored all three in 7
+    to 17 s, the emulator began 47 s in, and the run took 16 min, the
+    emulator (15 min) alone setting the pace.
 
 ## What is left
 
@@ -421,7 +462,9 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 
 - r4's zip and `update.json` verify from outside GitHub (2026-12-16):
   `gh attestation verify FILE --repo corruptnova/Unbound-DNS-Module` passes
-  for each; one SLSA provenance attestation covers both, signed by
+  for each (add `--signer-workflow
+  corruptnova/Unbound-DNS-Module/.github/workflows/release.yml` to require
+  that workflow); one SLSA provenance attestation covers both, signed by
   `release.yml` on `refs/heads/main`, with the files' own digests. The
   publish job verifies both before it publishes (since r3).
 - r5's (2026-12-17) too. Its `update.json` names v1.26.3-r5 (versionCode
@@ -644,39 +687,18 @@ What the builder confirmed:
   The setting is not changed.
 
 Review notes left for later. The final whole-branch review triaged each
-of these as safe to leave; none changes what a user gets in practice:
+of these as safe to leave; none changes what a user gets in practice. The
+rest of this list was done in item 54.
 
 - Spoofing scan: the new-bytes logic repeats `_blocked_fold`'s; it forks a
-  few times per pass even when the log has not grown. (Its temp file left
-  by a shutdown mid-scan, and the lines written between the rotation's
-  second scan and the emptying, were fixed in PR #23.)
-- Wording and diag: with `CACHE_KEEP=0` the trip line still says "the saved
-  copy is deleted too"; a busy start logs "not loaded" even when there is
-  no dump; `run/unwanted.last` is not written in one step (a diag line can
-  blank for a moment); the `cache_save`/`cache_load` doc comments predate
-  the scan.
-- Blocked tally: fixed in PR #28 (the rotation folds again just before
-  emptying the log, and counts the tail it keeps).
+  few times per pass even when the log has not grown.
 - Trust store: the DER writes of the removed copies are not checked on a
-  full /data (the bundle write fails first and keeps the old bundle);
-  `cksum < missing file` prints a shell error into the supervisor's stderr
-  (/dev/null). (An Unbound started with no chroot copy getting no restart
-  for DNS-over-TLS was fixed in PR #23.)
-- Limits: the dropexec comment says "256 MiB of data (heap)", though since
-  Linux 4.7 `RLIMIT_DATA` also counts private writable mappings;
-  `limit()` dies with "setrlimit" without naming which limit.
+  full /data (the bundle write fails first and keeps the old bundle).
 - Releases: verify runs right after attest, so a lagging attestation API
-  would fail that day's release visibly (retried the next day);
-  `gh attestation verify` could add `--signer-workflow`; the attest step has
-  no `name:`. (Verifying `update.json` too was added in PR #23.)
-- Tests: the list-update pickup test does not pin who rebuilt the bundle;
-  the "cache: 7 answers kept" check could match the daemon's first start;
-  the live test's skip note still says "reload"; no test for a non-numeric
-  `run/unwanted.pos`; tests leave `run/unwanted.*` for later tests;
-  `lock_holder` has no cleanup if a test aborts (bounded at 120 s); the
-  install-failure test relies on `mv` refusing a directory over a file;
-  some "nothing happened" checks follow a fixed sleep (they can only pass
-  wrongly, and each is followed by a positive check).
+  would fail that day's release visibly (retried the next day).
+- Tests: the checks that something does not happen yet (before a time
+  bound) still follow a fixed sleep; they cannot wait longer without
+  testing something else.
 - Flaky tests: two release-gating flakes were fixed in the tests (the
   failed-unforward local-names test now waits for the prove call;
   `lock_holder` takes its lock with plain `mkdir`, never `-p`). One more
@@ -707,6 +729,7 @@ From the session's suggestion lists; none is in the code yet:
 ```sh
 sh tests/run.sh                    # all shell tests, ~21 min (busybox ash if present)
 sh tests/run.sh test_ctl_cache.sh  # the files named; --except FILE... all but them
+sh tests/run.sh -j 4               # 4 files at once (~6 min; CI runs one at a time)
 node tests/webui/webui.test.cjs    # WebUI (Playwright)
 shellcheck -S warning -s dash -x module/ctl.sh module/lib/*.sh module/service.sh \
     module/action.sh module/uninstall.sh module/customize.sh tests/*.sh \

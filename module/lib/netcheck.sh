@@ -26,7 +26,7 @@ _nc_curl() {
     _ncc_ca="${_nc_ca:-/dev/null}"
     [ -r "$_ncc_ca" ] || _ncc_ca=/dev/null
     "$BIN/dropexec" run "$UB_UID" "$UB_UID" "$UB_UID" "$BIN/curl" -q -s \
-        --connect-timeout 4 --max-time 5 "$@" 3< "$_ncc_ca" 2>/dev/null
+        --connect-timeout 4 --max-time 5 "$@" 2>/dev/null 3< "$_ncc_ca"
 }
 
 # _nc_tls ADDR PORT [NAME]: a TLS handshake with the server, offering no

@@ -71,6 +71,21 @@ wait_for() {
     while [ "$_i" -lt "$((_s * 5))" ]; do "$@" && return 0; sleep 0.2; _i=$((_i + 1)); done
     return 1
 }
+# passes [N]: N whole passes of the supervisor (1) since now, so a check that
+# something never happens has given it the chance, however slow the machine.
+# It asks as "ctl.sh redirect" does, and wakes it (a section may poll only
+# every 60 s): a pass takes run/redirect.asked up as it begins and drops
+# run/redirect.seen once its redirect is set; one asked for after the last
+# ended begins after it. Fails after 30 s without one.
+passes() {
+    _pn=$(( ${1:-1} + 1 ))
+    while [ "$_pn" -gt 0 ]; do
+        : > "$D/run/redirect.asked"; wake
+        wait_for 30 eval '[ ! -e "$D/run/redirect.asked" ] && [ ! -e "$D/run/redirect.seen" ]' \
+            || { fail "a pass of the supervisor within 30 s"; return 1; }
+        _pn=$((_pn - 1))
+    done
+}
 jump_present() { grep -qx -- '-j UNBOUND_DNS' "$STUB_STATE/iptables/nat/OUTPUT" 2>/dev/null; }
 jump_absent() { ! jump_present; }
 # lock_holder NAME: a live holder of run/NAME.lock until release_holder (at
@@ -116,8 +131,14 @@ blocked_now() {
 RUNNING="Running · Recursive (on this phone)"
 
 # A supervisor, Unbound or test Unbound a file leaves running is stopped when
-# it ends, before its folder goes.
-trap 'ctl stop >/dev/null 2>&1; rm -rf "$TMP"' EXIT
+# it ends, before its folder goes, and a lock holder (lock_holder) a check
+# that ended early left is let go.
+_holder_end() {
+    [ -n "${_holder:-}" ] && tr '\0' ' ' 2>/dev/null < "/proc/$_holder/cmdline" | grep -qF -- "$D" \
+        && kill "$_holder" 2>/dev/null
+    return 0
+}
+trap '_holder_end; ctl stop >/dev/null 2>&1; rm -rf "$TMP"' EXIT
 
 # ctl_fixture: what test_ctl.sh's first sections leave for the sections in
 # the other files: the module set up, and a blocklist downloaded and loaded

@@ -3,7 +3,8 @@
 # With -w (the network check's TLS handshakes): $STUB_STATE/tls/<host of the
 # URL> says how it goes: ok (the default), cut, port or cert. With -D -
 # (the clock check): a Date header, $STUB_STATE/http-date or now. An empty
-# --cacert file fails as the real one does: once connected, with 77.
+# --cacert file fails as the real one does: once connected, with 77. The
+# last --cacert file it was given is copied to $STUB_STATE/curl.cacert.
 out=""; url=""; wout=""; dump=""; noca=0
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -13,7 +14,7 @@ while [ $# -gt 0 ]; do
         --connect-to) echo "curl --connect-to $2" >> "$STUB_STATE/calls.log"; shift 2 ;;
         --no-alpn) echo "curl --no-alpn" >> "$STUB_STATE/calls.log"; shift ;;
         --cacert) [ -r "$2" ] || { echo "curl: (77) cannot read CA file $2" >&2; exit 77; }
-            [ -s "$2" ] || noca=1; shift 2 ;;
+            [ -s "$2" ] || noca=1; cat "$2" > "$STUB_STATE/curl.cacert" 2>/dev/null; shift 2 ;;
         --proto|--proto-redir|--connect-timeout|--max-time|--retry|--retry-delay|--max-filesize|--user-agent) shift 2 ;;
         -*) shift ;;
         *) url="$1"; shift ;;

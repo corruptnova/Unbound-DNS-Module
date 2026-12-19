@@ -130,6 +130,8 @@ assert_eq "trust: the start's bundle is the copy" "$(cksum < "$D/ca.pem")" "$(ca
 echo 7 > "$STUB_STATE/ub.cached"
 in_bundle "$D/ca.pem" "$F" && pass || fail "trust: DoT: the chroot copy holds F at first"
 r0="$(reloads)"; starts() { grep -c 'unbound: running' "$D/log/module.log"; }; s0="$(starts)"
+# The restart's lines only: the first start (tdaemon) logged its own load.
+log_mark="$(wc -l < "$D/log/module.log")"
 turn_off "$F"
 wait_for 10 lacks "$F" && pass || fail "trust: DoT: the chroot copy lacks F within 10 s"
 wait_for 20 eval '[ "$(starts)" = "$((s0 + 1))" ]' && pass || fail "trust: DoT: Unbound started again"
@@ -138,16 +140,20 @@ assert_eq "trust: DoT: no reload for it" "$r0" "$(reloads)"
 assert_eq "trust: DoT: the saved cache loaded back" 7 "$(cat "$STUB_STATE/ub.cached")"
 new_log_has "cache: 7 answers kept" && pass || fail "trust: DoT: the load logged"
 new_log_has "trust: restarting Unbound so DNS-over-TLS uses the new bundle" && pass || fail "trust: DoT: logged"
-sleep 6
+sleep 6; passes 1
 assert_eq "trust: DoT: one restart only" "$((s0 + 1))" "$(starts)"
 
-# A list update rebuilds run/ca.pem first; the supervisor then finds the
-# chroot copy behind and restarts once.
+# A list update rebuilds run/ca.pem first (its own download already trusts
+# without G); the supervisor then finds the chroot copy behind and restarts
+# once.
 s1="$(starts)"
 turn_off "$G"
+rm -f "$STUB_STATE/curl.cacert"
 tctl update-lists --force >/dev/null 2>&1
+[ -s "$STUB_STATE/curl.cacert" ] && ! in_bundle "$STUB_STATE/curl.cacert" "$G" && pass \
+    || fail "trust: a list update: its download's bundle lacks G"
 wait_for 10 lacks "$G" && pass || fail "trust: after a list update: the chroot copy lacks G within 10 s"
-sleep 8
+sleep 8; passes 1
 assert_eq "trust: after a list update: one restart (the update's own reload is no start)" "$((s1 + 1))" "$(starts)"
 wait_for 10 jump_present
 
@@ -155,7 +161,7 @@ wait_for 10 jump_present
 lock_holder update
 s2="$(starts)"
 turn_off "$J"
-sleep 5
+sleep 5; passes 1
 assert_eq "trust: list update running: no restart" "$s2" "$(starts)"
 in_bundle "$D/ca.pem" "$J" && pass || fail "trust: list update running: the chroot copy unchanged"
 release_holder update
@@ -169,23 +175,23 @@ wait_for 10 jump_present
 lock_holder apply
 s6="$(starts)"
 turn_off "$M"
-sleep 5
+sleep 5; passes 1
 assert_eq "trust: settings change running: no restart" "$s6" "$(starts)"
 in_bundle "$D/ca.pem" "$M" && pass || fail "trust: settings change running: the chroot copy unchanged"
 release_holder apply
 wait_for 10 lacks "$M" && pass || fail "trust: after the settings change: the chroot copy lacks M within 10 s"
 wait_for 20 eval '[ "$(starts)" = "$((s6 + 1))" ]' && pass || fail "trust: after the settings change: one restart"
 wait_for 10 jump_present
-sleep 3
+sleep 3; passes 1
 assert_eq "trust: after the settings change: still one restart" "$((s6 + 1))" "$(starts)"
 [ ! -e "$D/run/apply.lock" ] && [ ! -e "$D/run/update.lock" ] && pass || fail "trust: both locks released"
 
 # A copy that cannot be installed: no "updated" line, no restart; the next
 # pass tries again.
-mkdir "$D/ca.pem.tmp"    # the install's rename then fails
+mkdir "$D/ca.pem.tmp"    # the copy lands inside it; the rename fails (POSIX mv never puts a folder over a file)
 log_mark="$(wc -l < "$D/log/module.log")"; s7="$(starts)"
 turn_off "$N"
-sleep 5
+sleep 5; passes 1
 new_log_has "trust: certificate bundle updated" && fail "trust: install failed: no 'updated' line" || pass
 assert_eq "trust: install failed: no restart" "$s7" "$(starts)"
 in_bundle "$D/ca.pem" "$N" && pass || fail "trust: install failed: the chroot copy unchanged"
@@ -200,7 +206,7 @@ sleep 3
 r3="$(reloads)"; s3="$(starts)"
 turn_off "$K"
 wait_for 10 lacks "$K" && pass || fail "trust: recursive: the chroot copy lacks K within 10 s"
-sleep 4
+sleep 4; passes 1
 assert_eq "trust: recursive: no reload" "$r3" "$(reloads)"
 assert_eq "trust: recursive: no restart" "$s3" "$(starts)"
 
@@ -214,7 +220,7 @@ assert_eq "trust: switched to DoT: one restart line" 1 "$(new_log_count 'trust: 
 new_log_has "trust: certificate bundle updated" && fail "trust: switched to DoT: no new 'updated' line" || pass
 wait_for 10 jump_present
 assert_eq "trust: the new start's bundle is the copy" "$(cksum < "$D/ca.pem")" "$(cat "$D/run/ca.started" 2>/dev/null)"
-sleep 4
+sleep 4; passes 1
 assert_eq "trust: switched to DoT: still one restart" "$((s5 + 1))" "$(starts)"
 
 # An Unbound that started with no copy at all (Android's store not found

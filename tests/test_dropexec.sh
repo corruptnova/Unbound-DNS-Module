@@ -41,6 +41,16 @@ Max core file size: 0 0
 Max open files: 128 128" "$lim"
 assert_fails "run: cannot raise the CPU limit" "$DX" run 9999 9999 - /bin/sh -c 'ulimit -t 126'
 assert_fails "run: cannot raise the open files limit" "$DX" run 9999 9999 - /bin/sh -c 'ulimit -n 129'
+# A limit it cannot set (no CAP_SYS_RESOURCE, and a CPU limit below its own)
+# stops it before the program, and it says which.
+if command -v setpriv >/dev/null 2>&1; then
+    _e="$(setpriv --inh-caps=-sys_resource --bounding-set=-sys_resource -- \
+        /bin/sh -c 'ulimit -t 100; exec "$1" run 9999 9999 - /bin/sh -c "echo ran"' sh "$DX" 2>&1)"
+    assert_eq "run: a limit it cannot set: says which, the program not run" \
+        "dropexec: setrlimit RLIMIT_CPU: Operation not permitted" "$_e"
+else
+    echo "test_dropexec.sh: a limit it cannot set: not checked (no setpriv)"
+fi
 "$DX" run 9999 9999 - /bin/sh -c 'ulimit -S -t 1; ulimit -H -t 2; while :; do :; done' 2>/dev/null
 assert_eq "run: CPU limit ends the program with 152" 152 "$?"
 # Soft = hard would be killed by SIGKILL (137) before SIGXCPU: why the shipped

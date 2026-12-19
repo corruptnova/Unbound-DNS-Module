@@ -28,7 +28,7 @@ wait_for 10 jump_present
 iptables -w -t nat -I OUTPUT -j FW_APP
 sleep 1
 # Looking every poll uses iptables-save only: never the xtables lock.
-_m=$(ncalls); sleep 3
+_m=$(ncalls); sleep 3; passes 1
 assert_contains "polls read the nat table" "iptables-save -t nat" "$(calls_since "$_m")"
 calls_since "$_m" | grep -Eq '^ip6?tables ' && fail "polls ran iptables (takes the lock)" || pass
 

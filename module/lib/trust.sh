@@ -156,7 +156,7 @@ ca_tick() {
     _ct="$(ca_bundle)" || return 0
     _ct_new=0; cmp -s "$_ct" "$CA_IN_CHROOT" || _ct_new=1
     _ct_stale=0
-    if [ -s "$RUN/ca.started" ] && [ "$(cksum < "$CA_IN_CHROOT" 2>/dev/null)" != "$(cat "$RUN/ca.started")" ]; then
+    if [ -s "$RUN/ca.started" ] && [ "$(cksum 2>/dev/null < "$CA_IN_CHROOT")" != "$(cat "$RUN/ca.started")" ]; then
         _ct_stale=1
     fi
     # An Unbound that started with no copy (start_unbound then leaves no
