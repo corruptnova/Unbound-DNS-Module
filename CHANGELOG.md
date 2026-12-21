@@ -7,6 +7,7 @@ user; the how and why belong in the commit message.
 ## Unreleased
 
 - The module log no longer says a saved cache was deleted, or not loaded, when there was none.
+- Fix: `ctl.sh` run by hand with the manager's busybox (`busybox sh ctl.sh ...`) used Android's own awk, sed and the rest instead of busybox's.
 
 ## v1.26.3-r5
 

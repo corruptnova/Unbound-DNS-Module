@@ -534,6 +534,17 @@ if command -v "$bb_sh" >/dev/null 2>&1; then
         || fail "busybox supervisor: kill -9: local names after a switch to mobile data"
     bb_term "after a takeover"
     mv -f "$TMP/fib_trie.bb" "$TMP/fib_trie"; rm -f "$STUB_STATE/transport" "$STUB_STATE/dns-servers"
+
+    # Started by the busybox itself but not in its standalone mode (by hand,
+    # or the emulator test's ctl helper): ctl.sh switches once more, so that
+    # awk, sed and the rest are the busybox's own, not Android's.
+    env -u ASH_STANDALONE PATH="$TMP/bbsh:$PATH" UNBOUND_NO_BUSYBOX_REEXEC='' UNBOUND_BUSYBOX="$bb_path" \
+        UNBOUND_POLL=30 "$bb_path" sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+    wait_for 15 jump_present || fail "busybox supervisor: no standalone mode: setup: redirect up"
+    bb_under "started by it without standalone mode"
+    tr '\0' '\n' < "/proc/$(bb_pid)/environ" | grep -qx 'ASH_STANDALONE=1' && pass \
+        || fail "busybox supervisor: started without standalone mode: switched to it"
+    bb_term "started without standalone mode"
 else
     echo "note: no busybox; the supervisor is not run by busybox ash here"
 fi
