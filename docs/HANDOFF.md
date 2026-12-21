@@ -32,8 +32,8 @@ works; this file is about where things stand.
 - **Branches:** on the remote, `claude/settings-lock-test-logs` (PR #32),
   `claude/minor-items` (PR #37) and `claude/affectionate-mccarthy-vhps8n`
   (PRs #34, #38 to #44) are fully merged;
-  `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33 and #35) holds item
-  56, in its own PR.
+  `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33, #35 and #45) holds
+  item 57, in its own PR.
 - No scheduled tasks are left running.
 
 ## What was done
@@ -456,6 +456,22 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     `ASH_STANDALONE=1`. `test_ctl_daemon.sh` starts a supervisor with the
     busybox and without the variable and checks that it switched (the
     variable in `/proc/PID/environ`); it fails without the change.
+57. **IPv6 DoT block without IPv6 NAT, and emptied chains** (picked by the
+    owner from a list of ideas, 2026-12-21). Where the kernel had no IPv6
+    NAT, `_v6_none` deleted every IPv6 chain, the DoT block too, and never
+    built it again, so apps could reach port 853 over IPv6 past Unbound
+    (the emulator, and item 52, showed it). The block is a filter-table
+    rule: it is now built there too, and put back like the others. And the
+    check for rules another app removed looked only at our jumps: a chain
+    emptied with its jump left in place (`iptables -F UNBOUND_DNS`) let
+    everything through until the next restart. `_in_place` also wants a
+    rule in the chain, from the same `iptables-save` read (no extra process
+    on a pass; with no `iptables-save`, `-S CHAIN`); the repair refills
+    such a chain without an empty moment. `test_ctl_lifecycle.sh` empties
+    each of our chains (with and without `iptables-save`) and
+    `test_ctl_daemon.sh` checks the IPv6 DoT block without IPv6 NAT (built,
+    put back, kept across a switch change, removed by Stop); each new check
+    fails without the change. The emulator now requires the IPv6 DoT block.
 
 ## What is left
 

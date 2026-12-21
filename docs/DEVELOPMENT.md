@@ -113,11 +113,16 @@ that another made at the same moment.
 
 **Redirect.** iptables (and ip6tables where the kernel has IPv6 NAT)
 redirect every UDP and TCP query to port 53 to Unbound on 127.0.0.1:5335
-(and [::1]:5335). Outgoing port 853 (DNS-over-TLS and QUIC) is rejected, and
-Private DNS is turned off, so nothing quietly bypasses it. Exempt: Unbound
-itself, Android's network stack, the captive portal login app, and the
-single question `ipv4only.arpa` that Android asks to start 464XLAT on
-IPv6-only networks. The redirect exists only while Unbound answers.
+(and [::1]:5335). Outgoing port 853 (DNS-over-TLS and QUIC) is rejected,
+for IPv6 also where the kernel has no IPv6 NAT (it is a filter-table rule),
+and Private DNS is turned off, so nothing quietly bypasses it. Exempt:
+Unbound itself, Android's network stack, the captive portal login app, and
+the single question `ipv4only.arpa` that Android asks to start 464XLAT on
+IPv6-only networks. The redirect exists only while Unbound answers. Rules
+another app removes are put back: the IPv4 redirect at each pass, the rest
+at maintenance passes. A chain emptied with its jump left in place counts as
+removed, as it would let everything through (`_in_place` in `redirect.sh`,
+read from `iptables-save`, which takes no lock).
 
 **Sandbox.** Unbound runs chrooted in `/data/adb/unbound` as uid 3003
 (`inet`), which may write only `var/` (the trust anchor). Downloads and

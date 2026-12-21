@@ -44,6 +44,14 @@ assert_eq "other app's nat chain untouched" "-p udp --dport 53 -j RETURN" "$(cat
 assert_eq "other app's filter chain untouched" "-m owner --uid-owner 10099 -j DROP" "$(cat "$STUB_STATE/iptables/filter/fw_app")"
 grep -qx -- '-j fw_app' "$STUB_STATE/iptables/filter/OUTPUT" && pass || fail "other app's jump kept"
 grep -qx -- '-j FW_APP' "$STUB_STATE/iptables/nat/OUTPUT" && pass || fail "other app's nat jump kept"
+# A chain another app emptied, its jump left in place, lets DNS past
+# Unbound as a removed jump does: refilled at the next poll too.
+log_mark="$(wc -l < "$D/log/module.log")"
+iptables -w -t nat -F UNBOUND_DNS
+wait_for 4 grep -q -- '-j REDIRECT' "$STUB_STATE/iptables/nat/UNBOUND_DNS" && pass \
+    || fail "emptied nat chain refilled at the next poll"
+wait_for 4 new_log_has "redirect: put back our rules that were removed: iptables/UNBOUND_DNS" && pass \
+    || fail "emptied nat chain: refill logged"
 
 # The rest (IPv6, DoT block) only at maintenance.
 ip6tables -w -t nat -D OUTPUT -j UNBOUND_DNS
@@ -64,6 +72,14 @@ iptables -w -D OUTPUT -j UNBOUND_DOT
 wait_for 6 v6_jump_present && pass || fail "ipv6 jump restored at maintenance"
 wait_for 6 dot_jump_present && pass || fail "dot jump restored at maintenance"
 calls_since "$_m" | grep -q -- '^iptables .*-t nat -F UNBOUND_DNS' && fail "ipv4 nat rebuilt although intact" || pass
+# Emptied, their jumps left in place: refilled at maintenance.
+ip6tables -w -t nat -F UNBOUND_DNS; iptables -w -F UNBOUND_DOT; ip6tables -w -F UNBOUND_DOT
+wait_for 6 grep -q -- '-j REDIRECT' "$STUB_STATE/ip6tables/nat/UNBOUND_DNS" && pass \
+    || fail "emptied ipv6 nat chain refilled at maintenance"
+wait_for 6 grep -q -- '--dport 853 -j REJECT' "$STUB_STATE/iptables/filter/UNBOUND_DOT" && pass \
+    || fail "emptied ipv4 dot chain refilled at maintenance"
+wait_for 6 grep -q -- '--dport 853 -j REJECT' "$STUB_STATE/ip6tables/filter/UNBOUND_DOT" && pass \
+    || fail "emptied ipv6 dot chain refilled at maintenance"
 ctl stop >/dev/null
 wait_for 10 daemon_gone
 
@@ -74,6 +90,9 @@ wait_for 10 jump_present
 sleep 1
 iptables -w -t nat -D OUTPUT -j UNBOUND_DNS
 wait_for 4 jump_present && pass || fail "nat jump restored without iptables-save"
+iptables -w -t nat -F UNBOUND_DNS
+wait_for 4 grep -q -- '-j REDIRECT' "$STUB_STATE/iptables/nat/UNBOUND_DNS" && pass \
+    || fail "emptied nat chain refilled without iptables-save"
 assert_contains "status without iptables-save" '"redirect_active":true' "$(ctl status)"
 ctl stop >/dev/null
 wait_for 10 daemon_gone
