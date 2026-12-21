@@ -33,7 +33,7 @@ works; this file is about where things stand.
   `claude/minor-items` (PR #37) and `claude/affectionate-mccarthy-vhps8n`
   (PRs #34, #38 to #44) are fully merged;
   `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33, #35 and #45) holds
-  items 57 and 58, in PR #46.
+  items 57 to 59, in PR #46.
 - No scheduled tasks are left running.
 
 ## What was done
@@ -487,6 +487,15 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     `test_ctl_lifecycle.sh` starts a supervisor with only the
     device-encrypted folder, adds and removes a user's copy, and checks
     every chain, no empty moment and no second rebuild.
+59. **Fail-closed wording in the WebUI** (from the same list; in PR #46).
+    With falling back off: while Unbound starts, the status card says
+    "Starting" (amber; lookups fail until it answers), not "Protecting all
+    DNS": `ctl status` has `"starting"` (Unbound runs, `run/blocklist.starting`
+    is there). A notice says why the IPv6 tile reads "Blocked". The Network
+    card's folded line says "DNS blocked: Unbound is not running" or "...
+    is starting" (`netcheck.sh`). With falling back on, every text is as
+    before. The WebUI test runs a real slow start (`start-delay`) with
+    falling back off; each new check failed on the old code.
 
 ## What is left
 
@@ -601,11 +610,9 @@ as new:
   gap.
 - Fail closed on an IPv6-only network whose kernel has no IPv6 NAT: no DNS
   at all (the design accepted it); NAT64 discovery still passes.
-- Fail closed, texts: the WebUI says "Protecting all DNS" while Unbound
-  starts (lookups fail meanwhile), shows "Blocked" on the IPv6 tile with
-  no notice, and the Network card's folded line says "Unbound is not
-  running" while DNS is blocked. The "kept" log line comes after each
-  failed start's own "redirect: on" (still once per outage).
+- Fail closed, the log: the "kept" line comes after each failed start's
+  own "redirect: on" (still once per outage). The WebUI's texts were put
+  right in item 59.
 - A fail-closed takeover waits 10 s for the new supervisor's start-up
   cleanup, then removes `run/takeover`; on a phone slower than that, the
   cleanup would drop the kept redirect for a moment. A stale marker is

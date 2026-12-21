@@ -481,6 +481,7 @@ assert_json "status json" "$json"
 assert_contains "status running" '"running":true' "$json"
 assert_contains "status redirect" '"redirect_active":true' "$json"
 assert_contains "status: falling back on by default" '"network_fallback":true' "$json"
+assert_contains "status: not starting once Unbound answers" '"starting":false' "$json"
 # Statistics keep counting across reloads (list updates) and restarts.
 stub_counts 42 40
 assert_contains "status queries" '"queries":42' "$(ctl status)"
