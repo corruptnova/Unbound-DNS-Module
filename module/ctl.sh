@@ -8,10 +8,13 @@
 # some patterns otherwise (an unquoted | is an alternative there). So what
 # runs us is looked at, not inherited: UNBOUND_IN_BB only holds the pid that
 # switched, so a busybox not recognised as one is not switched to for ever.
+# The busybox itself without its standalone mode (ASH_STANDALONE=1) would
+# still run Android's awk, sed and the rest from PATH, so it switches too.
 if [ -z "${UNBOUND_NO_BUSYBOX_REEXEC:-}" ]; then
     for _bb in ${UNBOUND_BUSYBOX:-/data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox /data/adb/magisk/busybox}; do
         [ -x "$_bb" ] || continue
-        if ! [ "/proc/$$/exe" -ef "$_bb" ] && [ "${UNBOUND_IN_BB:-}" != "$$" ]; then
+        if ! { [ "/proc/$$/exe" -ef "$_bb" ] && [ "${ASH_STANDALONE:-}" = 1 ]; } \
+                && [ "${UNBOUND_IN_BB:-}" != "$$" ]; then
             UNBOUND_IN_BB=$$ ASH_STANDALONE=1 exec "$_bb" sh "$0" "$@"
         fi
         break

@@ -30,10 +30,10 @@ works; this file is about where things stand.
   libevent) and **v1.26.3-r1** (2026-12-09, the automatic upstream update:
   Unbound 1.26.2 -> 1.26.3, curl 8.23.0 -> 8.24.0).
 - **Branches:** on the remote, `claude/settings-lock-test-logs` (PR #32),
-  `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33 and #35) and
-  `claude/minor-items` (PR #37) are fully merged;
-  `claude/affectionate-mccarthy-vhps8n` (PRs #34, #38 to #43) holds PR
-  #44, open: items 54 and 55.
+  `claude/minor-items` (PR #37) and `claude/affectionate-mccarthy-vhps8n`
+  (PRs #34, #38 to #44) are fully merged;
+  `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33 and #35) holds item
+  56, in its own PR.
 - No scheduled tasks are left running.
 
 ## What was done
@@ -445,6 +445,17 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     50125504035, started by hand on the same commit, restored all three in 7
     to 17 s, the emulator began 47 s in, and the run took 16 min, the
     emulator (15 min) alone setting the pace.
+56. **Standalone mode again** (found in a review of PRs #34 to #44):
+    since item 50, `ctl.sh` stayed put when the busybox already ran it,
+    also without its standalone mode, in which busybox's own `awk`, `sed`
+    and the rest replace Android's from `PATH`. The phone's own ways in
+    were not affected (the WebUI and `nohup sh` run Android's `sh`, and
+    the managers set `ASH_STANDALONE=1` for module scripts), but the
+    emulator test's `ctl` helper and a `busybox sh ctl.sh ...` by hand
+    were. It now switches unless both hold: the busybox runs it and
+    `ASH_STANDALONE=1`. `test_ctl_daemon.sh` starts a supervisor with the
+    busybox and without the variable and checks that it switched (the
+    variable in `/proc/PID/environ`); it fails without the change.
 
 ## What is left
 
