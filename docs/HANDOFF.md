@@ -33,7 +33,7 @@ works; this file is about where things stand.
   `claude/minor-items` (PR #37) and `claude/affectionate-mccarthy-vhps8n`
   (PRs #34, #38 to #44) are fully merged;
   `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33, #35 and #45) holds
-  item 57, in its own PR.
+  items 57 and 58, in PR #46.
 - No scheduled tasks are left running.
 
 ## What was done
@@ -472,6 +472,21 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     `test_ctl_daemon.sh` checks the IPv6 DoT block without IPv6 NAT (built,
     put back, kept across a switch change, removed by Stop); each new check
     fails without the change. The emulator now requires the IPv6 DoT block.
+58. **The Wi-Fi login app exempt after a reboot** (from the same list; in
+    PR #46 with item 57). Its uid was read from `/data/data/PKG` and
+    `/data/user/N/PKG`, once, when the redirect was set up. At boot the
+    supervisor starts before the first unlock, while those names are
+    encrypted (file-based encryption), so on a phone with a screen lock the
+    app was likely not exempt until the redirect was next rebuilt (with
+    fail closed, maybe days): a Wi-Fi login page could not load. The uid is
+    now read first from `/data/user_de/N/PKG` (device-encrypted, there from
+    boot), and a maintenance pass rebuilds the rules when the exempt uids
+    change (a user added or removed, the app installed later), against
+    `run/exempt.uids`; the rebuild is `redirect_apply` over the rules in
+    place (no empty moment), logged once. An app update keeps its uid.
+    `test_ctl_lifecycle.sh` starts a supervisor with only the
+    device-encrypted folder, adds and removes a user's copy, and checks
+    every chain, no empty moment and no second rebuild.
 
 ## What is left
 

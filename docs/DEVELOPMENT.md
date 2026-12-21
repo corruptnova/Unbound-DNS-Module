@@ -122,7 +122,12 @@ IPv6-only networks. The redirect exists only while Unbound answers. Rules
 another app removes are put back: the IPv4 redirect at each pass, the rest
 at maintenance passes. A chain emptied with its jump left in place counts as
 removed, as it would let everything through (`_in_place` in `redirect.sh`,
-read from `iptables-save`, which takes no lock).
+read from `iptables-save`, which takes no lock). The login app's uid, one
+per user, is read from its device-encrypted folder (`/data/user_de/N/PKG`):
+at boot the supervisor starts before the first unlock, while the names in
+`/data/data` and `/data/user/N` are still encrypted. A maintenance pass
+rebuilds the rules when the exempt uids change (`exempt_changed`, against
+`run/exempt.uids`).
 
 **Sandbox.** Unbound runs chrooted in `/data/adb/unbound` as uid 3003
 (`inet`), which may write only `var/` (the trust anchor). Downloads and

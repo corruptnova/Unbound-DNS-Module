@@ -1085,12 +1085,16 @@ fail_closed() {
 }
 
 # redirect_tick: on each pass while the redirect is wanted: applied if it is
-# not; our rules that something else removed put back (the IPv4 jump on each
-# pass, everything on maintenance passes); IPv6 as NETWORK_FALLBACK says now.
+# not; rebuilt on a maintenance pass when the apps it lets past changed; our
+# rules that something else removed put back (the IPv4 jump on each pass,
+# everything on maintenance passes); IPv6 as NETWORK_FALLBACK says now.
 redirect_tick() {
     _scope=dns; [ "$_maint" = 1 ] && _scope=all
     if [ "$_applied" = 0 ]; then
         redirect_apply && _applied=1
+    elif [ "$_maint" = 1 ] && exempt_changed; then
+        # shellcheck disable=SC2154  # _eu is set by exempt_changed (redirect.sh)
+        redirect_apply "redirect: rebuilt, as the apps it lets past changed (uids $_eu)" || _applied=0
     elif redirect_missing "$_scope"; then
         redirect_repair || _applied=0
     fi

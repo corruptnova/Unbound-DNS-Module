@@ -13,7 +13,7 @@ printf 'id=unbound-dns\nversion=v1.26.2-r1\ndescription=%s\nupdateJson=https://e
     "$BASE" > "$MOD/module.prop"
 
 export STUB_STATE="$TMP/state"
-export UNBOUND_MODDIR="$MOD" UNBOUND_DATA="$TMP/data" UNBOUND_APPDATA="$TMP/appdata" UNBOUND_USERDATA="$TMP/userdata"
+export UNBOUND_MODDIR="$MOD" UNBOUND_DATA="$TMP/data" UNBOUND_APPDATA="$TMP/appdata" UNBOUND_USERDATA="$TMP/userdata" UNBOUND_USERDE="$TMP/userde"
 export UNBOUND_NO_BUSYBOX_REEXEC=1 UNBOUND_POLL=1 UNBOUND_START_TIMEOUT=5 UNBOUND_APPLY_TIMEOUT=10
 export UNBOUND_IF_INET6="$TMP/if_inet6" UNBOUND_CA_BUNDLE="$TMP/ca.pem"
 export UNBOUND_FIB_TRIE="$TMP/fib_trie"

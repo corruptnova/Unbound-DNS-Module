@@ -172,6 +172,38 @@ calls_after "$_m" | grep -q -- '-t nat -F UNBOUND_DNS$' && pass || fail "rebuild
 assert_eq "rebuild without a listing: the new rules only" "$_want" "$(our_rules)"
 rm -f "$STUB_STATE/iptables.nolist"; rremove
 
+# --- the Wi-Fi login app: exempt before the first unlock, and followed -------------
+# At boot the supervisor starts before the phone is first unlocked, while the
+# names in /data/data and /data/user/N are still encrypted: the app's uid is
+# read from its device-encrypted folder (/data/user_de/N/PKG), there from
+# the start. A maintenance pass rebuilds our rules when the uids change
+# (another user added or removed, the app installed later), with no moment
+# in which a chain is empty.
+_lpkg=com.google.android.captiveportallogin
+mkdir -p "$TMP/userde/0/$_lpkg" "$TMP/locked"; chown 10123 "$TMP/userde/0/$_lpkg"
+UNBOUND_APPDATA="$TMP/locked" UNBOUND_USERDATA="$TMP/locked" UNBOUND_MAINT=2 \
+    sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present || fail "login app: setup: redirect up"
+assert_contains "login app exempt before the first unlock" "--uid-owner 10123 -j RETURN" \
+    "$(cat "$STUB_STATE/iptables/nat/UNBOUND_DNS")"
+log_mark="$(wc -l < "$D/log/module.log")"; _live="$(live_jumps)"; _m="$(calls_mark)"
+mkdir -p "$TMP/userde/11/$_lpkg"; chown 1110123 "$TMP/userde/11/$_lpkg"     # a user added
+# Logged once every rule is rebuilt.
+wait_for 10 new_log_has 'redirect: rebuilt, as the apps it lets past changed' && pass \
+    || fail "login app: rebuilt at a maintenance pass, and logged"
+for _c in iptables/nat/UNBOUND_DNS ip6tables/nat/UNBOUND_DNS iptables/filter/UNBOUND_DOT ip6tables/filter/UNBOUND_DOT; do
+    grep -q -- '--uid-owner 1110123 -j RETURN' "$STUB_STATE/$_c" && pass || fail "login app: a new user's copy exempt in $_c"
+done
+assert_eq "login app: no chain emptied while its jump was live" "" "$(flushed_live "$_m" "$_live")"
+# Once: the next maintenance passes leave the rules alone.
+sleep 1; _m="$(calls_mark)"; sleep 5
+calls_after "$_m" | grep -q -- '-A UNBOUND_DNS ' && fail "login app: rebuilt again although nothing changed" || pass
+rm -rf "$TMP/userde/11"                                                       # the user removed
+wait_for 10 eval '! grep -q 1110123 "$STUB_STATE/iptables/nat/UNBOUND_DNS"' && pass \
+    || fail "login app: a removed user's uid dropped at a maintenance pass"
+ctl stop >/dev/null; wait_for 10 daemon_gone
+rm -rf "$TMP/userde" "$TMP/locked"
+
 # --- hot install: the new version's supervisor takes over ------------------------
 dpid() { cat "$D/run/daemon.pid" 2>/dev/null; }
 new_dpid() { _np="$(dpid)"; [ -n "$_np" ] && [ "$_np" != "$1" ] && [ -d "/proc/$_np" ]; }

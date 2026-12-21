@@ -33,11 +33,26 @@ exempt_uids() {
     echo "$UB_UID"
     echo "$AID_NETWORK_STACK"
     # For each user on the phone: each runs its own copy, with its own uid.
+    # The device-encrypted folder first: at boot the supervisor starts before
+    # the first unlock, while the other two paths' names are encrypted.
     for _p in $CAPTIVE_PORTAL_PKGS; do
-        for _d in "$APPDATA/$_p" "$USERDATA"/*/"$_p"; do
+        for _d in "$USERDE"/*/"$_p" "$APPDATA/$_p" "$USERDATA"/*/"$_p"; do
             [ -d "$_d" ] && stat -c %u "$_d" 2>/dev/null
         done
     done
+}
+
+# exempt_list: the exempt uids, once each, on one line, in $_eu.
+exempt_list() { _eu="$(exempt_uids | awk '!seen[$0]++' | tr '\n' ' ')"; _eu="${_eu% }"; }
+
+# exempt_changed: the exempt uids are not those our rules were built with
+# (another user added or removed, the login app installed later). Run on
+# maintenance passes; leaves the new list in $_eu.
+exempt_changed() {
+    exempt_list
+    _eo=""
+    read -r _eo 2>/dev/null < "$RUN/exempt.uids"
+    [ "$_eu" != "$_eo" ]
 }
 
 _ipt() { "$@" 2>/dev/null; }
@@ -229,10 +244,13 @@ _dot_del() {
     return 0
 }
 
-# redirect_apply: IPv4 must succeed; IPv6 is recorded as ok/unsupported/blocked.
-# IPv6 goes first so its status is known by the time the IPv4 jump (which
-# redirect_active looks for) appears.
+# redirect_apply [LINE]: IPv4 must succeed; IPv6 is recorded as
+# ok/unsupported/blocked. IPv6 goes first so its status is known by the time
+# the IPv4 jump (which redirect_active looks for) appears. Over rules already
+# in place it rebuilds them all, with no empty moment; LINE is logged then
+# instead of "redirect: on".
 redirect_apply() {
+    rm -f "$RUN/dot.ip6tables"              # rebuilt below, with or without IPv6 NAT
     if _chains_add ip6tables; then
         echo ok > "$RUN/redirect.v6"
     else
@@ -246,7 +264,8 @@ redirect_apply() {
         log "redirect: failed to install IPv4 rules"
         return 1
     fi
-    log "redirect: on"
+    exempt_list; echo "$_eu" > "$RUN/exempt.uids"
+    log "${1:-redirect: on}"
 }
 
 redirect_remove() {
@@ -254,7 +273,7 @@ redirect_remove() {
     _chains_del ip6tables
     _v6_block_del
     rm -f "$RUN/redirect.v6" "$RUN/v6.failed" "$RUN/nat64.iptables" "$RUN/nat64.ip6tables" \
-        "$RUN/dot.iptables" "$RUN/dot.ip6tables"
+        "$RUN/dot.iptables" "$RUN/dot.ip6tables" "$RUN/exempt.uids"
 }
 
 # _has_jump IPT TABLE CHAIN: OUTPUT in TABLE still jumps to CHAIN. Reads
