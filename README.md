@@ -11,6 +11,9 @@ release is published whenever Unbound or one of its libraries updates.
   encrypted (DNS-over-TLS) to Cloudflare, Quad9, ControlD or your own servers.
 - **Every app:** all of the phone's DNS goes to Unbound. Android's Private
   DNS is turned off while the module runs and comes back when you remove it.
+  Browsers and apps with their own encrypted DNS (DNS-over-HTTPS), such as
+  Chrome's, are made to use Unbound too: known DNS-over-HTTPS servers don't
+  exist for them.
 - **Blocklists:** lists in hosts, domain, adblock, dnsmasq or Unbound format,
   plus your own blocklist and allowlist. A blocked domain includes its
   subdomains, and your own entries always win.
@@ -38,7 +41,8 @@ release is published whenever Unbound or one of its libraries updates.
    keeps Recursive or your current choice). On KernelSU v3.3.2 or newer,
    KernelSU-Next it starts right away; on Magisk and APatch,
    reboot.
-3. Add blocklists in the WebUI. Nothing is blocked until you do.
+3. Add blocklists in the WebUI. Apart from apps' own encrypted DNS servers,
+   nothing is blocked until you do.
 
 **Check a download.** GitHub shows a SHA-256 for each file on the release
 page; compare it with your copy. Or, with the GitHub CLI, check that the
@@ -72,7 +76,8 @@ need a WebUI host app such as KsuWebUI or MMRL.
     protection (no private or local addresses, such as 127.0.0.1, in
     answers from the internet).
   - **Network and blocking:** use IPv6 to reach DNS servers; ask the
-    network for local names; fall back to the network's DNS (off: DNS
+    network for local names; stop apps using their own encrypted DNS (on);
+    fall back to the network's DNS (off: DNS
     fails on such Wi-Fi until Unbound can resolve, and also while Unbound
     is not running); notify about lasting problems; what blocked names
     answer ("no such domain" or 0.0.0.0); log level.
@@ -115,8 +120,13 @@ paste the report into a bug report.
 
 - **Recursive isn't encrypted.** Your network can see the names you look up,
   but no single DNS company gets all of them. A forwarder is the opposite.
-- **Apps with their own DNS-over-HTTPS bypass Unbound**, such as Chrome's
-  "Use secure DNS".
+- **Apps with their own DNS-over-HTTPS** (Chrome's "Use secure DNS", for
+  one) are made to use Unbound: with "Stop apps using their own encrypted
+  DNS" on, Unbound answers "no such domain" for known DNS-over-HTTPS
+  servers, and browsers fall back to the phone's DNS. An app that reaches
+  such a server by its IP address still gets past. Chrome set to a custom
+  secure DNS provider doesn't fall back: pages stop loading until you turn
+  that off in Chrome. Allowing a server's name lets that one through.
 - **Certificates you turn off in Android's settings** are not trusted for list
   downloads or for DNS-over-TLS either. With DNS-over-TLS, Unbound restarts
   once to pick the change up. While it restarts, the phone uses the

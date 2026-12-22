@@ -496,6 +496,20 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     is starting" (`netcheck.sh`). With falling back on, every text is as
     before. The WebUI test runs a real slow start (`start-delay`) with
     falling back off; each new check failed on the old code.
+60. **Stop apps using their own encrypted DNS** (item 5 of the idea list;
+    design and plan `2026-12-22-doh-block*`; the owner chose names only, on
+    by default). `BLOCK_DOH=1`: `options.conf` gets an `always_nxdomain`
+    zone for each name in `conf/doh.list` (about 50 DNS-only names of
+    DNS-over-HTTPS servers, and Firefox's `use-application-dns.net`), minus
+    what the allowlist covers, a `transparent` zone for an allowed name
+    under a listed one; an allowlist change rewrites `options.conf` first.
+    Chrome in automatic mode then uses the phone's DNS; Chrome set to a
+    custom provider stops loading pages (the switch's text says so). Left
+    out of the list: `cloudflare-gateway.com` (Cloudflare Zero Trust, no
+    fallback). Tests: `test_ctl_settings.sh` (default, allowlist, diag,
+    reset), the live Unbound (no such domain with 0.0.0.0 answers, a name a
+    list blocks too), the WebUI switch, and the emulator (`dns.google` and
+    `cloudflare-dns.com` do not exist, `www.cloudflare.com` does).
 
 ## What is left
 
@@ -613,6 +627,11 @@ as new:
 - Fail closed, the log: the "kept" line comes after each failed start's
   own "redirect: on" (still once per outage). The WebUI's texts were put
   right in item 59.
+- Apps' own encrypted DNS: names only, so an app that reaches a
+  DNS-over-HTTPS server by its address still gets past. A list that also
+  blocks Firefox's `use-application-dns.net`, with blocked names answering
+  0.0.0.0, answers it 0.0.0.0 (the list's line comes later and wins), and
+  Firefox keeps its own DNS.
 - A fail-closed takeover waits 10 s for the new supervisor's start-up
   cleanup, then removes `run/takeover`; on a phone slower than that, the
   cleanup would drop the kept redirect for a moment. A stale marker is

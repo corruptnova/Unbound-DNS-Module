@@ -2,7 +2,7 @@
 
 const KEYS = ['RESOLVER', 'CACHE_SIZE', 'CACHE_MIN_TTL', 'CACHE_MAX_TTL', 'PREFETCH', 'SERVE_EXPIRED',
   'CACHE_KEEP', 'THREADS', 'DNSSEC', 'DNSSEC_PERMISSIVE', 'QNAME_MIN', 'REBIND_PROTECT', 'UPSTREAM_IPV6',
-  'LOCAL_NAMES', 'BLOCK_ANSWER', 'LOG_LEVEL', 'NETWORK_FALLBACK', 'NOTIFY', 'HIDE_SNI'];
+  'LOCAL_NAMES', 'BLOCK_ANSWER', 'LOG_LEVEL', 'NETWORK_FALLBACK', 'NOTIFY', 'HIDE_SNI', 'BLOCK_DOH'];
 
 const form = $('settings-form');
 let loaded = null; // last state read from ctl.sh: {settings, forwarders, anchor, ...}

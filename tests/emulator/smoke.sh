@@ -154,6 +154,11 @@ q1="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
 [ "$q1" -gt "$q0" ] && ok "Unbound counted the queries ($q0 -> $q1)" || bad "query count did not grow ($q0 -> $q1)"
 ctl status | grep -q '"ipv6":"ok"' && ok "IPv6 DNS redirected" || echo "note: IPv6 NAT not available on this image"
 
+say "apps' own encrypted DNS (on by default): known DNS-over-HTTPS servers do not exist"
+wait_until 20 "dns.google answers no such domain" unresolvable dns.google
+wait_until 20 "cloudflare-dns.com answers no such domain" unresolvable cloudflare-dns.com
+wait_until 20 "a name next to them still resolves (www.cloudflare.com)" resolves www.cloudflare.com
+
 say "DNS cache"
 answers() { ctl status | sed -n 's/.*"cache_answers":\([0-9]*\).*/\1/p'; }
 before="$(answers)"

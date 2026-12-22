@@ -129,6 +129,22 @@ at boot the supervisor starts before the first unlock, while the names in
 rebuilds the rules when the exempt uids change (`exempt_changed`, against
 `run/exempt.uids`).
 
+**Apps' own encrypted DNS.** DNS-over-HTTPS runs on port 443 like any web
+traffic, so it is caught by the server's name: with `BLOCK_DOH=1` (the
+default) `doh_zones` in `settings.sh` writes an `always_nxdomain` zone into
+`options.conf` for each name in `conf/doh.list` (and all under it),
+whatever "blocked names answer" says: Firefox turns its default DoH off only
+on "no such domain" for `use-application-dns.net`. Browsers in automatic
+mode then fall back to the phone's DNS. `options.conf` is rewritten at
+every start and settings change, so an update has the zones at its first
+start and the switch is an ordinary settings reload; the blocklist count
+stays the lists'. The allowlist wins: a listed name it covers is left out,
+a name it allows under a listed one gets a `transparent` zone, and an
+allowlist change rewrites `options.conf` before its reload. A name a list
+blocks too loads with a warning ("duplicate local-zone"), the list's line,
+read later, winning. Apps that reach a server by its address still get
+past (names only, the owner's choice).
+
 **Sandbox.** Unbound runs chrooted in `/data/adb/unbound` as uid 3003
 (`inet`), which may write only `var/` (the trust anchor). Downloads and
 `unbound-anchor` run as uid 9999 with only the `inet` group, through
