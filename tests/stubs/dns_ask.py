@@ -1,8 +1,9 @@
-"""dns_ask.py UID SERVER NAME [tcp] [own] [unconnected]: ask SERVER, port 53,
-for NAME's address, as the app with that uid. As on Android 11 and later,
-root opens the socket and then hands it to the app (netd's fchown): the
-kernel's record of who opened it still says root. own: the app opened it
-itself. Prints the address, or the answer's code, or ERR."""
+"""dns_ask.py UID SERVER NAME [tcp] [own] [unconnected] [mark=N] [from=IP]:
+ask SERVER, port 53, for NAME's address, as the app with that uid. As on
+Android 11 and later, root opens the socket and then hands it to the app
+(netd's fchown): the kernel's record of who opened it still says root. own: the app opened it
+itself. mark: the mark netd gives it, which chooses the network. from: the
+address it is bound to. Prints the address, or the answer's code, or ERR."""
 import os
 import socket
 import struct
@@ -10,12 +11,21 @@ import sys
 
 uid, server, name, how = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4:]
 tcp = "tcp" in how
+opt = dict(h.split("=", 1) for h in how if "=" in h)
 if "own" in how:
-    os.setuid(uid)
+    os.setresuid(uid, uid, 0)
 s = socket.socket(socket.AF_INET6 if ":" in server else socket.AF_INET,
                   socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM)
-if "own" not in how:
+if "own" in how:
+    os.seteuid(0)
+else:
     os.fchown(s.fileno(), uid, -1)
+if "mark" in opt:
+    s.setsockopt(socket.SOL_SOCKET, 36, int(opt["mark"], 0))    # SO_MARK
+if "from" in opt:
+    s.bind((opt["from"], 0))
+if "own" in how:
+    os.setresuid(uid, uid, uid)
 s.settimeout(4)
 q = struct.pack(">HHHHHH", 0x1234, 0x100, 1, 0, 0, 0)
 q += b"".join(bytes([len(x)]) + x.encode() for x in name.split(".")) + b"\0" + struct.pack(">HH", 1, 1)

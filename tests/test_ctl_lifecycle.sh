@@ -109,8 +109,8 @@ our_rules() {
         echo "== $_c"; cat "$STUB_STATE/$_c" 2>/dev/null
     done
 }
-rapply() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/apps.sh"; . "$MOD/lib/redirect.sh"; redirect_apply ) >/dev/null 2>&1; }
-rremove() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/apps.sh"; . "$MOD/lib/redirect.sh"; redirect_remove ) >/dev/null 2>&1; }
+rapply() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/apps.sh"; . "$MOD/lib/login.sh"; . "$MOD/lib/redirect.sh"; redirect_apply ) >/dev/null 2>&1; }
+rremove() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/apps.sh"; . "$MOD/lib/login.sh"; . "$MOD/lib/redirect.sh"; redirect_remove ) >/dev/null 2>&1; }
 rapply                                      # built afresh: the rules as they should be
 _want="$(our_rules)"
 # Rules of an older version, other ones, with their jumps in place.

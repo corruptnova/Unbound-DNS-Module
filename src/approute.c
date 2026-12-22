@@ -1,27 +1,30 @@
 /*
- * approute: the routing rules behind "Apps without blocking" (lib/apps.sh).
+ * approute: the routing rules behind "Apps without blocking" (lib/apps.sh)
+ * and Wi-Fi login pages (lib/login.sh).
  *
  * Android's resolver opens a lookup's socket as root and hands it to the app
  * that asked (fchown). The firewall's uid match goes by who opened a socket;
  * a routing rule goes by who owns it now, and since Linux 4.17 it can also
  * match a port. Android's own "ip" cannot write such a rule, so this does.
  *
- * For each app: "its uid, port 53: look in table TABLE". That table has one
- * route: everything is local, sent from an address of its own (SRC4, SRC6).
- * The module's redirect then takes the lookup to Unbound, which goes by that
- * address. Only rules with our priority and table are ever looked at,
- * changed or removed.
+ * For each app: "its uid, port 53: look in our table". That table has one
+ * route: everything is local, sent from an address of its own, by which the
+ * firewall and Unbound then know the lookup. There are three kinds, each with
+ * a table and an address: 4 and 6, the apps without blocking, whose lookups
+ * the module's redirect takes to Unbound; and login (IPv4), Android's Wi-Fi
+ * login app, whose lookups go on to the network's own server. Only rules with
+ * a kind's priority and table are ever looked at, changed or removed.
  *
  *   approute check
  *       Can this kernel do it? An older one takes such a rule but overlooks
  *       the port, and all of an app's traffic would follow it: tried with a
  *       uid no app has.
  *
- *   approute set 4|6 [UID...]
- *       Make the rules of that family exactly those for the UIDs, and the
- *       route. No UID: no rule of ours, and no route.
+ *   approute set 4|6|login [UID...]
+ *       Make the rules of that kind exactly those for the UIDs, and its
+ *       routes. No UID: no rule of that kind, and no route.
  *
- *   approute list 4|6
+ *   approute list 4|6|login
  *       Print the uids that have a rule, one per line, in order.
  *
  * Exit status: 0 done (check: yes), 1 check: no, or something could not be
@@ -40,10 +43,21 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#define PRIORITY 5337           /* after the local table (0), before Android's own (10000 up) */
-#define TABLE 533753            /* Android's own are 1000 + an interface's number */
-#define SRC4 "127.53.53.7"      /* these two as APP_SRC4 and APP_SRC6 in lib/apps.sh */
-#define SRC6 "::1"
+/* Priorities: after the local table (0), before Android's own (10000 up), and
+ * the login app first, should it be an app without blocking too. Tables:
+ * Android's own are 1000 + an interface's number. */
+struct kind {
+    const char *name;
+    int family;
+    uint32_t priority, table;
+    const char *src;            /* as APP_SRC4, APP_SRC6 and LOGIN_SRC in lib/ */
+    int add_src;                /* src is no address of the phone: make it one */
+};
+static const struct kind kinds[] = {
+    { "4", AF_INET, 5337, 533753, "127.53.53.7", 0 },
+    { "6", AF_INET6, 5337, 533753, "::1", 0 },
+    { "login", AF_INET, 5336, 533754, "198.18.53.53", 1 },
+};
 #define NOBODY 4294967294U      /* no app's uid; 4294967295 is no uid at all */
 
 static int nl;                  /* the rtnetlink socket */
@@ -73,8 +87,8 @@ static void die(const char *what)
 static void usage(void)
 {
     fprintf(stderr, "usage: approute check\n"
-                    "       approute set 4|6 [UID...]\n"
-                    "       approute list 4|6\n");
+                    "       approute set 4|6|login [UID...]\n"
+                    "       approute list 4|6|login\n");
     exit(126);
 }
 
@@ -127,47 +141,75 @@ static int change(struct request *r)
 }
 
 /* Add or delete a rule of ours. */
-static int change_rule(int family, int type, struct rule x)
+static int change_rule(const struct kind *k, int type, struct rule x)
 {
     struct fib_rule_port_range port = { 53, 53 };
-    uint32_t prio = PRIORITY, table = TABLE;
     struct request r;
 
     begin(&r, type, type == RTM_NEWRULE ? NLM_F_CREATE | NLM_F_EXCL : 0, sizeof r.u.rule);
-    r.u.rule.family = (uint8_t)family;
+    r.u.rule.family = (uint8_t)k->family;
     r.u.rule.action = FR_ACT_TO_TBL;
     r.u.rule.table = RT_TABLE_UNSPEC;
-    attr(&r, FRA_PRIORITY, &prio, sizeof prio);
-    attr(&r, FRA_TABLE, &table, sizeof table);
+    attr(&r, FRA_PRIORITY, &k->priority, sizeof k->priority);
+    attr(&r, FRA_TABLE, &k->table, sizeof k->table);
     attr(&r, FRA_UID_RANGE, &x.uid, sizeof x.uid);
     if (x.port)
         attr(&r, FRA_DPORT_RANGE, &port, sizeof port);
     return change(&r);
 }
 
-/* The route everything in our table takes: local, from our address. */
-static int change_route(int family, int type)
+/* Add or delete a local route. In k's table: everything, sent from k's
+ * address. Or, for that address, in the kernel's table of the phone's own:
+ * it is one then, though no interface shows it. */
+static int change_route(const struct kind *k, int type, int own_address)
 {
-    uint32_t table = TABLE, lo = if_nametoindex("lo");
+    uint32_t table = own_address ? RT_TABLE_LOCAL : k->table, lo = if_nametoindex("lo");
+    size_t len = k->family == AF_INET ? 4 : 16;
     unsigned char src[16];
     struct request r;
 
-    if (inet_pton(family, family == AF_INET ? SRC4 : SRC6, src) != 1)
+    if (inet_pton(k->family, k->src, src) != 1)
         die("address");
     begin(&r, type, type == RTM_NEWROUTE ? NLM_F_CREATE | NLM_F_REPLACE : 0, sizeof r.u.route);
-    r.u.route.rtm_family = (uint8_t)family;
+    r.u.route.rtm_family = (uint8_t)k->family;
     r.u.route.rtm_table = RT_TABLE_UNSPEC;
     r.u.route.rtm_protocol = RTPROT_STATIC;
     r.u.route.rtm_scope = RT_SCOPE_HOST;
     r.u.route.rtm_type = RTN_LOCAL;
+    if (own_address) {
+        r.u.route.rtm_dst_len = (unsigned char)(len * 8);
+        attr(&r, RTA_DST, src, len);
+    }
     attr(&r, RTA_TABLE, &table, sizeof table);
     attr(&r, RTA_OIF, &lo, sizeof lo);
-    attr(&r, RTA_PREFSRC, src, family == AF_INET ? 4 : 16);
+    attr(&r, RTA_PREFSRC, src, len);
     return change(&r);
 }
 
+/* Both routes of k, or neither. The address first: the other names it. */
+static int change_routes(const struct kind *k, int add)
+{
+    int type = add ? RTM_NEWROUTE : RTM_DELROUTE, bad = 0, i;
+
+    for (i = 0; i < 2; i++) {
+        int own_address = add ? !i : i, e;
+
+        if (own_address && !k->add_src)
+            continue;
+        e = change_route(k, type, own_address);
+        /* Nothing to remove: no such route, or a kernel without this family. */
+        if (!e || (!add && (e == ESRCH || e == ENOENT || e == EOPNOTSUPP)))
+            continue;
+        fprintf(stderr, "approute: route: %s\n", strerror(e));
+        bad = 1;
+        if (add)
+            break;
+    }
+    return bad;
+}
+
 /* Is h a rule of ours? Then what it matches, in *out. */
-static int ours(const struct nlmsghdr *h, int family, struct rule *out)
+static int ours(const struct nlmsghdr *h, const struct kind *k, struct rule *out)
 {
     struct fib_rule_hdr *f = NLMSG_DATA(h);
     struct rtattr *a = (struct rtattr *)(void *)((char *)f + NLMSG_ALIGN(sizeof *f));
@@ -175,7 +217,7 @@ static int ours(const struct nlmsghdr *h, int family, struct rule *out)
     uint32_t prio = 0, table = f->table;
     int uid = 0;
 
-    if (h->nlmsg_type != RTM_NEWRULE || f->family != family)
+    if (h->nlmsg_type != RTM_NEWRULE || f->family != k->family)
         return 0;
     out->port = 0;
     for (; RTA_OK(a, left); a = RTA_NEXT(a, left)) {
@@ -195,11 +237,11 @@ static int ours(const struct nlmsghdr *h, int family, struct rule *out)
             out->port = p.start == 53 && p.end == 53;
         }
     }
-    return prio == PRIORITY && table == TABLE && uid;
+    return prio == k->priority && table == k->table && uid;
 }
 
-/* Every rule of ours, in *out (malloced); returns how many. */
-static size_t rules(int family, struct rule **out)
+/* Every rule of kind k, in *out (malloced); returns how many. */
+static size_t rules(const struct kind *k, struct rule **out)
 {
     static char buf[65536] __attribute__((aligned(NLMSG_ALIGNTO)));
     size_t n = 0, room = 0;
@@ -207,7 +249,7 @@ static size_t rules(int family, struct rule **out)
 
     *out = NULL;
     begin(&r, RTM_GETRULE, NLM_F_DUMP, sizeof r.u.rule);
-    r.u.rule.family = (uint8_t)family;
+    r.u.rule.family = (uint8_t)k->family;
     if (send(nl, &r, r.h.nlmsg_len, 0) < 0)
         die("send");
     for (;;) {
@@ -231,7 +273,7 @@ static size_t rules(int family, struct rule **out)
                 errno = -((struct nlmsgerr *)NLMSG_DATA(h))->error;
                 die("list the rules");
             }
-            if (!ours(h, family, &x))
+            if (!ours(h, k, &x))
                 continue;
             if (n == room) {
                 room = room ? room * 2 : 64;
@@ -253,24 +295,24 @@ static int fits(struct rule x, uint32_t uid)
 static int check(void)
 {
     struct rule probe = { { NOBODY, NOBODY }, 1 }, *have;
-    int yes = 0, e = change_rule(AF_INET, RTM_NEWRULE, probe);
+    int yes = 0, e = change_rule(kinds, RTM_NEWRULE, probe);
     size_t i, n;
 
     if (e && e != EEXIST)
         return 1;
-    n = rules(AF_INET, &have);
+    n = rules(kinds, &have);
     for (i = 0; i < n; i++)
         yes |= fits(have[i], NOBODY);
     probe.port = 0;             /* as an older kernel kept it: matches either */
-    change_rule(AF_INET, RTM_DELRULE, probe);
+    change_rule(kinds, RTM_DELRULE, probe);
     free(have);
     return !yes;
 }
 
-static int list(int family)
+static int list(const struct kind *k)
 {
     struct rule *have;
-    size_t i, n = rules(family, &have);
+    size_t i, n = rules(k, &have);
 
     for (i = 0; i < n; i++)
         if (have[i].port && have[i].uid.start == have[i].uid.end && have[i].uid.start != NOBODY)
@@ -279,29 +321,24 @@ static int list(int family)
     return fflush(stdout) ? 1 : 0;
 }
 
-static int set(int family, uint32_t *uids, size_t count)
+static int set(const struct kind *k, uint32_t *uids, size_t count)
 {
     struct rule *have;
     size_t i, j, n;
-    int e, bad = 0;
+    int e, bad;
 
     /* The route is what makes the rules do anything: there before the first,
      * and gone, in one step, before the last. */
-    e = change_route(family, count ? RTM_NEWROUTE : RTM_DELROUTE);
-    /* Nothing to remove: no such route, or a kernel without this family. */
-    if (e && (count || (e != ESRCH && e != ENOENT && e != EOPNOTSUPP))) {
-        fprintf(stderr, "approute: route: %s\n", strerror(e));
-        if (count)
-            return 1;
-        bad = 1;
-    }
-    n = rules(family, &have);
+    bad = change_routes(k, count > 0);
+    if (bad && count)
+        return 1;
+    n = rules(k, &have);
     for (i = 0; i < count; i++) {
         struct rule want = { { uids[i], uids[i] }, 1 };
 
         for (j = 0; j < n && !fits(have[j], uids[i]); j++)
             ;
-        if (j < n || !(e = change_rule(family, RTM_NEWRULE, want)) || e == EEXIST)
+        if (j < n || !(e = change_rule(k, RTM_NEWRULE, want)) || e == EEXIST)
             continue;
         fprintf(stderr, "approute: rule for %u: %s\n", uids[i], strerror(e));
         bad = 1;
@@ -309,7 +346,7 @@ static int set(int family, uint32_t *uids, size_t count)
     for (j = 0; j < n; j++) {
         for (i = 0; i < count && !fits(have[j], uids[i]); i++)
             ;
-        if (i < count || !(e = change_rule(family, RTM_DELRULE, have[j])) || e == ENOENT)
+        if (i < count || !(e = change_rule(k, RTM_DELRULE, have[j])) || e == ENOENT)
             continue;
         fprintf(stderr, "approute: remove the rule for %u: %s\n", have[j].uid.start, strerror(e));
         bad = 1;
@@ -320,8 +357,10 @@ static int set(int family, uint32_t *uids, size_t count)
 
 int main(int argc, char **argv)
 {
-    int family, i;
+    const struct kind *k = NULL;
     uint32_t *uids;
+    size_t n;
+    int i;
 
     if (argc < 2)
         usage();
@@ -330,11 +369,13 @@ int main(int argc, char **argv)
         die("socket");
     if (argc == 2 && !strcmp(argv[1], "check"))
         return check();
-    if (argc < 3 || (strcmp(argv[2], "4") && strcmp(argv[2], "6")))
+    for (n = 0; argc >= 3 && n < sizeof kinds / sizeof *kinds; n++)
+        if (!strcmp(argv[2], kinds[n].name))
+            k = &kinds[n];
+    if (!k)
         usage();
-    family = argv[2][0] == '4' ? AF_INET : AF_INET6;
     if (argc == 3 && !strcmp(argv[1], "list"))
-        return list(family);
+        return list(k);
     if (strcmp(argv[1], "set"))
         usage();
     uids = calloc((size_t)argc, sizeof *uids);
@@ -351,7 +392,7 @@ int main(int argc, char **argv)
             usage();
         uids[i - 3] = (uint32_t)v;
     }
-    i = set(family, uids, (size_t)(argc - 3));
+    i = set(k, uids, (size_t)(argc - 3));
     free(uids);
     return i;
 }

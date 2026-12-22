@@ -31,9 +31,12 @@ release is published whenever Unbound or one of its libraries updates.
 - **Blocked lookups:** optionally see which names were blocked (off by default).
 - **Apps without blocking:** leave out an app that breaks when something is
   blocked. Its lookups still go through Unbound, encrypted if you chose that.
-- **Wi-Fi login pages and IPv6-only carriers** keep working. (On a kernel
-  that can't redirect IPv6 DNS, with falling back to the network's DNS off,
-  DNS fails instead on an IPv6-only carrier.)
+- **Wi-Fi login pages** ("Sign in to network"): Android's login app, and only
+  it, asks that Wi-Fi's own DNS server (Android 11 and kernel 4.17 or later).
+  Some phones with Android 16 open the page in the browser instead: if it
+  doesn't load there, choose "Use classic view" in its menu.
+- **IPv6-only carriers** keep working. (On a kernel that can't redirect IPv6
+  DNS, with falling back to the network's DNS off, DNS fails instead.)
 
 ## Install
 

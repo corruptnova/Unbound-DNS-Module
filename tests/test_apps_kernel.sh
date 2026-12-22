@@ -34,7 +34,7 @@ if command -v clang >/dev/null 2>&1; then
     assert_ok "approute builds without warnings: clang" clang -Wall -Wextra -Werror -fsyntax-only "$REPO_DIR/src/approute.c"
 fi
 mkdir -p "$T/run" "$T/lists" "$T/log" "$TMP/w"
-for f in common settings lists localnames apps redirect daemon; do
+for f in common settings lists localnames apps login redirect daemon; do
     # shellcheck disable=SC1090
     . "$LIB_DIR/$f.sh"
 done

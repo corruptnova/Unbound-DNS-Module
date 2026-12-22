@@ -322,7 +322,7 @@ assert_contains "Action: on, status says falling back on: as before" "All DNS go
 # has asked the new Unbound: before, that start may not even be over, and
 # a second change would stop it and be taken for a failed start.
 settled() {
-    ( . "$MOD/lib/common.sh"; . "$MOD/lib/apps.sh"; . "$MOD/lib/redirect.sh"; . "$MOD/lib/settings.sh"
+    ( . "$MOD/lib/common.sh"; . "$MOD/lib/apps.sh"; . "$MOD/lib/login.sh"; . "$MOD/lib/redirect.sh"; . "$MOD/lib/settings.sh"
       . "$MOD/lib/daemon.sh"; redirect_settled )
 }
 sleep 60 & fake_ub=$!

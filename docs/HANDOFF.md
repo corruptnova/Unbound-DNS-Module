@@ -529,11 +529,10 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     `test_ctl_apps.sh`, the live Unbound, the WebUI page with and without
     the manager's app names, and the emulator (Play services' uid, chosen
     and taken back). Not checked: whether FinaSU gives the page names and
-    icons (no public source found); package names show otherwise. **The same
+    icons (no public source found); package names show otherwise. The same
     finding means the uid exemption of the Wi-Fi login app (item 58, and
-    older) most likely never matches its ordinary lookups either.** Falling
-    back to the network's DNS (on by default) is what lets a login page
-    load; with it off, the page likely cannot. Not looked into further.
+    older) never matches its ordinary lookups either (0 packets on the
+    emulator); see item 63.
 62. **Backup and restore** (item 7 of the idea list; design and plan
     `2026-12-22-backup-restore*`). See "Backup and restore" in
     `docs/DEVELOPMENT.md`. Manual only, by the owner's choice: nothing is
@@ -541,6 +540,25 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     line left out, refused files, a swapped file, rollback, a running list
     update, nearly full storage on a small tmpfs), the WebUI card, and the
     emulator (saved, readable through shared storage, restored).
+63. **Wi-Fi login pages** (design `2026-12-22-wifi-login-design.md`). The
+    login app's lookups now go to the DNS server of the network it signs in
+    to; see "Wi-Fi login pages" in `docs/DEVELOPMENT.md`. Before, with mobile
+    data on, a page only the Wi-Fi's server knows never loaded, as Unbound
+    works over mobile data and the fallback does not start. The owner chose
+    to leave Android's network check (uid 1073) on Unbound; the catch: without
+    mobile data and with falling back off, the sign-in prompt may not appear
+    unless the check's answer is in Unbound's cache (kept a day past its
+    time). Tests: `test_login_kernel.sh` (also on 6.8 with the older iptables
+    by hand, in a virtual machine; each rule broken in turn fails it),
+    `test_ctl_login.sh`, and the emulator (the login app's uid resolves a
+    blocked name, and any name while Unbound is down with falling back off).
+    **Not tried on a real login page yet.** Left out: (a) IPv6 DNS servers. A
+    Wi-Fi that gives those too may have the login app ask them first, and
+    Unbound answers. (b) Android 16 may open the page in the default browser
+    (a custom tab; Google's flag `captive_portal_custom_tabs`, or the Wi-Fi's
+    own wish): the lookups are the browser's then and go to Unbound. "Use
+    classic view" in the tab's menu goes back to the login app. The
+    diagnostics show the flag. The design says what covering it would take.
 
 ## What is left
 

@@ -7,14 +7,13 @@
 # IPv6 NAT keep their IPv6 DNS untouched rather than losing DNS altogether,
 # unless falling back is off: then filter/OUTPUT -> UNBOUND_DNS6 rejects it
 # (the same exemptions RETURN first).
-# Apps left out of the blocking are not told apart here but by where their
-# lookups come from: see apps.sh.
+# Apps left out of the blocking and Android's Wi-Fi login app are not told
+# apart here but by where their lookups come from: see apps.sh and login.sh.
 
 NAT_CHAIN=UNBOUND_DNS
 DOT_CHAIN=UNBOUND_DOT
 V6_CHAIN=UNBOUND_DNS6
 AID_NETWORK_STACK=1073
-CAPTIVE_PORTAL_PKGS="com.android.captiveportallogin com.google.android.captiveportallogin"
 
 # RFC 7050 NAT64 prefix discovery: Android asks the network's resolver for
 # the AAAA of ipv4only.arpa and only starts 464XLAT (clat) once that DNS64
@@ -29,19 +28,15 @@ NAT64_QNAME_LEN=15
 NAT64_AT_V4=40          # 20-byte IPv4 header (locally sent packets carry no options)
 NAT64_AT_V6=60          # 40-byte IPv6 header
 
-# Unbound itself, Android's network-validation stack and the captive portal
-# login app (so "Sign in to network" keeps working).
+# Unbound itself, Android's network stack and its Wi-Fi login app. The
+# firewall goes by who opened a socket: for the last two these are only the
+# sockets they open themselves. Their ordinary lookups are sent by Android's
+# resolver, as every app's: the network stack's (its check whether a network
+# works) go to Unbound, the login app's past it by login.sh.
 exempt_uids() {
     echo "$UB_UID"
     echo "$AID_NETWORK_STACK"
-    # For each user on the phone: each runs its own copy, with its own uid.
-    # The device-encrypted folder first: at boot the supervisor starts before
-    # the first unlock, while the other two paths' names are encrypted.
-    for _p in $CAPTIVE_PORTAL_PKGS; do
-        for _d in "$USERDE"/*/"$_p" "$APPDATA/$_p" "$USERDATA"/*/"$_p"; do
-            [ -d "$_d" ] && stat -c %u "$_d" 2>/dev/null
-        done
-    done
+    login_app_uids
 }
 
 # exempt_list: the exempt uids, once each, on one line, in $_eu.
@@ -59,11 +54,11 @@ exempt_changed() {
 
 _ipt() { "$@" 2>/dev/null; }
 
-# Only our own chains (UNBOUND_DNS, UNBOUND_DOT, UNBOUND_DNS6) and the jumps
-# into them are ever created, changed or removed. They never ACCEPT anything:
-# a packet is redirected (port 53), rejected (port 853, or 53 over IPv6
-# without IPv6 NAT) or handed on to the next rule, so another firewall's
-# rules keep working as before.
+# Only our own chains (UNBOUND_DNS, UNBOUND_DOT, UNBOUND_DNS6, UNBOUND_LOGIN)
+# and the jumps into them are ever created, changed or removed. They never
+# ACCEPT anything: a packet is redirected (port 53), rejected (port 853, or 53
+# over IPv6 without IPv6 NAT) or handed on to the next rule, so another
+# firewall's rules keep working as before.
 
 # _chain_open IPT TABLE CHAIN: CHAIN ready for its rules to be appended. One
 # already in place is not emptied: its jump may be live (a hot install's new
@@ -118,6 +113,12 @@ _nat64_return() {
         -j RETURN
 }
 
+# _login_return: append the RETURN for what login.sh marked. Without it, that
+# goes to Unbound as before.
+_login_return() {
+    _ipt iptables -w -t nat -A "$NAT_CHAIN" -s "$LOGIN_SRC" -m mark --mark "$LOGIN_MARK" -j RETURN
+}
+
 # _nat_chain IPT: (re)build our nat chain. Fails if the kernel has no NAT.
 _nat_chain() {
     _i="$1"
@@ -125,6 +126,7 @@ _nat_chain() {
     for _u in $(exempt_uids | awk '!seen[$0]++'); do
         _ipt "$_i" -w -t nat -A "$NAT_CHAIN" -m owner --uid-owner "$_u" -j RETURN || return 1
     done
+    [ "$_i" = ip6tables ] || _login_return
     # Without the string match, keep redirecting anyway.
     if _nat64_return "$_i" nat "$NAT_CHAIN"; then
         echo ok > "$RUN/nat64.$_i"
@@ -261,7 +263,7 @@ redirect_apply() {
         _v6_none
     fi
     if ! _chains_add iptables; then
-        apps_clear
+        apps_clear; login_clear
         _chains_del iptables
         _chains_del ip6tables
         _v6_block_del
@@ -272,18 +274,19 @@ redirect_apply() {
     exempt_list; echo "$_eu" > "$RUN/exempt.uids"
     log "${1:-redirect: on}"
     apps_sync
+    login_sync rebuild
 }
 
 redirect_remove() {
-    apps_clear
+    apps_clear; login_clear
     _chains_del iptables
     _chains_del ip6tables
     _v6_block_del
     rm -f "$RUN/redirect.v6" "$RUN/v6.failed" "$RUN/nat64.iptables" "$RUN/nat64.ip6tables" \
-        "$RUN/dot.iptables" "$RUN/dot.ip6tables" "$RUN/exempt.uids"
+        "$RUN/dot.iptables" "$RUN/dot.ip6tables" "$RUN/exempt.uids" "$RUN/login.failed"
 }
 
-# _has_jump IPT TABLE CHAIN: OUTPUT in TABLE still jumps to CHAIN. Reads
+# _has_jump IPT TABLE CHAIN [HOOK]: HOOK (OUTPUT) in TABLE still jumps to CHAIN. Reads
 # the rules with IPT-save, which (unlike "iptables -C") does not take the
 # xtables lock, so looking never makes another app's iptables command wait
 # or fail. Returns 0 yes, 1 no, 2 could not tell.
@@ -291,15 +294,15 @@ _has_jump() {
     _hj="$("$1-save" -t "$2" 2>/dev/null)"
     _hs=$?
     if [ "$_hs" = 127 ]; then                 # no IPT-save on this system
-        _ipt "$1" -w -t "$2" -C OUTPUT -j "$3"
+        _ipt "$1" -w -t "$2" -C "${4:-OUTPUT}" -j "$3"
         return
     fi
     { [ "$_hs" = 0 ] && [ -n "$_hj" ]; } || return 2
-    case "$NL$_hj$NL" in *"$NL-A OUTPUT -j $3$NL"*) return 0 ;; esac
+    case "$NL$_hj$NL" in *"$NL-A ${4:-OUTPUT} -j $3$NL"*) return 0 ;; esac
     return 1
 }
 
-# _in_place IPT TABLE CHAIN: OUTPUT in TABLE jumps to CHAIN, and CHAIN still
+# _in_place IPT TABLE CHAIN [HOOK]: HOOK in TABLE jumps to CHAIN, and CHAIN still
 # holds rules. A chain another app emptied, its jump left, lets everything
 # through as a removed jump does. Reads as _has_jump does (the same single
 # IPT-save, no lock). Returns 0 yes, 1 no, 2 could not tell.
