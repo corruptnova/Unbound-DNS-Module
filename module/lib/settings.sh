@@ -256,6 +256,7 @@ settings_json() {
     done
     printf '},"forwarders":'
     json_lines "$FORWARDERS"
+    printf ',"apps":%s' "$(json_num "$(grep -c . "$APPS" 2>/dev/null)")"
     printf ',"resolver_label":"%s","anchor":' "$(json_esc "$(resolver_label "$(opt RESOLVER)")")"
     anchor_json
     printf '}\n'

@@ -1114,9 +1114,12 @@ fail_closed() {
 # everything on maintenance passes); IPv6 as NETWORK_FALLBACK says now.
 redirect_tick() {
     _scope=dns; [ "$_maint" = 1 ] && _scope=all
+    # An app was left out of the blocking or taken back (ctl.sh app-add):
+    # the mark goes before the list is read.
+    _rt_ex="$_maint"; [ -e "$RUN/apps.changed" ] && { rm -f "$RUN/apps.changed"; _rt_ex=1; }
     if [ "$_applied" = 0 ]; then
         redirect_apply && _applied=1
-    elif [ "$_maint" = 1 ] && exempt_changed; then
+    elif [ "$_rt_ex" = 1 ] && exempt_changed; then
         # shellcheck disable=SC2154  # _eu is set by exempt_changed (redirect.sh)
         redirect_apply "redirect: rebuilt, as the apps it lets past changed (uids $_eu)" || _applied=0
     elif redirect_missing "$_scope"; then

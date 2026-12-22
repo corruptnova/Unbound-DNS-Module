@@ -2,7 +2,8 @@
 # shellcheck shell=sh
 #
 # nat/OUTPUT -> UNBOUND_DNS: RETURN for exempt uids and NAT64 discovery,
-# REDIRECT udp/tcp 53 to UB_PORT. filter/OUTPUT -> UNBOUND_DOT: REJECT 853 (DNS-over-TLS/QUIC) so
+# REDIRECT udp/tcp 53 to APP_PORT for the apps left out of the blocking and
+# to UB_PORT for everything else. filter/OUTPUT -> UNBOUND_DOT: REJECT 853 (DNS-over-TLS/QUIC) so
 # nothing quietly bypasses the resolver. IPv6 is best effort: kernels without
 # IPv6 NAT keep their IPv6 DNS untouched rather than losing DNS altogether,
 # unless falling back is off: then filter/OUTPUT -> UNBOUND_DNS6 rejects it
@@ -42,12 +43,40 @@ exempt_uids() {
     done
 }
 
-# exempt_list: the exempt uids, once each, on one line, in $_eu.
-exempt_list() { _eu="$(exempt_uids | awk '!seen[$0]++' | tr '\n' ' ')"; _eu="${_eu% }"; }
+# app_uids [PACKAGE]: the uids of the apps left out of the blocking (in
+# lists/apps.list), or of PACKAGE, each user's copy, once each. Not those
+# below 10000: an app that shares Android's own uid would take all of
+# Android with it. One stat for them all.
+app_uids() {
+    (
+        if [ -n "${1:-}" ]; then _al="$1"
+        else _al="$(cat "$APPS" 2>/dev/null)"; fi
+        set --
+        while IFS= read -r _p; do
+            valid_package "$_p" || continue
+            for _d in "$USERDE"/*/"$_p" "$APPDATA/$_p" "$USERDATA"/*/"$_p"; do
+                [ -d "$_d" ] && set -- "$@" "$_d"
+            done
+        done <<EOF
+$_al
+EOF
+        [ $# = 0 ] || stat -c %u "$@" 2>/dev/null
+    ) | awk '$1 % 100000 >= 10000 && !seen[$1]++'
+}
 
-# exempt_changed: the exempt uids are not those our rules were built with
-# (another user added or removed, the login app installed later). Run on
-# maintenance passes; leaves the new list in $_eu.
+# exempt_list: the exempt uids, once each, on one line, in $_eu, then those
+# of the apps left out of the blocking.
+exempt_list() {
+    _eu="$(exempt_uids | awk '!seen[$0]++' | tr '\n' ' ')"; _eu="${_eu% }"
+    [ -s "$APPS" ] || return 0
+    _ea="$(app_uids | tr '\n' ' ')"
+    [ -z "$_ea" ] || _eu="$_eu; without blocking: ${_ea% }"
+}
+
+# exempt_changed: those uids are not the ones our rules were built with
+# (another user added or removed, an app installed later or anew, one left
+# out of the blocking or taken back). Run on maintenance passes and after
+# such a change; leaves the new list in $_eu.
 exempt_changed() {
     exempt_list
     _eo=""
@@ -128,6 +157,14 @@ _nat_chain() {
         echo unsupported > "$RUN/nat64.$_i"
         log "redirect: $_i has no string match; NAT64 discovery (IPv6-only networks) goes to Unbound"
     fi
+    # One of these that cannot be added is blocked like the rest: it never
+    # fails the redirect.
+    for _u in $(app_uids); do
+        for _pr in udp tcp; do
+            _ipt "$_i" -w -t nat -A "$NAT_CHAIN" -p "$_pr" --dport 53 -m owner --uid-owner "$_u" \
+                -j REDIRECT --to-ports "$APP_PORT"
+        done
+    done
     _ipt "$_i" -w -t nat -A "$NAT_CHAIN" -p udp --dport 53 -j REDIRECT --to-ports "$UB_PORT" || return 1
     _ipt "$_i" -w -t nat -A "$NAT_CHAIN" -p tcp --dport 53 -j REDIRECT --to-ports "$UB_PORT" || return 1
     _chain_close "$_i" nat "$NAT_CHAIN"
@@ -250,6 +287,8 @@ _dot_del() {
 # in place it rebuilds them all, with no empty moment; LINE is logged then
 # instead of "redirect: on".
 redirect_apply() {
+    # Read before the rules are built: a change meanwhile is then seen as one.
+    exempt_list; _ra_eu="$_eu"
     rm -f "$RUN/dot.ip6tables"              # rebuilt below, with or without IPv6 NAT
     if _chains_add ip6tables; then
         echo ok > "$RUN/redirect.v6"
@@ -264,7 +303,7 @@ redirect_apply() {
         log "redirect: failed to install IPv4 rules"
         return 1
     fi
-    exempt_list; echo "$_eu" > "$RUN/exempt.uids"
+    echo "$_ra_eu" > "$RUN/exempt.uids"
     log "${1:-redirect: on}"
 }
 

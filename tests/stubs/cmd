@@ -3,4 +3,11 @@
 # $STUB_STATE/cmd.fail: fails like a refused post.
 { printf 'cmd'; printf ' [%s]' "$@"; printf '\n'; } >> "$STUB_STATE/calls.log"
 [ -f "$STUB_STATE/cmd.fail" ] && { echo "error: permission denied" >&2; exit 1; }
+# "cmd package list packages [-U] [-3]" from $STUB_STATE/packages, lines
+# "PACKAGE UID[,UID...] user|system" (as Android prints them: -U adds the
+# uids, one per user, -3 leaves out system apps).
+if [ "$1 $2 $3" = "package list packages" ]; then
+    awk -v args=" $* " '{ if (args ~ / -3 / && $3 != "user") next
+        print "package:" $1 (args ~ / -U / ? " uid:" $2 : "") }' "$STUB_STATE/packages" 2>/dev/null
+fi
 exit 0

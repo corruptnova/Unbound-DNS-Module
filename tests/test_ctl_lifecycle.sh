@@ -109,30 +109,6 @@ our_rules() {
         echo "== $_c"; cat "$STUB_STATE/$_c" 2>/dev/null
     done
 }
-# live_jumps: our jumps in OUTPUT now, as FAMILY/CHAIN words.
-live_jumps() {
-    for _f in iptables ip6tables; do
-        cat "$STUB_STATE/$_f/nat/OUTPUT" "$STUB_STATE/$_f/filter/OUTPUT" 2>/dev/null \
-            | sed -n "s|^-j \(UNBOUND_[A-Z0-9]*\)$|$_f/\1|p"
-    done | tr '\n' ' '
-}
-# flushed_live MARK LIVE: the calls after MARK that emptied one of our
-# chains while OUTPUT still jumped to it. LIVE: live_jumps at MARK.
-flushed_live() {
-    calls_after "$1" | awk -v live="$2" '
-        BEGIN { n = split(live, l, " "); for (i = 1; i <= n; i++) on[l[i]] = 1 }
-        $1 == "iptables" || $1 == "ip6tables" {
-            op = ""; t = ""; j = ""
-            for (i = 2; i < NF; i++) {
-                if ($i ~ /^-[ADFI]$/) { op = $i; t = $(i + 1) }
-                if ($i == "-j") j = $(i + 1)
-            }
-            if (t == "OUTPUT" && j ~ /^UNBOUND_/) {
-                if (op == "-D") delete on[$1 "/" j]
-                else if (op == "-I" || op == "-A") on[$1 "/" j] = 1
-            } else if (op == "-F" && (($1 "/" t) in on)) print
-        }'
-}
 rapply() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/redirect.sh"; redirect_apply ) >/dev/null 2>&1; }
 rremove() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/redirect.sh"; redirect_remove ) >/dev/null 2>&1; }
 rapply                                      # built afresh: the rules as they should be

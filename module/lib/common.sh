@@ -20,6 +20,7 @@ LOCAL_LISTS="$LISTS/local"
 SOURCES="$LISTS/sources.list"
 ALLOW="$LISTS/allow.list"
 OWN_BLOCK="$LISTS/block.list"
+APPS="$LISTS/apps.list"    # apps left out of the blocking, a package a line
 SETTINGS="$DATA/settings.conf"
 CONF="$DATA/unbound.conf"
 TEST_CONF="$DATA/test.conf"
@@ -91,6 +92,16 @@ valid_url() {
 valid_name() {
     no_newline "$1" || return 1
     printf '%s\n' "$1" | grep -Eq '^[A-Za-z0-9 ._()+-]{1,48}$'
+}
+
+# valid_package NAME: an Android package name (com.example.app): a letter
+# first and a dot, so never a path. Builtins only.
+valid_package() {
+    case "$1" in
+        ''|[!A-Za-z]*|*[!A-Za-z0-9._]*) return 1 ;;
+        *.*) [ "${#1}" -le 255 ] ;;
+        *) return 1 ;;
+    esac
 }
 
 valid_id() { printf '%s\n' "$1" | grep -Eq '^[0-9a-f]{12}$' && no_newline "$1"; }

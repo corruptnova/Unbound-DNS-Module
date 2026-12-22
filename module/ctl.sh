@@ -52,6 +52,9 @@ usage: ctl.sh <command> [args]
   allow-remove DOMAIN
   block-add DOMAIN           always block DOMAIN and its subdomains (*.DOMAIN works too)
   block-remove DOMAIN
+  apps                       JSON of the apps and those left out of the blocking
+  app-add PACKAGE            leave an app out of the blocking (com.example.app)
+  app-remove PACKAGE
   update-lists [--force] [--bg]
                              download due (or all) lists and rebuild
   rebuild                    rebuild from cached lists and reload Unbound
@@ -557,6 +560,64 @@ list_edit() {
     lists_rebuild
 }
 
+# pass_wait SECONDS: until a supervisor pass that began after this call is
+# through (the handshake cmd_redirect describes). Fails when there is none
+# to wait for: no supervisor, or Unbound down or starting.
+pass_wait() {
+    daemon_running || return 1
+    : > "$RUN/redirect.asked"
+    wake_daemon
+    _pw=0
+    while [ -e "$RUN/redirect.asked" ] || [ -e "$RUN/redirect.seen" ]; do
+        { daemon_running && unbound_running && [ ! -e "$RUN/blocklist.starting" ]; } || return 1
+        [ "$_pw" -lt $(( $1 * 5 )) ] || return 1
+        sleep 0.2; _pw=$((_pw + 1))
+    done
+}
+
+# app_edit add|remove PACKAGE (caller holds the apps lock): the list, then
+# the rules, which only the supervisor changes. "applied": they are in place.
+app_edit() {
+    if [ "$1" = add ]; then
+        { cat "$APPS" 2>/dev/null; echo "$2"; } | LC_ALL=C sort -u > "$APPS.tmp"
+        log "apps: $2 added to the apps without blocking"
+    else
+        grep -vxF -- "$2" "$APPS" > "$APPS.tmp" 2>/dev/null
+        log "apps: $2 removed from the apps without blocking"
+    fi
+    mv -f "$APPS.tmp" "$APPS"
+    : > "$RUN/apps.changed"
+    _ap=false
+    pass_wait 20 && redirect_active && ! exempt_changed && _ap=true
+    printf '{"ok":true,"applied":%s}\n' "$_ap"
+}
+
+# apps_json: the apps Android lists, those that can be chosen (see
+# app_uids), and the chosen ones no longer installed. Every name printed is
+# a package name, so nothing needs escaping.
+apps_json() {
+    printf '{"sdk":%s,"apps":[' "$(json_num "$(getprop ro.build.version.sdk 2>/dev/null)")"
+    {
+        sed 's/^/L /' "$APPS" 2>/dev/null
+        cmd package list packages -3 2>/dev/null | sed 's/^package:/U /'
+        cmd package list packages -U 2>/dev/null | sed 's/^package:/P /'
+    } | awk '
+        function out(p, s, o, i) {
+            printf "%s{\"package\":\"%s\",\"system\":%s,\"on\":%s,\"installed\":%s}", (n++ ? "," : ""), p, s, o, i
+        }
+        $2 !~ /^[A-Za-z][A-Za-z0-9._]*$/ || $2 !~ /\./ { next }
+        $1 == "L" { on[$2] = 1; next }
+        $1 == "U" { user[$2] = 1; next }
+        {
+            if ($2 in seen) next
+            seen[$2] = 1
+            u = $3; sub(/^uid:/, "", u); sub(/,.*/, "", u)
+            if (u % 100000 >= 10000) out($2, ($2 in user) ? "false" : "true", ($2 in on) ? "true" : "false", "true")
+        }
+        END { for (p in on) if (!(p in seen)) out(p, "false", "true", "false") }'
+    printf ']}\n'
+}
+
 # diag: everything needed to see where DNS stops, as plain text.
 cmd_diag() {
     _sec() { printf '\n== %s\n' "$1"; }
@@ -575,6 +636,7 @@ cmd_diag() {
     _dg_doh="$(grep -c ' always_nxdomain$' "$OPTIONS_CONF" 2>/dev/null)"
     [ "${_dg_doh:-0}" = 0 ] || echo "options.conf: blocks $_dg_doh names of DNS-over-HTTPS servers"
     grep -vE '^[[:space:]]*(#|$)' "$DATA/custom.conf" 2>/dev/null | sed 's/^/custom.conf: /'
+    [ -s "$APPS" ] && echo "apps without blocking: $(grep -c . "$APPS") (uids: $(app_uids | tr '\n' ' '))"
     _sec "listening sockets (ports $UB_PORT and $APP_PORT)"
     _hex="$(printf '%04X \\|:%04X ' "$UB_PORT" "$APP_PORT")"
     for _f in /proc/net/udp /proc/net/udp6 /proc/net/tcp /proc/net/tcp6; do
@@ -794,6 +856,19 @@ case "$cmd" in
         _d="$(normalise_domain "${1:-}")" \
             || die "invalid domain name (use example.com or *.example.com; partial patterns are not possible)"
         run_locked update 300 list_edit "$OWN_BLOCK" "own blocklist" "${cmd#block-}" "$_d" ;;
+    apps) apps_json ;;
+    app-add)
+        valid_package "${1:-}" || die "invalid app: give its package name, like com.example.app"
+        if [ -z "$(app_uids "$1")" ]; then
+            for _d in "$USERDE"/*/"$1" "$APPDATA/$1" "$USERDATA"/*/"$1"; do
+                [ -d "$_d" ] && die "$1 runs as part of Android, under an ID many of its parts share: it can't be left out of the blocking"
+            done
+            die "$1 is not installed"
+        fi
+        run_locked apps 30 app_edit add "$1" ;;
+    app-remove)
+        valid_package "${1:-}" || die "invalid app: give its package name, like com.example.app"
+        run_locked apps 30 app_edit remove "$1" ;;
     update-lists)
         _force=0; _bg=0
         for _a in "$@"; do
