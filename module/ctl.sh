@@ -569,16 +569,16 @@ cmd_diag() {
     _sec "status"
     status_json
     _sec "config in use"
-    grep -E '^[[:space:]]*(interface|port|access-control|do-ip[46]|username|chroot):' "$CONF" "$DATA/runtime.conf" 2>/dev/null
+    grep -E '^[[:space:]]*(interface|interface-view|port|access-control|do-ip[46]|username|chroot):' "$CONF" "$DATA/runtime.conf" 2>/dev/null
     # The DNS-over-HTTPS servers' zones as one count, not a line each.
     grep -vE '^[[:space:]]*(#|$|local-zone:)' "$OPTIONS_CONF" 2>/dev/null | sed 's/^/options.conf: /'
     _dg_doh="$(grep -c ' always_nxdomain$' "$OPTIONS_CONF" 2>/dev/null)"
     [ "${_dg_doh:-0}" = 0 ] || echo "options.conf: blocks $_dg_doh names of DNS-over-HTTPS servers"
     grep -vE '^[[:space:]]*(#|$)' "$DATA/custom.conf" 2>/dev/null | sed 's/^/custom.conf: /'
-    _sec "listening sockets (port $UB_PORT)"
-    _hex="$(printf '%04X' "$UB_PORT")"
+    _sec "listening sockets (ports $UB_PORT and $APP_PORT)"
+    _hex="$(printf '%04X \\|:%04X ' "$UB_PORT" "$APP_PORT")"
     for _f in /proc/net/udp /proc/net/udp6 /proc/net/tcp /proc/net/tcp6; do
-        grep -i ":$_hex " "$_f" 2>/dev/null | awk -v f="${_f##*/}" '{print f, $2, "uid", $8}'
+        grep -i ":$_hex" "$_f" 2>/dev/null | awk -v f="${_f##*/}" '{print f, $2, "uid", $8}'
     done
     _sec "redirect rules (packet counters)"
     for _i in iptables ip6tables; do

@@ -34,6 +34,7 @@ UB_UID=3003                # "inet": network access on paranoid-network kernels
 DL_UID=9999                # "nobody": list downloads (curl) run as this user
 UB_PORT=5335
 TEST_PORT=5336             # the test Unbound of the network DNS fallback (fallback.sh)
+APP_PORT=5337              # Unbound without the lists, for apps left out of the blocking
 TAB="$(printf '\t')"
 NL='
 '

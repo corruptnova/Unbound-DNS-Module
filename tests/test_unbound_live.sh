@@ -48,6 +48,7 @@ printf 'B ads.example.com\nA ok.ads.example.com\nB other.test\n' | lists_merge "
 # spread of settings, and let real Unbound check each result.
 export UNBOUND_DATA="$T" UNBOUND_MODDIR="$REPO_DIR/module"
 . "$LIB_DIR/common.sh"
+APP_PORT=$((PORT + 5))                      # as the module's 5337, for apps without blocking
 . "$LIB_DIR/settings.sh"
 . "$LIB_DIR/localnames.sh"                  # options.conf names the announced domains forwarded
 for b in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt; do
@@ -179,6 +180,8 @@ server:
     local-zone: "." static
     local-data: "net.example.com. A 192.0.2.7"
     local-data: "short.example.com. 100 IN A 192.0.2.8"
+    local-data: "shop.ads.example.com. A 192.0.2.9"
+    local-data: "dns.google. A 192.0.2.10"
     local-data: "printer.lan. A 192.168.1.50"
     local-data: "printer.corp. A 192.168.1.51"
     local-data: "50.1.168.192.in-addr.arpa. PTR printer.lan."
@@ -199,6 +202,24 @@ upstream_network "127.0.0.1@$((PORT + 1))" && pass || fail "live: switched to th
 ubctl list_forwards | grep -q '^\. IN forward .*127\.0\.0\.1' && pass || fail "live: forwarding"
 assert_eq "live: answers through a network DNS server without DNSSEC" 192.0.2.7 "$(q +short net.example.com A)"
 assert_contains "live: still blocking through the network's DNS server" "status: NXDOMAIN" "$(q ads.example.com A)"
+# Apps without blocking: the firewall sends their lookups to APP_PORT, which
+# Unbound answers from a view without the lists. Like the phone's, they come
+# from its own network address; from 127.0.0.1 (an app dialling the port
+# itself) the lists still apply.
+qa() { dig +time=3 +tries=1 @127.0.0.1 -p "$APP_PORT" "$@"; }
+ubctl set_option log-local-actions: yes >/dev/null
+if [ -n "$SRC" ]; then
+    _lm="$(wc -l < "$TMP/unbound.out")"
+    assert_eq "live: app port: a blocked name resolves" 192.0.2.9 "$(qa -b "$SRC" +short shop.ads.example.com A)"
+    assert_eq "live: app port: a DNS-over-HTTPS server's name resolves" 192.0.2.10 "$(qa -b "$SRC" +short dns.google A)"
+    assert_eq "live: app port: localhost still answered here" 127.0.0.1 "$(qa -b "$SRC" +short localhost. A)"
+    assert_eq "live: app port: over TCP" 192.0.2.9 "$(qa -b "$SRC" +tcp +short shop.ads.example.com A)"
+    assert_eq "live: app port: nothing counted as blocked" "" "$(tail -n "+$((_lm + 1))" "$TMP/unbound.out" | grep always_n)"
+    assert_contains "live: the same name still blocked on the main port" "status: NXDOMAIN" "$(q -b "$SRC" shop.ads.example.com A)"
+    assert_contains "live: DNS-over-HTTPS name still blocked on the main port" "status: NXDOMAIN" "$(q -b "$SRC" dns.google A)"
+fi
+assert_contains "live: app port dialled from loopback: still blocked" "status: NXDOMAIN" "$(qa shop.ads.example.com A)"
+ubctl set_option log-local-actions: no >/dev/null
 if [ "$LO6" = 1 ]; then
     assert_eq "live: answers on ::1 with IPv6 to servers off" 192.0.2.7 \
         "$(dig +time=3 +tries=1 @::1 -p "$PORT" +short net.example.com A)"
@@ -261,6 +282,10 @@ ubctl forward_add +i 168.192.in-addr.arpa. "127.0.0.1@$((PORT + 1))" >/dev/null
 ubctl forward_add +i lan. "127.0.0.1@$((PORT + 1))" >/dev/null
 assert_eq "live: local name through the router" 192.168.1.50 "$(q +short printer.lan A)"
 assert_eq "live: private reverse through the router" printer.lan. "$(q +short -x 192.168.1.50)"
+if [ -n "$SRC" ]; then
+    assert_eq "live: app port: local name through the router" 192.168.1.50 "$(qa -b "$SRC" +short printer.lan A)"
+    assert_eq "live: app port: private reverse through the router" printer.lan. "$(qa -b "$SRC" +short -x 192.168.1.50)"
+fi
 # Back: the same calls the module makes when it stops forwarding.
 ubctl forward_remove +i lan. >/dev/null
 ubctl forward_remove +i 168.192.in-addr.arpa. >/dev/null

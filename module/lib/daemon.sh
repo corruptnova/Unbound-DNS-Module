@@ -24,15 +24,17 @@ conf_install() {
 write_runtime_conf() {
     _if6="${UNBOUND_IF_INET6:-/proc/net/if_inet6}"
     _rp="${1:-$UB_PORT}"; _rf="${2:-$DATA/runtime.conf}"
+    # The main one also listens for apps left out of the blocking.
+    _ra=""; [ "$_rf" = "$DATA/runtime.conf" ] && _ra="$APP_PORT"
     {
         echo "# Generated at every start by ctl.sh; do not edit."
         echo "server:"
-        echo "    interface: 127.0.0.1@$_rp"
+        _listen_on 127.0.0.1
         if grep -Eq '^0{31}1 .* lo$' "$_if6" 2>/dev/null; then
             # The phone's IPv6 DNS is redirected to ::1, and Unbound listens
             # there only with do-ip6. Without IPv6 to servers, it then sends
             # from IPv4 alone.
-            echo "    interface: ::1@$_rp"
+            _listen_on ::1
             echo "    do-ip6: yes"
             ipv6_upstream || echo "    outgoing-interface: 0.0.0.0"
         elif ipv6_upstream; then
@@ -40,7 +42,29 @@ write_runtime_conf() {
         else
             echo "    do-ip6: no"
         fi
+        if [ -n "$_ra" ]; then
+            # What APP_PORT answers: no lists, but Unbound's own zones
+            # (localhost and such), for which the view needs a zone of its
+            # own. Home network names are not among them: these go where
+            # localnames.sh forwards them.
+            echo "view:"
+            echo '    name: "apps"'
+            echo "    view-first: no"
+            echo '    local-zone: "apps.invalid." static'
+            for _rz in $LOCAL_BUILTIN; do echo "    local-zone: \"$_rz\" nodefault"; done
+        fi
     } > "$_rf.tmp.$$" && conf_install "$_rf.tmp.$$" "$_rf"
+}
+
+# _listen_on ADDRESS: write_runtime_conf's lines for it. Every source is
+# allowed by the port it asks (see unbound.conf).
+_listen_on() {
+    echo "    interface: $1@$_rp"
+    echo "    interface-action: $1@$_rp allow"
+    [ -n "$_ra" ] || return 0
+    echo "    interface: $1@$_ra"
+    echo "    interface-action: $1@$_ra allow"
+    echo "    interface-view: $1@$_ra apps"
 }
 
 # --- custom.conf ------------------------------------------------------------------
