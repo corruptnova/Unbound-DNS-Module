@@ -218,7 +218,7 @@ _v6_none() {
         # Logged once; redirect_v6_sync tries again on maintenance passes.
         _v6_block_del
         [ -f "$RUN/v6.failed" ] || log "redirect: could not reject IPv6 DNS (no IPv6 NAT); it is not redirected"
-        : > "$RUN/v6.failed"
+        true > "$RUN/v6.failed"
         echo unsupported > "$RUN/redirect.v6"
     fi
 }
@@ -283,7 +283,7 @@ redirect_remove() {
     _chains_del ip6tables
     _v6_block_del
     rm -f "$RUN/redirect.v6" "$RUN/v6.failed" "$RUN/nat64.iptables" "$RUN/nat64.ip6tables" \
-        "$RUN/dot.iptables" "$RUN/dot.ip6tables" "$RUN/exempt.uids" "$RUN/login.failed"
+        "$RUN/dot.iptables" "$RUN/dot.ip6tables" "$RUN/exempt.uids" "$RUN/apps.failed" "$RUN/login.failed"
 }
 
 # _has_jump IPT TABLE CHAIN [HOOK]: HOOK (OUTPUT) in TABLE still jumps to CHAIN. Reads
@@ -344,12 +344,17 @@ redirect_active() {
 }
 
 # redirect_missing [all]: one of our jumps is certainly gone, or the chain
-# behind it emptied. Plain: only the IPv4 DNS redirect (small nat table).
-# "all": also IPv6 and the DoT blocks (the filter table is large). A read
-# that fails counts as "not gone".
+# behind it emptied. Plain: only the IPv4 DNS redirect (small nat table), and
+# the IPv6 one while there are apps without blocking: they have no IPv6 DNS
+# at all without it. "all": also IPv6 and the DoT blocks (the filter table is
+# large). A read that fails counts as "not gone".
 redirect_missing() {
     _in_place iptables nat "$NAT_CHAIN"; [ $? = 1 ] && return 0
-    [ "${1:-}" = all ] || return 1
+    if [ "${1:-}" != all ]; then
+        [ -e "$RUN/apps.rules" ] && _installed ip6tables v6 || return 1
+        _in_place ip6tables nat "$NAT_CHAIN"; [ $? = 1 ]
+        return
+    fi
     for _i in iptables ip6tables; do
         _installed "$_i" dot || continue
         _in_place "$_i" filter "$DOT_CHAIN"; [ $? = 1 ] && return 0

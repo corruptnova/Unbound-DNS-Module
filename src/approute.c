@@ -52,11 +52,14 @@ struct kind {
     uint32_t priority, table;
     const char *src;            /* as APP_SRC4, APP_SRC6 and LOGIN_SRC in lib/ */
     int add_src;                /* src is no address of the phone: make it one */
+    uint32_t unmarked;          /* not for what has this mark bit: see below */
 };
 static const struct kind kinds[] = {
-    { "4", AF_INET, 5337, 533753, "127.53.53.7", 0 },
-    { "6", AF_INET6, 5337, 533753, "::1", 0 },
-    { "login", AF_INET, 5336, 533754, "198.18.53.53", 1 },
+    { "4", AF_INET, 5337, 533753, "127.53.53.7", 0, 0 },
+    { "6", AF_INET6, 5337, 533753, "::1", 0, 0 },
+    /* The firewall marks these lookups (LOGIN_MARK in lib/login.sh), and the
+     * kernel then looks for their route again: that time not here. */
+    { "login", AF_INET, 5336, 533754, "203.0.113.53", 1, 0x200000 },
 };
 #define NOBODY 4294967294U      /* no app's uid; 4294967295 is no uid at all */
 
@@ -76,6 +79,7 @@ struct request {
 struct rule {
     struct fib_rule_uid_range uid;
     int port;                   /* it matches port 53 alone */
+    uint32_t unmarked;          /* the mark bits that must not be set */
 };
 
 static void die(const char *what)
@@ -144,6 +148,7 @@ static int change(struct request *r)
 static int change_rule(const struct kind *k, int type, struct rule x)
 {
     struct fib_rule_port_range port = { 53, 53 };
+    uint32_t none = 0;
     struct request r;
 
     begin(&r, type, type == RTM_NEWRULE ? NLM_F_CREATE | NLM_F_EXCL : 0, sizeof r.u.rule);
@@ -155,6 +160,10 @@ static int change_rule(const struct kind *k, int type, struct rule x)
     attr(&r, FRA_UID_RANGE, &x.uid, sizeof x.uid);
     if (x.port)
         attr(&r, FRA_DPORT_RANGE, &port, sizeof port);
+    if (x.unmarked) {
+        attr(&r, FRA_FWMARK, &none, sizeof none);
+        attr(&r, FRA_FWMASK, &x.unmarked, sizeof x.unmarked);
+    }
     return change(&r);
 }
 
@@ -220,6 +229,7 @@ static int ours(const struct nlmsghdr *h, const struct kind *k, struct rule *out
     if (h->nlmsg_type != RTM_NEWRULE || f->family != k->family)
         return 0;
     out->port = 0;
+    out->unmarked = 0;
     for (; RTA_OK(a, left); a = RTA_NEXT(a, left)) {
         size_t len = RTA_PAYLOAD(a);
 
@@ -230,6 +240,8 @@ static int ours(const struct nlmsghdr *h, const struct kind *k, struct rule *out
         else if (a->rta_type == FRA_UID_RANGE && len >= sizeof out->uid) {
             memcpy(&out->uid, RTA_DATA(a), sizeof out->uid);
             uid = 1;
+        } else if (a->rta_type == FRA_FWMASK && len >= 4) {
+            memcpy(&out->unmarked, RTA_DATA(a), 4);
         } else if (a->rta_type == FRA_DPORT_RANGE && len >= sizeof(struct fib_rule_port_range)) {
             struct fib_rule_port_range p;
 
@@ -240,7 +252,8 @@ static int ours(const struct nlmsghdr *h, const struct kind *k, struct rule *out
     return prio == k->priority && table == k->table && uid;
 }
 
-/* Every rule of kind k, in *out (malloced); returns how many. */
+/* Every rule of kind k, in *out (malloced); returns how many. None on a
+ * kernel without that family. */
 static size_t rules(const struct kind *k, struct rule **out)
 {
     static char buf[65536] __attribute__((aligned(NLMSG_ALIGNTO)));
@@ -267,10 +280,14 @@ static size_t rules(const struct kind *k, struct rule **out)
 
             if (h->nlmsg_seq != r.h.nlmsg_seq)
                 continue;
-            if (h->nlmsg_type == NLMSG_DONE)
-                return n;
-            if (h->nlmsg_type == NLMSG_ERROR) {
-                errno = -((struct nlmsgerr *)NLMSG_DATA(h))->error;
+            if (h->nlmsg_type == NLMSG_DONE || h->nlmsg_type == NLMSG_ERROR) {
+                int e = 0;      /* either begins with 0, or minus an errno value */
+
+                if (NLMSG_PAYLOAD(h, 0) >= sizeof e)
+                    memcpy(&e, NLMSG_DATA(h), sizeof e);
+                if (!e || e == -EAFNOSUPPORT || e == -EOPNOTSUPP)
+                    return n;
+                errno = -e;
                 die("list the rules");
             }
             if (!ours(h, k, &x))
@@ -286,27 +303,35 @@ static size_t rules(const struct kind *k, struct rule **out)
     }
 }
 
-/* Does x do what a rule for uid should? */
-static int fits(struct rule x, uint32_t uid)
+/* Does x do what a rule of kind k for uid should? */
+static int fits(const struct kind *k, struct rule x, uint32_t uid)
 {
-    return x.port && x.uid.start == uid && x.uid.end == uid;
+    return x.port && x.unmarked == k->unmarked && x.uid.start == uid && x.uid.end == uid;
 }
 
+/* Set a rule that matches nobody and read it back. An older kernel keeps it
+ * without the port. Not there at all: another approute, at the same moment,
+ * took it away; then again. */
 static int check(void)
 {
-    struct rule probe = { { NOBODY, NOBODY }, 1 }, *have;
-    int yes = 0, e = change_rule(kinds, RTM_NEWRULE, probe);
-    size_t i, n;
+    int yes = -1, tries;
 
-    if (e && e != EEXIST)
-        return 1;
-    n = rules(kinds, &have);
-    for (i = 0; i < n; i++)
-        yes |= fits(have[i], NOBODY);
-    probe.port = 0;             /* as an older kernel kept it: matches either */
-    change_rule(kinds, RTM_DELRULE, probe);
-    free(have);
-    return !yes;
+    for (tries = 0; tries < 100 && yes < 0; tries++) {
+        struct rule probe = { { NOBODY, NOBODY }, 1, 0 }, *have;
+        int e = change_rule(kinds, RTM_NEWRULE, probe);
+        size_t i, n;
+
+        if (e && e != EEXIST)
+            return 1;
+        n = rules(kinds, &have);
+        for (i = 0; i < n; i++)
+            if (have[i].uid.start == NOBODY)
+                yes = fits(kinds, have[i], NOBODY);
+        probe.port = 0;         /* matches either */
+        change_rule(kinds, RTM_DELRULE, probe);
+        free(have);
+    }
+    return yes != 1;
 }
 
 static int list(const struct kind *k)
@@ -315,7 +340,7 @@ static int list(const struct kind *k)
     size_t i, n = rules(k, &have);
 
     for (i = 0; i < n; i++)
-        if (have[i].port && have[i].uid.start == have[i].uid.end && have[i].uid.start != NOBODY)
+        if (fits(k, have[i], have[i].uid.start) && have[i].uid.start != NOBODY)
             printf("%u\n", have[i].uid.start);
     free(have);
     return fflush(stdout) ? 1 : 0;
@@ -334,9 +359,9 @@ static int set(const struct kind *k, uint32_t *uids, size_t count)
         return 1;
     n = rules(k, &have);
     for (i = 0; i < count; i++) {
-        struct rule want = { { uids[i], uids[i] }, 1 };
+        struct rule want = { { uids[i], uids[i] }, 1, k->unmarked };
 
-        for (j = 0; j < n && !fits(have[j], uids[i]); j++)
+        for (j = 0; j < n && !fits(k, have[j], uids[i]); j++)
             ;
         if (j < n || !(e = change_rule(k, RTM_NEWRULE, want)) || e == EEXIST)
             continue;
@@ -344,7 +369,7 @@ static int set(const struct kind *k, uint32_t *uids, size_t count)
         bad = 1;
     }
     for (j = 0; j < n; j++) {
-        for (i = 0; i < count && !fits(have[j], uids[i]); i++)
+        for (i = 0; i < count && !fits(k, have[j], uids[i]); i++)
             ;
         if (i < count || !(e = change_rule(k, RTM_DELRULE, have[j])) || e == ENOENT)
             continue;

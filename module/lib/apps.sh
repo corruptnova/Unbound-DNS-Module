@@ -39,19 +39,36 @@ EOF
 apps_supported() {
     [ -e "$RUN/apps.kernel" ] && return 0
     "$BIN/approute" check 2>/dev/null || return 1
-    : > "$RUN/apps.kernel"
+    true > "$RUN/apps.kernel"
+}
+
+# approute_none 4|6|login: no rule of that kind. Where approute fails, or is
+# gone (an older version installed over this one), Android's own ip takes the
+# rules away: it cannot write one with a port, but remove it by its number.
+approute_none() {
+    "$BIN/approute" set "$1" 2>/dev/null && return 0
+    case "$1" in
+        login) _an="-4 rule del pref 5336 table 533754" ;;      # as in approute.c
+        *) _an="-$1 rule del pref 5337 table 533753" ;;
+    esac
+    _ac=0
+    # shellcheck disable=SC2086  # words
+    while [ "$_ac" -lt 20000 ] && "${UNBOUND_IP:-/system/bin/ip}" $_an 2>/dev/null; do _ac=$((_ac + 1)); done
+    [ "$_ac" -gt 0 ]
 }
 
 # apps_clear: no rule of ours. Before the redirect goes, or these lookups
-# would end on the phone, with nothing there to answer them.
+# would end on the phone, with nothing there to answer them. The marker stays
+# until that is done: the supervisor tries again on every pass without the
+# redirect. Builtins only when there is nothing to do.
 apps_clear() {
     [ -e "$RUN/apps.rules" ] || return 0
-    "$BIN/approute" set 4 2>/dev/null; "$BIN/approute" set 6 2>/dev/null
-    rm -f "$RUN/apps.rules"
+    approute_none 4; _acl=$?
+    approute_none 6 && [ "$_acl" = 0 ] && rm -f "$RUN/apps.rules"
 }
 
-# _apps_v6: IPv6 lookups are redirected, and this phone has IPv6 at all.
-_apps_v6() { _installed ip6tables v6 && [ -e "${UNBOUND_IF_INET6:-/proc/net/if_inet6}" ]; }
+# _apps_v6: IPv6 lookups are redirected, to ::1.
+_apps_v6() { _installed ip6tables v6 && loopback6; }
 
 # apps_sync: the rules as the list says now. Only while the redirect is in
 # place (for IPv6, its own). An app whose rule cannot be added is blocked
@@ -62,14 +79,16 @@ apps_sync() {
     if ! apps_supported; then
         apps_clear
         [ -e "$RUN/apps.old" ] || log "apps: this phone's kernel ($(uname -r)) cannot tell apps' lookups apart: all are blocked alike"
-        : > "$RUN/apps.old"
+        true > "$RUN/apps.old"
         return 0
     fi
-    : > "$RUN/apps.rules"
+    true > "$RUN/apps.rules"
     _a6=""; _apps_v6 && _a6="$_aw"
     # shellcheck disable=SC2086  # a uid per word
     _ae="$("$BIN/approute" set 4 $_aw 2>&1; "$BIN/approute" set 6 $_a6 2>&1)"
-    [ -z "$_ae" ] || log "apps: not every rule could be set: $(printf '%s' "$_ae" | head -n 1)"
+    if [ -z "$_ae" ]; then rm -f "$RUN/apps.failed"; return 0; fi
+    [ -e "$RUN/apps.failed" ] || log "apps: not every rule could be set: $(printf '%s' "$_ae" | head -n 1)"
+    true > "$RUN/apps.failed"
 }
 
 # apps_in_place: the rules are what the list says.

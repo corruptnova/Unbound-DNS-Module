@@ -176,6 +176,12 @@ them.
   a port. A kernel before 4.17 cannot either, and takes such a rule for one
   about all of the app's traffic: `approute check` finds that out (by
   setting one that matches nobody and reading it back), and the page says so.
+- A rule without the redirect leaves the app without any DNS, so none may
+  outlive it: each pass without the redirect removes what is left
+  (`run/apps.rules`, `run/login.rules` say there may be some), a repair that
+  fails takes everything away, and where `approute` fails or is gone (an older
+  version installed over this one) Android's `ip` removes them by priority
+  and table. While apps are chosen, the IPv6 jump is looked at on every pass.
 - With no app chosen nothing is asked of the kernel at all.
 - Only the supervisor changes the rules: `app-add` marks `run/apps.changed`,
   wakes it and waits for its pass. Uids below 10000 (Android's own, shared)
@@ -195,7 +201,7 @@ namespace, with sockets opened and handed over as netd does.
 Wi-Fi's own DNS server knows the page to sign in on, so the login app's
 lookups go past Unbound, to the server Android asks on the network it asks
 on; IPv4 servers only. As above, a routing rule per uid (priority 5336,
-table 533754) has them sent from an address of ours, 198.18.53.53. It has to
+table 533754) has them sent from an address of ours, 203.0.113.53. It has to
 be one that may leave the phone, so not from 127.0.0.0/8: `approute` makes
 it local with a route in the `local` table, and no interface shows it. Then:
 
@@ -203,13 +209,19 @@ it local with a route in the `local` table, and no interface shows it. Then:
   there and was opened by root (netd) or the login app, or has no socket any
   more (a connection's last packets; without them the server keeps it open).
   When a packet's mark changes the kernel routes it again, by the rest of
-  the mark, with which netd chose the network. Our rule does not match then,
-  as it goes by a port, which this second look does not have. netd leaves
-  bits 21 to 30 alone.
+  the mark, with which netd chose the network. That second look must not end
+  at our rule again, so the rule leaves out what has the bit (`fwmark
+  0/0x200000`). Without that it only works because no kernel so far looks at
+  the uid then; since 5.15 it does look at the port. netd does not use bit 21.
 - nat `UNBOUND_DNS` returns what has the address and the bit, before the
   redirect. An app may use the address but cannot set a mark, so it ends at
   Unbound; so does the login app when the marking rules are lost.
 - nat `UNBOUND_LOGIN`, from POSTROUTING, gives it the network's own address.
+
+Android's DNS cache is one per network, for all apps: what the Wi-Fi's server
+told the login app, other apps get from there until it runs out (the server
+says how long) or the phone leaves that Wi-Fi. That is so without the module
+too. Android never empties it after a sign-in, and offers no command for it.
 
 They go in after the redirect, the routing rules last, and out before it, the
 routing rules first. `login_sync` looks at them on maintenance passes and

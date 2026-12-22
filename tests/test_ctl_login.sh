@@ -7,7 +7,7 @@ ctl_fixture
 AL="$STUB_STATE/approute.login"
 MARKS="$STUB_STATE/iptables/mangle/UNBOUND_LOGIN"; MASQ="$STUB_STATE/iptables/nat/UNBOUND_LOGIN"
 OUT="$STUB_STATE/iptables/mangle/OUTPUT"; POST="$STUB_STATE/iptables/nat/POSTROUTING"
-SRC='-s 198.18.53.53'; BIT='0x200000/0x200000'
+SRC='-s 203.0.113.53'; BIT='0x200000/0x200000'
 uids() { tr '\n' ' ' 2>/dev/null < "$AL"; }
 uids_are() { [ "$(uids)" = "$1" ]; }
 # whole UID...: every rule there, for these uids and no other.
@@ -42,7 +42,8 @@ in_order "$_m" 'nat -I OUTPUT -j UNBOUND_DNS' '-I POSTROUTING -j UNBOUND_LOGIN' 
     && pass || fail "login: the routing rules last: $(calls_after "$_m" | grep 'approute\|-I ')"
 awk -v want="$SRC -m mark --mark $BIT -j RETURN" '$0 == want { r = NR } /REDIRECT/ && !d { d = NR } END { exit !(r && r < d) }' \
     "$STUB_STATE/iptables/nat/UNBOUND_DNS" && pass || fail "login: let past the redirect: $(cat "$STUB_STATE/iptables/nat/UNBOUND_DNS")"
-calls_after "$_m" | grep '^ip6tables' | grep -q 'LOGIN\|198\.18' && fail "login: IPv6 left alone" || pass
+calls_after "$_m" | grep '^ip6tables' | grep -q 'LOGIN\|203\.0\.113' && fail "login: IPv6 left alone" || pass
+assert_eq "login: the routing rules set once in the first pass" 1 "$(calls_after "$_m" | grep -c '^approute set login 1010099$')"
 _dg="$(ctl diag)"
 assert_contains "login: in the diagnostics" "its rules: 1010099" "$_dg"
 assert_contains "login: with the rules' counters" "iptables mangle UNBOUND_LOGIN" "$_dg"

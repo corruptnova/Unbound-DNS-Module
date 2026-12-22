@@ -5,6 +5,7 @@
 # CHAIN", then "-A CHAIN rule" per rule).
 # Options (files in $STUB_STATE): iptables.nonat (the nat table fails),
 # iptables.nomangle (the mangle table does),
+# iptables.noadd (no rule can be added to a chain of the nat table),
 # iptables.nostring (no string match), iptables.nolist (-S fails),
 # iptables.slowjump (sleep that many seconds before adding the nat OUTPUT
 # jump: a supervisor pass caught putting the redirect back).
@@ -22,6 +23,7 @@ while [ $# -gt 0 ]; do
 done
 [ "$table" = nat ] && [ -f "$STUB_STATE/$name.nonat" ] && exit 1
 [ "$table" = mangle ] && [ -f "$STUB_STATE/$name.nomangle" ] && exit 1
+[ "$op $table" = "-A nat" ] && [ -f "$STUB_STATE/$name.noadd" ] && exit 1
 dir="$STUB_STATE/$name/$table"
 mkdir -p "$dir"
 f="$dir/$chain"

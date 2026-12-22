@@ -92,6 +92,31 @@ _m="$(calls_mark)"; ctl stop >/dev/null; wait_for 10 daemon_gone
 no_app 10200 && clear_first "$_m" && pass || fail "apps: stopped: no rule left, gone before the redirect"
 assert_eq "apps: stopped: saved" '{"ok":true,"applied":false}' "$(ctl app-add com.game.fun)"
 
+# --- no redirect, no rule: whatever fails on the way -----------------------------------
+# A rule without the redirect leaves the app without any DNS.
+one_pass() { passes 0; }                # one that began after this
+UNBOUND_POLL=60 UNBOUND_MAINT=600 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 has_app 10200 || fail "apps: setup: started for the failures"; one_pass
+# Another app removed our jump, and iptables fails as we put it back; then
+# the owner turns the redirect off.
+: > "$STUB_STATE/iptables.noadd"; : > "$STUB_STATE/iptables/nat/OUTPUT"; one_pass
+no_app 10200 && pass || fail "apps: the redirect cannot be put back: no rule left"
+rm -f "$STUB_STATE/iptables.noadd"; ctl redirect off >/dev/null
+no_app 10200 && [ ! -e "$STUB_STATE/approute.login" ] && pass || fail "apps: then turned off: no rule left"
+assert_eq "apps: then turned off: nothing in the firewall either" "" "$(live_jumps)"
+ctl redirect on >/dev/null; has_app 10200 && pass || fail "apps: on again: the rules are back"
+# approute fails as the redirect goes: done again on a later pass.
+: > "$STUB_STATE/approute.fail"; ctl redirect off >/dev/null
+has_app 10200 || fail "apps: setup: a rule could not be removed"
+rm -f "$STUB_STATE/approute.fail"; one_pass
+no_app 10200 && [ ! -e "$STUB_STATE/approute.login" ] && pass || fail "apps: approute failed at first: no rule left a pass later"
+ctl redirect on >/dev/null
+# With an app chosen, the IPv6 redirect counts as much as the IPv4 one:
+# looked at on every pass, not only at maintenance.
+: > "$STUB_STATE/ip6tables/nat/OUTPUT"; one_pass
+grep -qx -- '-j UNBOUND_DNS' "$STUB_STATE/ip6tables/nat/OUTPUT" && pass || fail "apps: the IPv6 redirect something else removed: back at the next pass"
+ctl stop >/dev/null; wait_for 10 daemon_gone
+
 # --- followed: reinstalled with another uid, uninstalled ------------------------------
 UNBOUND_MAINT=2 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 has_app 10201 && has_app 10200 && pass || fail "apps: there from the start"
@@ -107,6 +132,23 @@ assert_eq "apps: an uninstalled one can be removed" '{"ok":true,"applied":true}'
 printf '%s\n' 'com.bank.app' '../..' 'com.android.settings' '; reboot' > "$LIST"; : > "$D/run/apps.changed"; passes
 has_app 10200 && no_app 1000 && pass || fail "apps: edited by hand: only valid names, no system uid"
 
+# --- IPv6 switched off by sysctl (no ::1), and rules that cannot be set ------------------
+ctl stop >/dev/null; wait_for 10 daemon_gone; ctl app-remove com.bank.app >/dev/null
+cp "$TMP/if_inet6" "$TMP/if_inet6.keep"
+printf 'fe800000000000000000000000000001 02 40 20 80   dummy0\n' > "$TMP/if_inet6"; log_mark="$(wc -l < "$D/log/module.log")"
+UNBOUND_MAINT=2 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present
+assert_eq "apps: IPv6 off: added at once" '{"ok":true,"applied":true}' "$(ctl app-add com.bank.app)"
+grep -qsx 10200 "$A4" && [ ! -e "$A6" ] && pass || fail "apps: IPv6 off: a rule for IPv4 alone"
+sleep 5
+assert_eq "apps: IPv6 off: nothing to complain about" "" "$(tail -n "+$((log_mark + 1))" "$D/log/module.log" | grep 'not every rule')"
+mv "$TMP/if_inet6.keep" "$TMP/if_inet6"
+: > "$STUB_STATE/approute.fail"; log_mark="$(wc -l < "$D/log/module.log")"
+wait_for 10 new_log_has 'not every rule could be set' && pass || fail "apps: a rule that cannot be set: logged"
+sleep 5
+assert_eq "apps: a rule that cannot be set: logged once" 1 "$(tail -n "+$((log_mark + 1))" "$D/log/module.log" | grep -c 'not every rule')"
+rm -f "$STUB_STATE/approute.fail"
+
 # --- without IPv6 redirect, and a kernel that cannot do it ------------------------------
 ctl stop >/dev/null; wait_for 10 daemon_gone
 : > "$STUB_STATE/ip6tables.nonat"
@@ -120,10 +162,50 @@ wait_for 10 jump_present; wait_for 10 new_log_has 'cannot tell apps. lookups apa
 sleep 5
 no_app 10200 && pass || fail "apps: old kernel: no rule"
 assert_eq "apps: old kernel: logged once" 1 "$(tail -n "+$((log_mark + 1))" "$D/log/module.log" | grep -c 'lookups apart')"
+# A marker that cannot be written (storage full, say) must not end the
+# supervisor: a shell ends when ":" cannot open the file it should write to.
+ctl stop >/dev/null; wait_for 10 daemon_gone; rm -f "$D/run/apps.old"; mkdir "$D/run/apps.old"
+UNBOUND_MAINT=2 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present; sleep 5
+passes 0 && pass || fail "apps: a marker that cannot be written: the supervisor goes on"
+rmdir "$D/run/apps.old" 2>/dev/null
+assert_eq "no ':' writes a file in the module" "" "$(grep -nE '(^|[;{(]|then|else|do|if|\|\||&&) *: *>' "$REPO_DIR"/module/*.sh "$REPO_DIR"/module/lib/*.sh)"
 assert_contains "apps: old kernel: the page is told" '"supported":false' "$(ctl apps)"
 assert_contains "apps: old kernel: refused, says why" "can't tell which app a lookup comes from" "$(ctl app-add com.android.browser 2>&1)"
 assert_eq "apps: old kernel: can be taken off" '{"ok":true,"applied":true}' "$(ctl app-remove com.bank.app)"
 rm -f "$STUB_STATE/approute.old"
 ctl stop >/dev/null; wait_for 10 daemon_gone
+
+# --- the storage full: a list is changed whole, or left as it is ---------------------------
+SM="$TMP/small"; mkdir "$SM"
+if mount -t tmpfs -o size=8m none "$SM" 2>/dev/null; then
+    printf '%s\n' com.bank.app com.game.fun > "$LIST"
+    printf '%s\n' a.example.org b.example.org > "$D/lists/allow.list"; cp "$D/lists/allow.list" "$D/lists/block.list"
+    _bad=""; _no=0; _yes=0
+    for _free in 4 8 12 16 24 48 96 400; do
+        for _c in "app-add com.android.browser apps com.android.browser" "app-remove com.bank.app apps com.bank.app" \
+                "allow-add new.example.org allow new.example.org" "block-remove a.example.org block a.example.org"; do
+            # shellcheck disable=SC2086
+            set -- $_c
+            rm -rf "${SM:?}"/*; cp -a "$D/." "$SM/"; _was="$(cat "$SM/lists/$3.list")"
+            case "$1" in *add) _want="$(printf '%s\n%s\n' "$_was" "$4" | sort)" ;; *) _want="$(echo "$_was" | grep -vxF "$4")" ;; esac
+            _av="$(df -k "$SM" | awk 'END { print $(NF - 2) }')"
+            dd if=/dev/zero of="$SM/filler" bs=1024 count=$((_av - _free)) 2>/dev/null
+            _o="$(UNBOUND_DATA="$SM" sh "$MOD/ctl.sh" "$1" "$2" 2>&1)"; _rc=$?; _is="$(cat "$SM/lists/$3.list")"
+            if [ "$_rc" = 0 ]; then
+                _yes=$((_yes + 1)); [ "$_is" = "$_want" ] || _bad="$_bad [$_free KB, $1: said yes: $_is]"
+            else
+                _no=$((_no + 1)); [ "$_is" = "$_was" ] || _bad="$_bad [$_free KB, $1: said no ($_o): $_is]"
+                case "$_o" in *"storage is full"*|*busy*) ;; *) _bad="$_bad [$_free KB, $1: did not say why: $_o]" ;; esac
+            fi
+            [ ! -e "$SM/lists/$3.list.tmp" ] || _bad="$_bad [$_free KB, $1: left its temporary file]"
+        done
+    done
+    umount "$SM"
+    assert_eq "storage full: a list is changed whole or not at all" "" "$_bad"
+    [ "$_no" -gt 0 ] && [ "$_yes" -gt 0 ] && pass || fail "storage full: the test had both: $_no refused, $_yes done"
+else
+    [ "${CI:-}" != true ] || fail "storage full: no tmpfs could be mounted here"
+fi
 
 done_testing

@@ -41,7 +41,7 @@ _ca_build() {
         printf '%s\n' "$_cb_f" > "$_cb_w/${_cb_n%.*}.$_cb_k.src"
     done
     _cb_kept=0; _cb_out=0; _cb_bad=0
-    : > "$_cb_w/bundle" || _cb_bad=1
+    true > "$_cb_w/bundle" || _cb_bad=1
     for _cb_s in "$1"/*; do
         [ -f "$_cb_s" ] || continue
         _cb_n="${_cb_s##*/}"
@@ -56,7 +56,7 @@ _ca_build() {
                 _cb_dec=1
             fi
             [ -s "$_cb_w/store.der" ] && cmp -s "$_cb_d" "$_cb_w/store.der" || continue
-            _cb_drop=1; : > "${_cb_d%.der}.hit"
+            _cb_drop=1; true > "${_cb_d%.der}.hit"
         done
         if [ "$_cb_drop" = 1 ]; then
             _cb_out=$((_cb_out + 1))
@@ -70,7 +70,7 @@ _ca_build() {
         return 1
     fi
     # A removed copy that matches no store file: said once per file.
-    : > "$_cb_w/unmatched"
+    true > "$_cb_w/unmatched"
     for _cb_f in "$_cb_w"/*.src; do
         [ -f "$_cb_f" ] || continue
         [ -e "${_cb_f%.src}.hit" ] && continue

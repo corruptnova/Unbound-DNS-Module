@@ -220,7 +220,7 @@ backup_files() {
     _bk=0
     for _f in $APPLY_FILES; do
         if [ -f "$_f" ]; then cp -p "$_f" "$RUN/backup/${_f##*/}" || _bk=1
-        else { : > "$RUN/backup/${_f##*/}.absent"; } || _bk=1; fi
+        else { true > "$RUN/backup/${_f##*/}.absent"; } || _bk=1; fi
     done 2>/dev/null
     ub_read root.key > "$RUN/backup/root.key" 2>/dev/null
     case $? in
@@ -233,7 +233,7 @@ backup_files() {
 
 # no_room: a change that did not begin, as JSON.
 no_room() {
-    log "settings: not changed: the phone's storage is full"
+    log "nothing changed: the phone's storage is full"
     printf '{"ok":false,"error":"Not applied: the phone'"'"'s storage is full. Nothing has changed."}\n'
     return 1
 }
@@ -291,7 +291,7 @@ apply_reload() {
             rm -f "$RUN/cache.max"          # its limit may have changed
             # Unbound could not resolve: ask again at once, with these.
             [ -f "$RUN/health.error" ] && touch "$RUN/recheck"
-            : > "$RUN/settings.reloaded"    # the supervisor shows the resolver
+            true > "$RUN/settings.reloaded"    # the supervisor shows the resolver
             wake_daemon ;;
         1)
             _err="$(ublog_since "$_rlm" | tail -n 2 | tr '\n' ' ')"; _err="${_err% }" ;;
@@ -581,12 +581,7 @@ remove_and_rebuild() { source_remove "$1" && lists_rebuild; }
 # list_edit FILE LABEL add|remove DOMAIN, then rebuild (caller holds the
 # update lock). Used for the allowlist and the own blocklist.
 list_edit() {
-    if [ "$3" = add ]; then
-        { cat "$1" 2>/dev/null; echo "$4"; } | LC_ALL=C sort -u > "$1.tmp"
-    else
-        grep -vx -- "$4" "$1" > "$1.tmp" 2>/dev/null
-    fi
-    mv -f "$1.tmp" "$1"
+    line_edit "$1" "$3" "$4" || { echo "error: the phone's storage is full; nothing has changed" >&2; return 1; }
     log "$2: $3 $4"
     # The DNS-over-HTTPS zones in options.conf follow the allowlist too
     # (doh_zones): written before the rebuild reloads Unbound.
@@ -599,7 +594,7 @@ list_edit() {
 # to wait for: no supervisor, or Unbound down or starting.
 pass_wait() {
     daemon_running || return 1
-    : > "$RUN/redirect.asked"
+    true > "$RUN/redirect.asked"
     wake_daemon
     _pw=0
     while [ -e "$RUN/redirect.asked" ] || [ -e "$RUN/redirect.seen" ]; do
@@ -612,15 +607,10 @@ pass_wait() {
 # app_edit add|remove PACKAGE (caller holds the apps lock): the list, then
 # the rules, which only the supervisor changes. "applied": they are in place.
 app_edit() {
-    if [ "$1" = add ]; then
-        { cat "$APPS" 2>/dev/null; echo "$2"; } | LC_ALL=C sort -u > "$APPS.tmp"
-        log "apps: $2 added to the apps without blocking"
-    else
-        grep -vxF -- "$2" "$APPS" > "$APPS.tmp" 2>/dev/null
-        log "apps: $2 removed from the apps without blocking"
-    fi
-    mv -f "$APPS.tmp" "$APPS"
-    : > "$RUN/apps.changed"
+    line_edit "$APPS" "$1" "$2" || { no_room; return 1; }
+    if [ "$1" = add ]; then log "apps: $2 added to the apps without blocking"
+    else log "apps: $2 removed from the apps without blocking"; fi
+    true > "$RUN/apps.changed"
     _ap=false
     pass_wait 20 && redirect_active && apps_in_place && _ap=true
     printf '{"ok":true,"applied":%s}\n' "$_ap"
@@ -735,7 +725,7 @@ _do_cache_clear() {
     cache_forget                        # the saved one goes, whatever happens next
     unbound_running || die "Unbound is not running"
     stats_bank
-    : > "$RUN/localnames.reload"        # before it too, as in reload_unbound
+    true > "$RUN/localnames.reload"        # before it too, as in reload_unbound
     ubctl reload >/dev/null 2>&1 || die "Unbound did not reload"
     netdns_reloaded
     localnames_reloaded
@@ -764,7 +754,7 @@ cmd_redirect() {
         # (run/blocklist.starting is there for the whole start): a start can
         # take minutes, its wait removes the redirect when it is turned off,
         # and the pass reads the setting after it.
-        : > "$RUN/redirect.asked"
+        true > "$RUN/redirect.asked"
         wake_daemon
         # Through a health look under way or asked for, then a pass.
         _lim=$(( $(look_timeout) + 10 ))
@@ -834,7 +824,7 @@ cmd_takeover() {
     # marker tells both supervisors (the old one's exit, the new one's start).
     # With it on, nothing is kept and there is no marker.
     _tk=0
-    if fail_closed; then : > "$RUN/takeover"; _tk=1; fi
+    if fail_closed; then true > "$RUN/takeover"; _tk=1; fi
     if ! stop_daemon "${UNBOUND_TAKEOVER_WAIT:-60}"; then
         kill -9 "$(cat "$RUN/daemon.pid")" 2>/dev/null
         log "install: the old supervisor did not stop; killed it"

@@ -166,7 +166,7 @@ localnames_off() {
 # forwards and brings its own zones back: the supervisor makes them again
 # at once.
 localnames_reloaded() {
-    : > "$RUN/localnames.reload"
+    true > "$RUN/localnames.reload"
     wake_daemon || :
 }
 

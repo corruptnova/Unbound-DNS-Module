@@ -9,7 +9,7 @@
 # that address:
 #   mangle UNBOUND_LOGIN (from OUTPUT) sets a mark bit, and the kernel, which
 #     routes a packet again when its mark changes, takes it to the network
-#     Android's resolver chose;
+#     Android's resolver chose (our routing rule leaves out what has the bit);
 #   nat UNBOUND_DNS lets it past the redirect (redirect.sh, _login_return);
 #   nat UNBOUND_LOGIN (from POSTROUTING) gives it that network's own address.
 # Not covered: a page Android opens in the browser instead ("custom tab",
@@ -19,8 +19,8 @@
 # ends at Unbound. So does the login app where one of the first two is missing.
 
 LOGIN_CHAIN=UNBOUND_LOGIN
-LOGIN_SRC=198.18.53.53          # for benchmarks, on no network (as in approute.c)
-LOGIN_MARK=0x200000/0x200000    # one of the bits Android's netd leaves alone (21 to 30)
+LOGIN_SRC=203.0.113.53          # from a range for examples, on no network (as in approute.c)
+LOGIN_MARK=0x200000/0x200000    # bit 21, which Android's netd does not use (as in approute.c)
 CAPTIVE_PORTAL_PKGS="com.android.captiveportallogin com.google.android.captiveportallogin"
 
 # login_app_uids: the login app's uids. For each user on the phone: each runs
@@ -68,7 +68,7 @@ _login_chain() {
 login_sync() {
     _lw="$(_login_uids | tr '\n' ' ')"; _lw="${_lw% }"
     if [ -z "$_lw" ] || ! apps_supported; then login_clear; return 0; fi
-    : > "$RUN/login.rules"
+    true > "$RUN/login.rules"
     # shellcheck disable=SC2086  # a uid per word
     if _login_chain nat POSTROUTING "${1:-}" && _login_chain mangle OUTPUT "${1:-}" \
             && _le="$("$BIN/approute" set login $_lw 2>&1)"; then
@@ -77,16 +77,16 @@ login_sync() {
     fi
     login_clear
     [ -e "$RUN/login.failed" ] || log "redirect: the Wi-Fi login app's lookups cannot be told apart here and go to Unbound${_le:+ ($(printf '%s' "$_le" | head -n 1))}"
-    : > "$RUN/login.failed"
+    true > "$RUN/login.failed"
 }
 
-# login_clear: none of it, the routing rules first.
+# login_clear: none of it, the routing rules first; as apps_clear.
 login_clear() {
     [ -e "$RUN/login.rules" ] || return 0
-    "$BIN/approute" set login 2>/dev/null
+    approute_none login; _lcl=$?
     _login_del mangle OUTPUT
     _login_del nat POSTROUTING
-    rm -f "$RUN/login.rules"
+    [ "$_lcl" != 0 ] || rm -f "$RUN/login.rules"
 }
 
 _login_del() {

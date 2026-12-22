@@ -2,12 +2,18 @@
 # Test stand-in for approute (src/approute.c, tested on a real kernel in
 # test_apps_kernel.sh and test_login_kernel.sh): keeps each kind's uids in
 # $STUB_STATE/approute.4, .6 and .login. $STUB_STATE/approute.old: a kernel
-# that cannot do it.
+# that cannot do it. approute.fail: "set" fails and changes nothing. As on a
+# real kernel, there is no IPv6 rule without ::1 on this phone.
 echo "approute $*" >> "$STUB_STATE/calls.log"
 f="$STUB_STATE/approute.${2:-}"
 case "$1" in
     check) [ ! -e "$STUB_STATE/approute.old" ] ;;
-    set) shift 2; if [ $# = 0 ]; then rm -f "$f"; else printf '%s\n' "$@" > "$f"; fi ;;
+    set)
+        [ ! -e "$STUB_STATE/approute.fail" ] || { echo "approute: send: a test" >&2; exit 1; }
+        if [ "$2" = 6 ] && [ $# -gt 2 ] && ! grep -q '^0*1 .* lo$' "${UNBOUND_IF_INET6:-/proc/net/if_inet6}"; then
+            echo "approute: route: Permission denied" >&2; exit 1
+        fi
+        shift 2; if [ $# = 0 ]; then rm -f "$f"; else printf '%s\n' "$@" > "$f"; fi ;;
     list) cat "$f" 2>/dev/null; true ;;
     *) exit 126 ;;
 esac

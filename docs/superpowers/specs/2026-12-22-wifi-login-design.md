@@ -19,7 +19,8 @@ lookups end at Unbound:
 
 - The login app's lookups reach the DNS server Android asks, on the network
   it asks on, at once, whatever Unbound does.
-- Every other app stays on Unbound, falling back off included.
+- Every other app's lookups stay on Unbound, falling back off included (but
+  see Android's DNS cache below).
 - If a part of it is missing, the lookup goes to Unbound, as today.
 
 ## Non-goals, limits
@@ -41,6 +42,9 @@ lookups end at Unbound:
   it, the browser's uid would need the same rules, but only for the network
   that wants a sign-in, so the module would have to know at once which one
   that is.
+- **Android's DNS cache** is one per network, for all apps. What the Wi-Fi's
+  server told the login app, other apps on that Wi-Fi get from there until it
+  runs out, as on a phone without the module.
 - The login app's lookups are not encrypted and not filtered: the Wi-Fi's
   server is the one that knows the page.
 
@@ -49,15 +53,15 @@ lookups end at Unbound:
 For each uid of the login app (every user's copy, uid 10000 or more):
 
 1. Routing rule, priority 5336 (before the apps' 5337): its port 53 looks in
-   table 533754, whose one route is "local, source address 198.18.53.53".
-   That address (from the range for benchmarks, on no network) is made local
+   table 533754, whose one route is "local, source address 203.0.113.53".
+   That address (from a range for examples, on no network) is made local
    by a route in the `local` table, so no interface shows it.
 2. mangle, `UNBOUND_LOGIN` from OUTPUT: what comes from that address and was
    opened by root (Android's resolver) or by the login app, or has no socket
    any more (a connection's last packets), gets mark bit 21, which Android
    leaves unused. A changed mark makes the kernel choose the route again, now
-   by the mark Android's resolver set for that network; the rule in 1 goes by
-   a port, which that second look does not have.
+   by the mark Android's resolver set for that network; the rule in 1 leaves
+   out what has the bit.
 3. nat, `UNBOUND_DNS`: what has both the address and the bit returns, before
    the redirect.
 4. nat, `UNBOUND_LOGIN` from POSTROUTING: the same gets the network's own

@@ -22,13 +22,12 @@ conf_install() {
 # 5335, unless given), and whether it reaches servers over IPv6.
 # shellcheck disable=SC2120  # fallback.sh passes them, for the test Unbound
 write_runtime_conf() {
-    _if6="${UNBOUND_IF_INET6:-/proc/net/if_inet6}"
     _rp="${1:-$UB_PORT}"; _rf="${2:-$DATA/runtime.conf}"
     {
         echo "# Generated at every start by ctl.sh; do not edit."
         echo "server:"
         echo "    interface: 127.0.0.1@$_rp"
-        if grep -Eq '^0{31}1 .* lo$' "$_if6" 2>/dev/null; then
+        if loopback6; then
             # The phone's IPv6 DNS is redirected to ::1, and Unbound listens
             # there only with do-ip6. Without IPv6 to servers, it then sends
             # from IPv4 alone.
@@ -135,9 +134,9 @@ setup_data() {
     cp -f "$MODDIR/conf/control.conf" "$CTRL_CONF.tmp.$$" && conf_install "$CTRL_CONF.tmp.$$" "$CTRL_CONF"
     [ -f "$DATA/custom.conf" ] || cp "$MODDIR/conf/custom.conf" "$DATA/custom.conf"
     [ -n "$(ub_read root.key 2>/dev/null)" ] || install_root_key "$MODDIR/conf/root.key"
-    [ -f "$SOURCES" ] || : > "$SOURCES"
-    [ -f "$ALLOW" ] || : > "$ALLOW"
-    [ -f "$OWN_BLOCK" ] || : > "$OWN_BLOCK"
+    [ -f "$SOURCES" ] || true > "$SOURCES"
+    [ -f "$ALLOW" ] || true > "$ALLOW"
+    [ -f "$OWN_BLOCK" ] || true > "$OWN_BLOCK"
     [ -f "$STATS_FILE" ] || _stats_write 0 0 "$(now)"
     [ -f "$BLOCK_CONF" ] || printf 'server:\n' > "$BLOCK_CONF"
     [ -f "$BLOCK_COUNT" ] || echo 0 > "$BLOCK_COUNT"
@@ -216,7 +215,7 @@ private_dns_restore() {
 # --- Unbound process ------------------------------------------------------------
 
 # ublog_mark: where Unbound's log ends now, for ublog_since.
-ublog_mark() { : >> "$UBLOG"; echo $(( $(wc -c < "$UBLOG") + 1 )); }
+ublog_mark() { true >> "$UBLOG"; echo $(( $(wc -c < "$UBLOG") + 1 )); }
 
 # ublog_since MARK: the lines Unbound has logged since ublog_mark gave MARK,
 # without the blocked lookups (blocked.sh keeps those).
@@ -486,7 +485,7 @@ reload_unbound() {
     _rlo=0
     # Also marked before it: the reload drops the local zones' forwards, so
     # the supervisor lifts none of Unbound's own zones meanwhile (_ln_make).
-    : > "$RUN/localnames.reload"
+    true > "$RUN/localnames.reload"
     if [ "${1:-}" = fresh ]; then
         ubctl reload >/dev/null 2>&1 || _rlo=1
     else
@@ -834,7 +833,7 @@ rotate_logs() {
             _rl_b="$(cat "$BLOCKED_POS" 2>/dev/null)"
             case "$_rl_b" in ''|*[!0-9]*) _rl_b=0 ;; esac
             tail -c +"$((_rl_p + 1))" "$UBLOG" > "$RUN/ublog.tail" 2>/dev/null
-            if : > "$UBLOG"; then
+            if true > "$UBLOG"; then
                 _blocked_setpos 0
                 unwanted_setpos 0
                 if [ -s "$RUN/ublog.tail" ]; then
@@ -1113,17 +1112,20 @@ fail_closed() {
 # the apps left out of the blocking, on maintenance passes (one installed
 # again has a new uid) and when one was chosen or taken back (ctl.sh app-add);
 # the Wi-Fi login app's rules on maintenance passes and after a repair.
+# redirect_apply sees to both itself. Where it fails, nothing of ours is left:
+# so does a repair that fails, by way of it.
 redirect_tick() {
     _scope=dns; [ "$_maint" = 1 ] && _scope=all
     _rt_a="$_maint"
     if [ "$_applied" = 0 ]; then
-        redirect_apply && _applied=1
+        redirect_apply && _applied=1; _rt_a=0
     elif [ "$_maint" = 1 ] && exempt_changed; then
         # shellcheck disable=SC2154  # _eu is set by exempt_changed (redirect.sh)
         redirect_apply "redirect: rebuilt, as the apps it lets past changed (uids $_eu)" || _applied=0
+        _rt_a=0
     elif redirect_missing "$_scope"; then
-        redirect_repair || _applied=0
-        _rt_a=1                             # IPv6 may be without it now
+        if redirect_repair; then _rt_a=1    # IPv6 may be without it now
+        else redirect_apply || _applied=0; _rt_a=0; fi
     fi
     [ "$_applied" = 1 ] || return 0
     if [ "$_maint" = 1 ]; then redirect_v6_sync retry; else redirect_v6_sync; fi
@@ -1184,7 +1186,7 @@ daemon_main() {
     trap '' USR1
     trap 'trap "" TERM INT; exec sh "$MODDIR/ctl.sh" daemon-exit' TERM INT
     echo $$ > "$RUN/daemon.pid"
-    rm -f "$RUN/stop" "$RUN/wake" "$RUN/daemon.sleep" "$RUN/daemon.watch" "$RUN/apps.kernel" "$RUN/apps.old" "$RUN/login.failed"
+    rm -f "$RUN/stop" "$RUN/wake" "$RUN/daemon.sleep" "$RUN/daemon.watch" "$RUN/apps.kernel" "$RUN/apps.old" "$RUN/apps.failed" "$RUN/login.failed"
     _in_daemon=1
     log "daemon: started ($(module_version), unbound $(unbound_version))"
     _ms_shown="Starting"; _ms_res=""
@@ -1264,7 +1266,7 @@ daemon_main() {
                     [ "$_h_down" = 1 ] && _h_next=0
                     # It forwards no local zone yet: localnames_apply force,
                     # later in this pass, once the redirect is back.
-                    : > "$RUN/localnames.reload"
+                    true > "$RUN/localnames.reload"
                 else
                     uptime_now
                     _next_try=$((_now + _backoff))
@@ -1301,6 +1303,9 @@ daemon_main() {
                 sh "$MODDIR/ctl.sh" update-lists >/dev/null 2>&1 &
             fi
         fi
+        # No redirect, no app's rule: an app would be without any DNS. For one
+        # that could not be removed with it (builtins only if there is none).
+        [ "$_applied" = 1 ] || { apps_clear; login_clear; }
         # The redirect is as this pass's setting wants: ctl.sh redirect may answer.
         [ -e "$RUN/redirect.seen" ] && rm -f "$RUN/redirect.seen"
 

@@ -48,6 +48,10 @@ trap 'kill $far $ub 2>/dev/null; wait; rm -rf "$TMP"' EXIT
 
 # --- a phone's network ----------------------------------------------------------
 V6=0; [ -e /proc/net/if_inet6 ] && V6=1
+if [ "$V6" = 0 ]; then
+    [ "${CI:-}" != true ] || fail "apps, real kernel: no IPv6 here"
+    echo "note: test_apps_kernel.sh: no IPv6 here; its IPv6 part is left out"
+fi
 {
     "$IP" link set lo up
     "$IP" link add net0 type veth peer name far0
@@ -122,7 +126,22 @@ assert_eq "none chosen: no rule of ours" "$rules0" "$("$IP" rule show)"
 
 # --- approute itself ---------------------------------------------------------------
 assert_ok "check: this kernel can" "$AR" check
+# A kernel before 4.17 does not know the port and takes the rule without it.
+# So does this one, asked for something it does not know.
+sed 's/FRA_DPORT_RANGE, &port/200, \&port/' "$REPO_DIR/src/approute.c" > "$TMP/old.c"
+"$CC" -o "$TMP/old" "$TMP/old.c"; "$TMP/old" check; assert_eq "check: a kernel that ignores the port: no" 1 $?
+# Several at once (the supervisor, and the page): each gets the right answer.
+# Many times, as it seldom went wrong; for 5 s at most on a slow machine.
+_end=$(($(date +%s) + 5))
+for _i in 1 2 3 4; do
+    ( _j=0; while [ "$_j" -lt 300 ] && [ "$(date +%s)" -lt "$_end" ]; do "$AR" check || echo no; "$TMP/old" set 4; _j=$((_j + 1)); done ) >> "$TMP/checks" 2>&1 &
+    _cp="${_cp:-} $!"
+done
+# shellcheck disable=SC2086
+wait $_cp
+assert_eq "check: several at once: always yes" "" "$(sort "$TMP/checks" | uniq -c)"
 assert_eq "check: leaves nothing" "$rules0" "$("$IP" rule show)"
+assert_ok "set: none for IPv6, whether or not this kernel has it" "$AR" set 6
 for _b in "" set "set 5" "set 4 999" "set 4 x" "set 4 -1" "set 4 4294967295" "list" "list 4 1" "bogus 4"; do
     # shellcheck disable=SC2086
     "$AR" $_b >/dev/null 2>&1; assert_eq "approute '$_b': refused" 126 $?
@@ -163,6 +182,12 @@ assert_ok "chosen again: in place" apps_in_place
 assert_eq "chosen again" 192.0.2.9 "$(ask $BANK $S4 $BLOCKED)"
 redirect_remove
 assert_eq "redirect off: only our rules gone" "$rules0" "$("$IP" rule show)"
+# approute gone (an older version installed over this one): Android's own ip
+# removes the rules, or the app would be left without any DNS.
+redirect_apply; mv "$AR" "$AR.away"; UNBOUND_IP="$IP" redirect_remove
+assert_eq "approute gone, redirect off: only our rules gone" "$rules0" "$("$IP" rule show)"
+[ "$V6" = 0 ] || assert_eq "approute gone, redirect off: the same for IPv6" "$rules60" "$("$IP" -6 rule show)"
+mv "$AR.away" "$AR"; "$AR" set 4; "$AR" set 6
 assert_eq "redirect off: and our routes" "" "$("$IP" route show table 533753 2>/dev/null)"
 [ "$V6" = 0 ] || assert_eq "redirect off: the same for IPv6" "$rules60" "$("$IP" -6 rule show)"
 
