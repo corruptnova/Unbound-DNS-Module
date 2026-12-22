@@ -66,12 +66,19 @@ const env = {
   UNBOUND_PROC_NET_UDP: path.join(STATE, 'proc_net_udp'),
 };
 
+// own DIR UID: an app's folder belongs to the app. CI runs this as an ordinary
+// user, who may not give a folder away but may use sudo.
+function own(dir, uid) {
+  if (process.getuid() === 0) fs.chownSync(dir, uid, uid);
+  else execFileSync('sudo', ['-n', 'chown', `${uid}:${uid}`, dir]);
+}
+
 // Apps on the phone: what Android's package list says, and each app's folder.
 const APPS = [['com.bank.app', 10200, 'user'], ['com.game.fun', 10201, 'user'], ['com.android.browser', 10050, 'system']];
 fs.writeFileSync(path.join(STATE, 'packages'), APPS.map((a) => a.join(' ')).join('\n') + '\n');
 for (const [pkg, uid] of APPS) {
   fs.mkdirSync(path.join(tmp, 'userde/0', pkg), { recursive: true });
-  fs.chownSync(path.join(tmp, 'userde/0', pkg), uid, uid);
+  own(path.join(tmp, 'userde/0', pkg), uid);
 }
 
 const executed = [];
@@ -753,7 +760,7 @@ function check(name, ok, detail = '') {
       await sw('com.game.fun').check({ force: true }).catch(() => {});
       check(`apps: refused: says why (${scheme})`, await waitToast('com.game.fun is not installed'), await page.textContent('#toast'));
       check(`apps: refused: switch back (${scheme})`, !(await sw('com.game.fun').isChecked()));
-      fs.mkdirSync(path.join(tmp, 'userde/0/com.game.fun')); fs.chownSync(path.join(tmp, 'userde/0/com.game.fun'), 10201, 10201);
+      fs.mkdirSync(path.join(tmp, 'userde/0/com.game.fun')); own(path.join(tmp, 'userde/0/com.game.fun'), 10201);
       check(`apps: no horizontal scroll (${scheme})`, !(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)));
       await page.click('#back-link');
       await page.waitForFunction(() => /^1 app/.test(document.getElementById('apps-count').textContent), null, { timeout: 15000 }).catch(() => {});
