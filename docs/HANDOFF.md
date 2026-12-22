@@ -527,6 +527,13 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     manager's app names, and the emulator (Play services' uid, chosen and
     taken back). Not checked: whether FinaSU gives the page names and icons
     (no public source found); package names show otherwise.
+62. **Backup and restore** (item 7 of the idea list; design and plan
+    `2026-12-22-backup-restore*`). See "Backup and restore" in
+    `docs/DEVELOPMENT.md`. Manual only, by the owner's choice: nothing is
+    saved at removal. Tests: `test_ctl_backup.sh` (round trip, each kind of
+    line left out, refused files, a swapped file, rollback, a running list
+    update; also run by hand with BusyBox's tools), the WebUI card, and the
+    emulator (saved, readable through shared storage, restored).
 
 ## What is left
 

@@ -7,6 +7,7 @@ DOWNLOAD="${UNBOUND_DOWNLOAD:-/data/media/0/Download}"
 MEDIA_UID=1023             # Android's media_rw: the owner of shared storage
 BACKUP_MAX=67108864        # the largest file read, 64 MB
 BACKUP_LOCAL_MAX=33554432  # lists/local in one backup, 32 MB before base64
+BACKUP_LOCAL_N=200         # and how many files of them
 
 # valid_backup NAME: a backup's file name, as saved here or renamed a little
 # by a file app ("... (1).txt").
@@ -44,15 +45,15 @@ backup_write() {
         echo "[block]"; cat "$OWN_BLOCK" 2>/dev/null
         echo "[apps]"; cat "$APPS" 2>/dev/null
         echo "[custom.conf]"; base64 < "$DATA/custom.conf"
-        _bw=0
+        _bw=0; _bi=0
         for _f in "$LOCAL_LISTS"/*; do
             [ -f "$_f" ] || continue
             _bs="$(json_num "$(stat -c %s "$_f" 2>/dev/null)")"
-            if ! valid_local "${_f##*/}" || [ $((_bw + _bs)) -gt "$BACKUP_LOCAL_MAX" ]; then
+            if ! valid_local "${_f##*/}" || [ $((_bw + _bs)) -gt "$BACKUP_LOCAL_MAX" ] || [ "$_bi" -ge "$BACKUP_LOCAL_N" ]; then
                 printf '%s\n' "${_f##*/}" >> "$1.skipped"
                 continue
             fi
-            _bw=$((_bw + _bs))
+            _bw=$((_bw + _bs)); _bi=$((_bi + 1))
             echo "[local-list ${_f##*/}]"; base64 < "$_f"
         done
         echo "[end]"
@@ -70,6 +71,10 @@ cmd_backup_save() {
     umask 077
     run_locked apply 60 backup_write "$_bf" || die "the backup could not be made; is the phone's storage full?"
     _bn="unbound-dns-backup-$(date +%Y%m%d-%H%M%S).txt"; _bt="$DOWNLOAD/$_bn"
+    if [ -e "$_bt" ] || [ -L "$_bt" ]; then     # one saved this very second
+        sleep 1
+        _bn="unbound-dns-backup-$(date +%Y%m%d-%H%M%S).txt"; _bt="$DOWNLOAD/$_bn"
+    fi
     ( set -C; umask 0117; exec 3> "$_bt"; : > "$_bf.made"; cat "$_bf" >&3 ) 2>/dev/null; _bc=$?
     [ -e "$_bf.made" ] || die "the file could not be made in the Download folder; try again"
     chown -h "$MEDIA_UID:$MEDIA_UID" "$_bt" 2>/dev/null
@@ -145,9 +150,9 @@ backup_read() {
     # name to raw/names, line N). The most lines a section of choices may
     # have keeps the checks below quick, whatever the file.
     for _f in settings servers lists allow block apps custom.conf names head other; do : > "$_bd/raw/$_f"; done
-    LC_ALL=C awk -v d="$_bd/raw/" -v bom="$(printf '\357\273\277')" '
+    LC_ALL=C awk -v d="$_bd/raw/" -v locals="$BACKUP_LOCAL_N" -v bom="$(printf '\357\273\277')" '
         BEGIN {
-            max["settings"] = 200; max["servers"] = 100; max["lists"] = 500; max["apps"] = 5000
+            max["settings"] = 200; max["servers"] = 100; max["lists"] = 2000; max["apps"] = 5000
             max["custom.conf"] = 100000; max["head"] = 100
             max["allow"] = max["block"] = max["local"] = 0
             out = "head"; code = 5
@@ -166,7 +171,7 @@ backup_read() {
             if (index(s, "local-list ") == 1) {
                 if (out ~ /^local/) close(d out)
                 print substr(s, 12) > (d "names"); out = "local." (++n); printf "" > (d out); kind = "local"
-                if (n > 200) { code = 3; exit }
+                if (n > locals) { code = 3; exit }
             } else if (s != "head" && s != "local" && (s in max)) { out = s; kind = s }
             else { print substr(s, 1, 60) > (d "other"); out = "" }
             next
@@ -350,7 +355,9 @@ _do_restore() {
     while IFS="$TAB" read -r _id _en _name _url; do
         [ "$_en" = 1 ] && [ ! -f "$CACHE/$_id.parsed" ] && _need=1
     done < "$SOURCES"
-    [ "$_need" = 0 ] || nohup sh "$MODDIR/ctl.sh" update-lists >/dev/null 2>&1 &
+    if [ "$_need" = 1 ]; then
+        nohup sh "$MODDIR/ctl.sh" update-lists >/dev/null 2>&1 &
+    fi
     return 0
 }
 

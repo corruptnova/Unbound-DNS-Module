@@ -143,6 +143,17 @@
         </div>
       </details>
     </section>
+
+    <section class="card" id="backup-card" aria-labelledby="backup-title">
+      <h2 id="backup-title">Backup</h2>
+      <p class="muted small">Saves your settings, servers, lists, allowlist, blocklist, apps without blocking and custom.conf to one file in the phone's Download folder: for a new phone, or before you remove the module, which deletes them. The file isn't encrypted. Apps that may read your files can read it, and it has your server names in it (a NextDNS ID, for example).</p>
+      <div class="row gap wrap">
+        <button type="button" class="btn" id="backup-save">Save a backup</button>
+      </div>
+      <p class="notice warn" id="backup-skipped" hidden></p>
+      <ul class="items" id="backups"></ul>
+      <p id="backups-empty" class="muted small empty">Loading…</p>
+    </section>
   </main>
 
   <div class="apply-bar" id="apply-bar" hidden>

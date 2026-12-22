@@ -167,6 +167,22 @@ it and waits for its pass. Uids below 10000 (Android's own, shared) never
 get a rule. The page takes names and icons from the manager
 (`getPackagesInfo`, `ksu://icon/`) where it has them.
 
+**Backup and restore.** `lib/backup.sh`. One text file in Download (its
+format is in `docs/superpowers/specs/2026-12-22-backup-restore-design.md`).
+Apps with file access can write there, so it is data from outside: root
+never opens it by path but has `dropexec read` do so as Android's media user
+(1023), into `run/restore.PID`, where `backup_read` checks every line with
+the functions that check the WebUI's input. What is not valid is left out
+and listed as a note in the preview; `backup-show` gives the file's checksum
+and `backup-restore NAME ID` refuses another file. The restore itself is a
+settings change like the rest (`apply_with_rollback`), with the lists among
+the files that go back when Unbound does not come up. Locks: `apply`, then
+`update` while the files change, then `apps` for that list. A new setting is
+in the backup by being in `SETTING_KEYS`; something else that is the
+owner's choice needs a section in `backup_write`, `backup_read` and
+`_restore_install` (an older module leaves an unknown section out, so the
+version number stays unless a section changes its meaning).
+
 **Sandbox.** Unbound runs chrooted in `/data/adb/unbound` as uid 3003
 (`inet`), which may write only `var/` (the trust anchor). Downloads and
 `unbound-anchor` run as uid 9999 with only the `inet` group, through

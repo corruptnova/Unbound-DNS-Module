@@ -160,6 +160,87 @@ async function saveCustom() {
     loadCustom);
 }
 
+// --- backup and restore ------------------------------------------------------
+
+const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+function backupInfo(b) {
+  const line = (label, text) => el('div', {}, el('b', {}, `${label}: `), text);
+  const info = el('div', { class: 'backup-info small' });
+  if (b.saved) info.append(line('Saved', `${sinceText(b.saved)}${b.module ? `, module ${b.module}` : ''}`));
+  info.append(line('Resolver', b.resolver_label));
+  if (b.servers.length) info.append(line('Your servers', b.servers.join(', ')));
+  info.append(line('Blocklists', b.lists.join(', ') || 'none'));
+  if (b.local.length) info.append(line('Local lists', b.local.join(', ')));
+  info.append(line('Domains', `${b.allow} allowed, ${b.block} blocked`));
+  info.append(line('Apps without blocking', String(b.apps)));
+  info.append(line('custom.conf', b.custom ? 'your own' : 'nothing set'));
+  if (b.notes.length) {
+    info.append(el('div', { class: 'notice warn' }, 'Not everything in it can be used:',
+      ...b.notes.map((n) => el('div', {}, `• ${n}`))));
+  }
+  info.append(el('div', { class: 'muted' }, 'Restoring replaces all of this on this phone. Lists it has no copy of are downloaded afterwards.'));
+  return info;
+}
+
+async function toggleBackup(name, li, btn) {
+  const open = li.querySelector('.backup-info');
+  if (open) {
+    open.remove();
+    btn.textContent = 'Show';
+    return;
+  }
+  btn.disabled = true;
+  try {
+    const b = await ctlJson('backup-show', name);
+    const info = backupInfo(b);
+    info.append(confirmButton(`Restore ${name}`, () => restoreBackup(b),
+      { class: 'btn', text: 'Restore', armedText: 'Tap again to replace' }));
+    li.append(info);
+    btn.textContent = 'Hide';
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// The checksum goes along: only the file that was shown is restored.
+async function restoreBackup(b) {
+  const ok = await act('Restoring…', ['backup-restore', b.name, b.id],
+    (r) => (r.applied ? 'Restored' : 'Restored; used when Unbound starts'), loadCustom);
+  if (ok === true) await loadBackups();     // closes what was shown
+}
+
+function backupRow(b) {
+  const li = el('li', { class: 'backup' });
+  const btn = el('button', { type: 'button', class: 'link-btn', 'aria-label': `Show or hide ${b.name}` }, 'Show');
+  btn.addEventListener('click', () => toggleBackup(b.name, li, btn));
+  li.append(el('div', { class: 'item-main' }, el('div', { class: 'item-title' }, b.name),
+    el('div', { class: 'item-sub' }, b.size < 1048576 ? `${Math.max(1, Math.round(b.size / 1024))} KB` : `${(b.size / 1048576).toFixed(1)} MB`)), btn);
+  return li;
+}
+
+async function loadBackups() {
+  try {
+    const r = await ctlJson('backups');
+    $('backups').replaceChildren(...r.backups.map(backupRow));
+    $('backups-empty').textContent = 'No backups in Download.';
+    $('backups-empty').hidden = r.backups.length > 0;
+  } catch (e) {
+    $('backups-empty').textContent = e.message;
+  }
+}
+
+async function saveBackup() {
+  const ok = await act('Saving a backup…', ['backup-save'], (r) => {
+    $('backup-skipped').hidden = !r.skipped.length;
+    $('backup-skipped').textContent = `${count(r.skipped.length, 'local list', 'local lists')} left out, too big or with an unusual name: ${r.skipped.join(', ')}`;
+    return 'Saved to Download';
+  });
+  if (ok === true) await loadBackups();
+}
+
 function init() {
   form.addEventListener('input', refreshUi);
   form.addEventListener('change', refreshUi);
@@ -180,6 +261,8 @@ function init() {
     { class: 'btn', text: 'Restore all defaults', armedText: 'Tap again to restore' }));
   $('advanced').addEventListener('toggle', (e) => { if (e.target.open) loadCustom(); });
   $('custom-save').addEventListener('click', saveCustom);
+  $('backup-save').addEventListener('click', saveBackup);
+  loadBackups();
   load().catch((e) => showError(e.message));
 }
 

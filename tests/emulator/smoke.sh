@@ -338,6 +338,29 @@ case "$out" in *'"applied":true'*) ok "recording turned off" ;; *) bad "LOG_BLOC
 # www.example.org was not looked up while blocked, so nothing caches it as missing.
 wait_until 20 "unblocked again (www.example.org)" resolves www.example.org
 
+say "backup and restore (a file in Download, read back as Android's media user)"
+ctl settings-apply CACHE_MIN_TTL=77 >/dev/null
+ctl allow-add kept.example.net >/dev/null
+out="$(ctl backup-save)"
+backup="$(echo "$out" | sed -n 's/.*"name":"\([^"]*\)".*/\1/p')"
+[ -n "$backup" ] && ok "saved ($backup)" || bad "backup-save: $out"
+# As an app sees it: through shared storage, not root's view of /data.
+wait_until 10 "readable in the phone's Download folder" eval \
+    'sh_dev "su shell cat /sdcard/Download/$backup" | grep -qx "CACHE_MIN_TTL=77"'
+ctl settings-apply CACHE_MIN_TTL=0 >/dev/null
+ctl allow-remove kept.example.net >/dev/null
+ctl backups | grep -q "\"$backup\"" && ok "listed" || bad "not listed: $(ctl backups)"
+out="$(ctl backup-show "$backup")"
+case "$out" in *'"ok":true'*'"notes":[]'*) ok "shown, all of it usable" ;; *) bad "backup-show: $out" ;; esac
+out="$(ctl backup-restore "$backup")"
+case "$out" in *'"applied":true'*) ok "restored" ;; *) bad "backup-restore: $out" ;; esac
+ctl settings | grep -q '"CACHE_MIN_TTL":"77"' && ok "the setting is back" || bad "setting not restored"
+ctl lists | grep -q '"kept.example.net"' && ok "the allowlist is back" || bad "allowlist not restored"
+wait_until 20 "still resolving" resolves www.wikipedia.org
+ctl allow-remove kept.example.net >/dev/null
+ctl settings-apply CACHE_MIN_TTL=0 >/dev/null
+sh_dev "rm -f /data/media/0/Download/$backup"
+
 say "encrypted forwarding (Quad9, DNS-over-TLS) and back"
 qa="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
 out="$(ctl settings-apply RESOLVER=quad9)"

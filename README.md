@@ -111,8 +111,16 @@ ctl.sh status
 ctl.sh block-add '*.example.com'
 ctl.sh app-add com.example.app   # leave an app out of the blocking
 ctl.sh set refresh_hours 12   # how often lists refresh, 1 to 168 hours (24 by default)
+ctl.sh backup-save            # to Download; backups, backup-show and backup-restore NAME
 ctl.sh rebuild                # after adding files to /data/adb/unbound/lists/local/
 ```
+
+**Backup:** Settings → Backup saves your settings, servers, lists, allowlist,
+blocklist, apps without blocking and `custom.conf` to a text file in the
+phone's Download folder, and restores one from there. Removing the module
+deletes all of these, so save one first, and copy it off the phone before a
+factory reset. The file isn't encrypted and has your server names in it (a
+NextDNS ID, for example).
 
 ## Troubleshooting
 

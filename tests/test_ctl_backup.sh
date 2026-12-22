@@ -67,7 +67,18 @@ assert_eq "save: custom.conf" "$(cat "$D/custom.conf")" "$(section custom.conf "
 assert_eq "save: a local list" "0.0.0.0 local.example.org" "$(section 'local-list my list.txt' "$B" | base64 -d)"
 wait_for 5 eval 'calls_after "$_m" | grep -q "^content call .*scan_file.*Download/$N1"' && pass || fail "save: Android told of the file"
 assert_eq "save: nothing left in run/" "" "$(leftovers)"
+# More local lists than a restore takes: the rest are named, not lost silently.
+mkdir "$TMP/many"; mv "$L/local"/* "$TMP/many"
+_i=100; while [ "$_i" -lt 303 ]; do echo "n$_i.example.org" > "$L/local/l$_i"; _i=$((_i + 1)); done
+out="$(ctl backup-save)"
+assert_contains "save: more than 200 local lists: the rest named" '"skipped":["l300","l301","l302"]' "$out"
+assert_contains "save: 200 local lists can be restored" '"ok":true' "$(ctl backup-show "$(name_of "$out")" | cut -c1-80)"
+rm -f "$DL/$(name_of "$out")" "$L/local"/*; mv "$TMP/many"/* "$L/local"
 
+# Twice within a second: two files.
+_n2="$(name_of "$(ctl backup-save)")"; _n3="$(name_of "$(ctl backup-save)")"
+[ -n "$_n2" ] && [ -n "$_n3" ] && [ "$_n2" != "$_n3" ] && pass || fail "save: twice at once: two files ($_n2, $_n3)"
+rm -f "$DL/$_n2" "$DL/$_n3"
 # A name that is taken is not written over, nor followed if it is a link.
 mkdir -p "$TMP/fixdate"; printf '#!/bin/sh\ncase "$1" in +%%Y*-*) echo 20260102-030405 ;; *) exec /bin/date "$@" ;; esac\n' > "$TMP/fixdate/date"; chmod +x "$TMP/fixdate/date"
 echo mine > "$DL/unbound-dns-backup-20260102-030405.txt"
@@ -127,7 +138,12 @@ echo x > "$TMP/x"; cp "$B" "$TMP/b.keep"; sed 's/^good\./evil./' "$TMP/b.keep" >
 assert_contains "restore: swapped after the preview: refused" "changed since" "$(ctl backup-restore "$N1" "$ID" 2>&1)"
 state | cmp -s - "$TMP/before" && pass || fail "restore: swapped: nothing changed"
 cat "$TMP/b.keep" > "$B"
+# The server of a list to download does not answer meanwhile: neither the
+# command nor whoever reads its output (the WebUI) may wait for that.
+touch "$STUB_STATE/curl.hold"; _t0="$(date +%s)"
 assert_eq "restore: applied" '{"ok":true,"applied":true}' "$(ctl backup-restore "$N1" "$ID")"
+[ $(( $(date +%s) - _t0 )) -lt 30 ] && pass || fail "restore: done before the lists are downloaded ($(( $(date +%s) - _t0 )) s)"
+rm -f "$STUB_STATE/curl.hold"
 assert_eq "restore: settings, only what is not a default" "CACHE_MIN_TTL=300
 HIDE_SNI=1
 REFRESH_HOURS=48

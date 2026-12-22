@@ -260,6 +260,10 @@ body.busy .top-bar::after {
 /* An app and its switch: the whole row toggles it. */
 .app-row { display: flex; align-items: center; gap: 16px; flex: 1; min-width: 0; cursor: pointer; }
 .app-icon { width: 40px; height: 40px; flex: none; }
+/* A backup; what is in it opens below its name. */
+.items li.backup { flex-wrap: wrap; }
+.backup-info { flex-basis: 100%; min-width: 0; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; overflow-wrap: anywhere; }
+.backup-info > div { max-width: 100%; }
 /* A setting that opens a page of its own. */
 .nav-row {
   display: flex;

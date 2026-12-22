@@ -55,6 +55,7 @@ const env = {
   UNBOUND_APPDATA: path.join(tmp, 'appdata'),
   UNBOUND_USERDATA: path.join(tmp, 'userdata'),
   UNBOUND_USERDE: path.join(tmp, 'userde'),
+  UNBOUND_DOWNLOAD: path.join(tmp, 'Download'),
   UNBOUND_NO_BUSYBOX_REEXEC: '1',
   UNBOUND_POLL: '1',
   UNBOUND_HEALTH: '1',
@@ -767,6 +768,61 @@ function check(name, ok, detail = '') {
         check('apps: Android 10: says it may have no effect', await page.isVisible('#apps-old'));
         fs.rmSync(path.join(STATE, 'sdk'));
       }
+
+      // Backup and restore, in Settings.
+      const DL = path.join(tmp, 'Download');
+      fs.rmSync(DL, { recursive: true, force: true }); fs.mkdirSync(DL);
+      const allowed = () => fs.readFileSync(path.join(data, 'lists/allow.list'), 'utf8').trim().split('\n').filter(Boolean).length;
+      const val = (n) => page.evaluate((k) => document.querySelector(`[name="${k}"]`).value, n);
+      const ctlSet = (...a) => run(`sh /data/adb/modules/unbound-dns/ctl.sh ${a.map((x) => `'${x}'`).join(' ')}`);
+      await ctlSet('settings-apply', 'CACHE_MIN_TTL=120', 'RESOLVER=custom', 'FORWARDERS=45.90.28.0#abc123.dns.nextdns.io');
+      await ctlSet('allow-add', 'kept.example.com');
+      const nAllowed = allowed();
+      await page.goto('file://' + path.join(MOD, 'webroot/settings.html'));
+      await page.waitForFunction(() => document.getElementById('backups-empty').textContent.trim() === 'No backups in Download.', null, { timeout: 15000 }).catch(() => {});
+      check(`backup: none yet (${scheme})`, (await page.textContent('#backups-empty')).trim() === 'No backups in Download.', await page.textContent('#backups-empty'));
+      check(`backup: says it is not encrypted (${scheme})`, (await page.textContent('#backup-card')).includes("isn't encrypted"));
+      await page.click('#backup-save');
+      check(`backup: saved (${scheme})`, await waitToast('Saved to Download'), await page.textContent('#toast'));
+      await page.waitForSelector('#backups li');
+      const [bfile] = fs.readdirSync(DL);
+      check(`backup: listed (${scheme})`, (await page.textContent('#backups')).includes(bfile), await page.textContent('#backups'));
+      // Something else chosen since, and a line in the file nobody can use.
+      await ctlSet('settings-apply', 'CACHE_MIN_TTL=0', 'RESOLVER=quad9');
+      await ctlSet('allow-remove', 'kept.example.com');
+      const text = fs.readFileSync(path.join(DL, bfile), 'utf8');
+      fs.writeFileSync(path.join(DL, bfile), text.replace('[apps]\n', '[apps]\n<img src=x onerror=alert(1)>\n'));
+      await page.goto('file://' + path.join(MOD, 'webroot/settings.html'));
+      await page.waitForSelector('#backups li button');
+      await page.click('#backups li button');
+      await page.waitForSelector('#backups .backup-info');
+      const info = (await page.textContent('#backups .backup-info')).replace(/\s+/g, ' ');
+      for (const w of ['Custom servers (encrypted)', '45.90.28.0#abc123.dns.nextdns.io', '1 app left out: not valid', `${nAllowed} allowed`]) {
+        check(`backup: shown: ${w} (${scheme})`, info.includes(w), info);
+      }
+      await shot(page, `backup-${scheme}`, page.locator('#backups'));
+      check(`backup: no horizontal scroll (${scheme})`, !(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)));
+      const rst = page.locator('#backups button:has-text("Restore")');
+      await rst.click();
+      check(`backup: restore asks first (${scheme})`, (await rst.count()) === 0
+        && (await page.textContent('#backups')).includes('Tap again to replace'), await page.textContent('#backups'));
+      check(`backup: nothing changed yet (${scheme})`, (await val('CACHE_MIN_TTL')) === '0');
+      await page.click('#backups button:has-text("Tap again to replace")');
+      check(`backup: restored (${scheme})`, await waitToast('Restored'), await page.textContent('#toast'));
+      check(`backup: the form shows it (${scheme})`, (await val('CACHE_MIN_TTL')) === '120'
+        && (await page.inputValue('#forwarders')).includes('45.90.28.0 abc123.dns.nextdns.io'));
+      check(`backup: the allowlist too (${scheme})`, fs.readFileSync(path.join(data, 'lists/allow.list'), 'utf8').includes('kept.example.com'));
+      await page.waitForFunction(() => !document.querySelector('#backups .backup-info'), null, { timeout: 15000 }).catch(() => {});
+      check(`backup: closed again (${scheme})`, (await page.locator('#backups .backup-info').count()) === 0);
+      // Swapped since it was shown: refused, said at the top.
+      await page.click('#backups li button');
+      await page.waitForSelector('#backups .backup-info');
+      fs.appendFileSync(path.join(DL, bfile), '\n');
+      await page.click('#backups button:has-text("Restore")');
+      await page.click('#backups button:has-text("Tap again to replace")');
+      await page.waitForSelector('#apply-error:not([hidden])', { timeout: 15000 }).catch(() => {});
+      check(`backup: changed since shown: refused (${scheme})`, (await page.textContent('#apply-error')).includes('has changed since it was shown'), await page.textContent('#apply-error'));
+      await ctlSet('settings-reset'); await ctlSet('allow-remove', 'kept.example.com');
       await page.goto('file://' + path.join(MOD, 'webroot/index.html'));
       await page.waitForSelector('#status-text');
       check(`no page errors (${scheme})`, errors.length === 0, errors.join('; '));
