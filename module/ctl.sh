@@ -34,6 +34,7 @@ UNBOUND_MODDIR="${UNBOUND_MODDIR:-$(cd "${0%/*}" && pwd)}"
 . "$LIB_DIR/blocked.sh"
 . "$LIB_DIR/localnames.sh"
 . "$LIB_DIR/netcheck.sh"
+. "$LIB_DIR/backup.sh"
 umask 022
 
 usage() {
@@ -67,6 +68,11 @@ usage: ctl.sh <command> [args]
   settings-reset             all settings back to defaults
   custom-get | custom-set BASE64
                              read / replace custom.conf (rolled back on error)
+  backup-save                save all of the above to a file in Download
+  backups                    JSON of the backups in Download
+  backup-show NAME           what is in one, and what of it would be left out
+  backup-restore NAME [ID]   put it in place of what is there (rolled back on
+                             error); ID: only the file backup-show showed
   anchor-update | anchor-reset
                              refresh the DNSSEC root trust anchor / restore
                              the built-in one
@@ -221,6 +227,9 @@ restore_files() {
         if [ -f "$_b.absent" ]; then rm -f "$_f"
         elif [ -f "$_b" ]; then cp -p "$_b" "$_f"; fi
     done
+    if [ -d "$RUN/backup/local" ]; then     # kept by a restore (backup.sh)
+        rm -rf "$LOCAL_LISTS"; mv "$RUN/backup/local" "$LOCAL_LISTS"
+    fi
     if [ -s "$RUN/backup/root.key" ]; then install_root_key "$RUN/backup/root.key"; fi
 }
 
@@ -275,10 +284,10 @@ apply_reload() {
 
 # apply_with_rollback WHAT: the caller has backed up and changed files.
 # Prints a JSON result; on failure the previous files are restored. The
-# blocklist is rebuilt when the answer for blocked names changed (and again
-# when that is undone).
+# blocklist is rebuilt when the answer for blocked names changed, or the
+# caller changed the lists ($_rebuild_lists 1), and again when that is undone.
 apply_with_rollback() {
-    _rebuild=0
+    _rebuild="${_rebuild_lists:-0}"
     [ "$(opt BLOCK_ANSWER)" != "$_oldblock" ] && _rebuild=1
     if ! regenerate; then
         _err="a blocklist update is running; try again once it is done"
@@ -447,6 +456,19 @@ _do_settings_reset() {
     apply_with_rollback "reset to defaults"
 }
 
+# custom_check FILE: why FILE cannot be custom.conf, in $_cc; empty if it can.
+custom_check() {
+    _cc=""
+    if [ "$(wc -c < "$1")" -gt 65536 ]; then
+        _cc="custom.conf is too large (64 KB at most)"
+    elif [ "$(tr -d '\000' < "$1" | wc -c)" != "$(wc -c < "$1")" ]; then
+        _cc="custom.conf must be text"
+    else
+        _cl="$(custom_locked "$1")"
+        [ -z "$_cl" ] || _cc="custom.conf may not set $(printf '%s' "$_cl" | sed 's/ /, /g'): the module sets these to keep Unbound chrooted, unprivileged and on this phone only"
+    fi
+}
+
 cmd_custom_set() {
     [ -n "${1:-}" ] || die "usage: custom-set BASE64"
     [ "${#1}" -le 90000 ] || die "custom.conf is too large (64 KB at most)"
@@ -455,13 +477,8 @@ cmd_custom_set() {
     _cn="$RUN/custom.new.$$"
     trap 'rm -f "$_cn"' EXIT
     printf '%s' "$1" | base64 -d > "$_cn" 2>/dev/null || die "invalid encoding"
-    [ "$(wc -c < "$_cn")" -le 65536 ] || die "custom.conf is too large (64 KB at most)"
-    [ "$(tr -d '\000' < "$_cn" | wc -c)" = "$(wc -c < "$_cn")" ] \
-        || die "custom.conf must be text"
-    _cl="$(custom_locked "$_cn")"
-    if [ -n "$_cl" ]; then
-        die "custom.conf may not set $(printf '%s' "$_cl" | sed 's/ /, /g'): the module sets these to keep Unbound chrooted, unprivileged and on this phone only"
-    fi
+    custom_check "$_cn"
+    [ -z "$_cc" ] || die "$_cc"
     run_locked apply 120 _do_custom_set
 }
 
@@ -927,6 +944,10 @@ case "$cmd" in
     settings-reset) run_locked apply 120 _do_settings_reset ;;
     custom-get) cat "$DATA/custom.conf" 2>/dev/null ;;
     custom-set) cmd_custom_set "${1:-}" ;;
+    backup-save) cmd_backup_save ;;
+    backups) backups_json ;;
+    backup-show) backup_read "${1:-}"; backup_json "$1" ;;
+    backup-restore) cmd_backup_restore "${1:-}" "${2:-}" ;;
     anchor-update) cmd_anchor_update ;;
     anchor-reset) run_locked apply 120 _do_anchor_install "$MODDIR/conf/root.key" "trust anchor reset to built-in" ;;
     help|-h|--help) usage ;;
