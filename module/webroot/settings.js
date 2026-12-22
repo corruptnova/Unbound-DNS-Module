@@ -82,6 +82,7 @@ async function load() {
   writeForm(loaded.settings);
   $('forwarders').value = forwardersToText(loaded.forwarders);
   renderAnchor(loaded.anchor);
+  $('apps-count').textContent = `${loaded.apps ? `${loaded.apps} app${loaded.apps === 1 ? '' : 's'}` : 'None'}. For apps that break when something is blocked.`;
   refreshUi();
 }
 

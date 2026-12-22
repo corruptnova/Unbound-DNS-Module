@@ -6,6 +6,7 @@ user; the how and why belong in the commit message.
 
 ## Unreleased
 
+- New: "Apps without blocking" in Settings: choose apps that skip your blocklists, for those that break when something is blocked. Their lookups still go through Unbound, to the resolver you chose.
 - New: "Stop apps using their own encrypted DNS" (on by default): browsers and apps with their own DNS-over-HTTPS, such as Chrome, use Unbound instead, as Unbound answers "no such domain" for known DNS-over-HTTPS servers.
 - The module log no longer says a saved cache was deleted, or not loaded, when there was none.
 - Fix: `ctl.sh` run by hand with the manager's busybox (`busybox sh ctl.sh ...`) used Android's own awk, sed and the rest instead of busybox's.

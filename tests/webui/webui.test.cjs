@@ -53,6 +53,8 @@ const env = {
   UNBOUND_MODDIR: MOD,
   UNBOUND_DATA: path.join(tmp, 'data'),
   UNBOUND_APPDATA: path.join(tmp, 'appdata'),
+  UNBOUND_USERDATA: path.join(tmp, 'userdata'),
+  UNBOUND_USERDE: path.join(tmp, 'userde'),
   UNBOUND_NO_BUSYBOX_REEXEC: '1',
   UNBOUND_POLL: '1',
   UNBOUND_HEALTH: '1',
@@ -62,6 +64,14 @@ const env = {
   UNBOUND_CA_BUNDLE: path.join(tmp, 'ca.pem'),
   UNBOUND_PROC_NET_UDP: path.join(STATE, 'proc_net_udp'),
 };
+
+// Apps on the phone: what Android's package list says, and each app's folder.
+const APPS = [['com.bank.app', 10200, 'user'], ['com.game.fun', 10201, 'user'], ['com.android.browser', 10050, 'system']];
+fs.writeFileSync(path.join(STATE, 'packages'), APPS.map((a) => a.join(' ')).join('\n') + '\n');
+for (const [pkg, uid] of APPS) {
+  fs.mkdirSync(path.join(tmp, 'userde/0', pkg), { recursive: true });
+  fs.chownSync(path.join(tmp, 'userde/0', pkg), uid, uid);
+}
 
 const executed = [];
 // Status reads running at once, now and at the most.
@@ -119,6 +129,11 @@ function check(name, ok, detail = '') {
           },
         };
         if (!withSpawn) return;
+        // KernelSU also tells the page about the phone's apps.
+        window.ksu.listPackages = () => '[]';
+        window.ksu.getPackagesInfo = (json) => JSON.stringify(JSON.parse(json).map((packageName) => ({
+          packageName, appLabel: { 'com.bank.app': 'My Bank', 'com.game.fun': 'Fun <b>Game</b>' }[packageName] || packageName,
+        })));
         const lines = (t) => (t === '' ? [] : t.replace(/\n$/, '').split('\n'));
         window.ksu.spawn = (cmd, args, opts, name) => {
           window.__used.spawn++;
@@ -690,6 +705,69 @@ function check(name, ok, detail = '') {
       const overflowB = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
       check(`blocked: no horizontal scroll (${scheme})`, !overflowB);
       await page.click('#back-link');
+      await page.waitForSelector('#status-text');
+      // Apps without blocking: a page of its own, from Settings. Light: the
+      // manager knows the apps' names; dark: it does not.
+      const named = scheme === 'light';
+      const appsList = () => { try { return fs.readFileSync(path.join(data, 'lists/apps.list'), 'utf8').trim(); } catch { return ''; } };
+      await page.goto('file://' + path.join(MOD, 'webroot/settings.html'));
+      await page.waitForFunction(() => /None/.test(document.getElementById('apps-count').textContent), null, { timeout: 15000 }).catch(() => {});
+      check(`apps: none in Settings (${scheme})`, /None/.test(await page.textContent('#apps-count')), await page.textContent('#apps-count'));
+      await page.click('#apps-link');
+      await page.waitForSelector('#apps-list li');
+      const appRows = async () => (await page.locator('#apps-list li').allTextContents()).map((t) => t.replace(/\s+/g, ' ').trim());
+      check(`apps: yours, not Android's own (${scheme})`, (await appRows()).join('|')
+        === (named ? 'Fun <b>Game</b>com.game.fun|My Bankcom.bank.app' : 'com.bank.app|com.game.fun'), (await appRows()).join('|'));
+      check(`apps: says they still use Unbound (${scheme})`, (await page.textContent('main')).includes('Their lookups still go through Unbound'));
+      check(`apps: says answers are shared (${scheme})`, (await page.textContent('main')).includes('Android shares answers between apps'));
+      check(`apps: no Android version note (${scheme})`, await page.isHidden('#apps-old'));
+      await page.fill('#apps-search', named ? 'bank' : 'BANK');
+      check(`apps: search (${scheme})`, (await page.locator('#apps-list li').count()) === 1 && (await appRows())[0].includes('com.bank.app'), (await appRows()).join('|'));
+      await page.fill('#apps-search', 'zzz');
+      check(`apps: nothing found (${scheme})`, (await page.textContent('#apps-empty')).trim() === 'No app matches.' && await page.isVisible('#apps-empty'));
+      await page.fill('#apps-search', '');
+      const sw = (pkg) => page.locator(`#apps-list li:has-text("${pkg}") input`);
+      const waitToast = (t) => page.waitForFunction((x) => document.getElementById('toast').textContent === x, t, { timeout: 30000 }).then(() => true, () => false);
+      await page.evaluate(() => { document.getElementById('toast').textContent = ''; });
+      await sw('com.bank.app').check();
+      const appRule = (uid) => fs.readFileSync(path.join(STATE, 'iptables/nat/UNBOUND_DNS'), 'utf8').includes(`--uid-owner ${uid} -j REDIRECT --to-ports 5337`);
+      check(`apps: chosen, applied (${scheme})`, await waitToast('Applied') && appRule(10200), await page.textContent('#toast'));
+      check(`apps: chosen: in the list (${scheme})`, appsList() === 'com.bank.app', appsList());
+      await shot(page, `apps-${scheme}`);
+      await page.check('#apps-system');
+      check(`apps: system apps on request (${scheme})`, (await appRows()).some((r) => r.includes('com.android.browser')), (await appRows()).join('|'));
+      // One uninstalled meanwhile is still shown, to be taken off the list.
+      fs.appendFileSync(path.join(data, 'lists/apps.list'), 'com.gone.app\n');
+      await page.goto('file://' + path.join(MOD, 'webroot/apps.html'));
+      await page.waitForSelector('#apps-list li');
+      const rows1 = await appRows();
+      check(`apps: chosen ones first (${scheme})`, rows1.slice(0, 2).join('|').includes('com.bank.app') && rows1.slice(0, 2).join('|').includes('com.gone.app'), rows1.join('|'));
+      check(`apps: an uninstalled one says so (${scheme})`, rows1.some((r) => r.includes('com.gone.app') && r.includes('Not installed')), rows1.join('|'));
+      await page.evaluate(() => { document.getElementById('toast').textContent = ''; });
+      await sw('com.gone.app').uncheck();
+      await waitToast('Applied');
+      check(`apps: the uninstalled one taken off (${scheme})`, appsList() === 'com.bank.app', appsList());
+      // Refused (gone between the list and the tap): the switch goes back.
+      fs.rmSync(path.join(tmp, 'userde/0/com.game.fun'), { recursive: true });
+      await sw('com.game.fun').check({ force: true }).catch(() => {});
+      check(`apps: refused: says why (${scheme})`, await waitToast('com.game.fun is not installed'), await page.textContent('#toast'));
+      check(`apps: refused: switch back (${scheme})`, !(await sw('com.game.fun').isChecked()));
+      fs.mkdirSync(path.join(tmp, 'userde/0/com.game.fun')); fs.chownSync(path.join(tmp, 'userde/0/com.game.fun'), 10201, 10201);
+      check(`apps: no horizontal scroll (${scheme})`, !(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)));
+      await page.click('#back-link');
+      await page.waitForFunction(() => /^1 app/.test(document.getElementById('apps-count').textContent), null, { timeout: 15000 }).catch(() => {});
+      check(`apps: one in Settings (${scheme})`, /^1 app/.test(await page.textContent('#apps-count')), await page.textContent('#apps-count'));
+      if (named) await shot(page, 'settings-apps-light', page.locator('#apps-link'));
+      fs.writeFileSync(path.join(data, 'lists/apps.list'), '');
+      // Before Android 11, lookups cannot be told apart by app.
+      if (named) {
+        fs.writeFileSync(path.join(STATE, 'sdk'), '29\n');
+        await page.goto('file://' + path.join(MOD, 'webroot/apps.html'));
+        await page.waitForSelector('#apps-list li');
+        check('apps: Android 10: says it may have no effect', await page.isVisible('#apps-old'));
+        fs.rmSync(path.join(STATE, 'sdk'));
+      }
+      await page.goto('file://' + path.join(MOD, 'webroot/index.html'));
       await page.waitForSelector('#status-text');
       check(`no page errors (${scheme})`, errors.length === 0, errors.join('; '));
       // The exec path waits for a frame before its first call.

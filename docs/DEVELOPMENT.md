@@ -145,6 +145,28 @@ blocks too loads with a warning ("duplicate local-zone"), the list's line,
 read later, winning. Apps that reach a server by its address still get
 past (names only, the owner's choice).
 
+**Apps without blocking.** Android's resolver sends each lookup from a
+socket owned by the app that asked (Android 11 and later), so the firewall
+can tell apps apart: `UNBOUND_DNS` sends the port 53 of the uids in
+`lists/apps.list` (each user's copy, read as the login app's are) to
+`APP_PORT`, 5337, after the exempt uids and before the rule for the rest.
+Unbound listens there too and answers it from the view `apps`
+(`runtime.conf`), which has none of the lists nor `options.conf`'s
+DNS-over-HTTPS zones: no blocking, everything else as on 5335. A view shows
+nothing of the global local zones, `local-data` in `custom.conf` included;
+Unbound's built-in ones are its own, but for the home network's, left out
+(`nodefault`) so that these names go where `localnames.sh` forwards them.
+`interface-view` counts only where no `access-control` matches the client.
+So there is none: each address has `interface-action: ... allow`, and a
+`custom.conf` with an `access-control` for the phone's addresses turns the
+feature off (the lists apply). Unbound's own rule for 127.0.0.0/8 matches
+first, so an app dialling 5337 itself is still blocked. The port is open
+with no app chosen as well: choosing the first one needs no restart. Only
+the supervisor changes the rules: `app-add` marks `run/apps.changed`, wakes
+it and waits for its pass. Uids below 10000 (Android's own, shared) never
+get a rule. The page takes names and icons from the manager
+(`getPackagesInfo`, `ksu://icon/`) where it has them.
+
 **Sandbox.** Unbound runs chrooted in `/data/adb/unbound` as uid 3003
 (`inet`), which may write only `var/` (the trust anchor). Downloads and
 `unbound-anchor` run as uid 9999 with only the `inet` group, through

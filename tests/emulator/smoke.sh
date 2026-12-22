@@ -297,6 +297,27 @@ wait_until 15 "own block applies (example.org)" unresolvable example.org
 ctl block-remove example.org >/dev/null
 wait_until 20 "removing it unblocks" resolves example.org
 
+say "apps without blocking (one app's lookups skip the lists, matched by uid)"
+if [ -n "$app_uid" ]; then
+    # app_lookup leaves curl's exit code in $rc; 6 = could not resolve.
+    app_blocked() { app_lookup "$1"; [ "$rc" = 6 ]; }
+    ctl block-add '*.iana.org' >/dev/null
+    wait_until 15 "blocked for the app (www.iana.org)" app_blocked www.iana.org
+    ctl apps | grep -q '"package":"com.google.android.gms",[^}]*"installed":true' && ok "the app is listed" \
+        || bad "com.google.android.gms not in the app list: $(ctl apps | head -c 300)"
+    out="$(ctl app-add com.google.android.gms)"
+    case "$out" in *'"applied":true'*) ok "the app left out of the blocking" ;; *) bad "app-add: $out" ;; esac
+    wait_until 15 "the chosen app resolves the blocked name" app_lookup www.iana.org
+    # Android now has that answer for every app, so a name nobody asked for.
+    wait_until 10 "still blocked for everything else (data.iana.org)" unresolvable data.iana.org
+    ctl app-remove com.google.android.gms >/dev/null
+    wait_until 15 "taken back: blocked for the app again (pti.iana.org)" app_blocked pti.iana.org
+    ctl block-remove iana.org >/dev/null
+    wait_until 20 "ordinary lookups go on" resolves www.kernel.org
+else
+    bad "no app uid found to test with"
+fi
+
 say "blocked lookups"
 # Fresh names throughout: Android caches answers, and a name it has seen never
 # reaches Unbound. The block comes first, so that recording is switched on
