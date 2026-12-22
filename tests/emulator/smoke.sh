@@ -190,7 +190,8 @@ fi
 say "lookups from a real app's uid (apps, not root, are what users run)"
 # Run curl as an installed app's uid: getaddrinfo then goes through netd
 # exactly as for that app (permission checks, socket owned by the app uid).
-app_uid="$(sh_dev "pm list packages -U com.google.android.gms" | sed -n 's/.*uid:\([0-9]*\).*/\1/p' | head -n 1)"
+# pm lists every package whose name contains this one, so match it whole.
+app_uid="$(sh_dev "pm list packages -U com.google.android.gms" | sed -n 's/^package:com\.google\.android\.gms uid:\([0-9]*\).*/\1/p' | head -n 1)"
 if [ -n "$app_uid" ]; then
     sh_dev "cp $MOD/bin/curl /data/local/tmp/ubcurl && chmod 0755 /data/local/tmp/ubcurl"
     app_lookup() {
@@ -326,6 +327,8 @@ if [ -n "$app_uid" ]; then
     out="$(ctl app-add com.google.android.gms)"
     case "$out" in *'"applied":true'*) ok "the app left out of the blocking" ;; *) bad "app-add: $out" ;; esac
     app_rules
+    [ "$(sh_dev "$MOD/bin/approute list 4")" = "$app_uid" ] && ok "the rule is for the app's own uid" \
+        || bad "the rule is not for uid $app_uid: $(sh_dev "$MOD/bin/approute list 4")"
     wait_until 15 "the chosen app resolves the blocked name" app_lookup www.iana.org || app_trace www.iana.org
     # Android now has that answer for every app, so a name nobody asked for.
     wait_until 10 "still blocked for everything else (data.iana.org)" unresolvable data.iana.org
