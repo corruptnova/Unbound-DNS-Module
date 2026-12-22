@@ -297,23 +297,32 @@ wait_until 15 "own block applies (example.org)" unresolvable example.org
 ctl block-remove example.org >/dev/null
 wait_until 20 "removing it unblocks" resolves example.org
 
-say "apps without blocking (one app's lookups skip the lists, matched by uid)"
+say "apps without blocking (one app's lookups skip the lists, told apart by the kernel)"
 if [ -n "$app_uid" ]; then
     # app_lookup leaves curl's exit code in $rc; 6 = could not resolve.
     app_blocked() { app_lookup "$1"; [ "$rc" = 6 ]; }
+    app_rules() {
+        for f in 4 6; do sh_dev "$MOD/bin/approute list $f" | sed "s/^/     approute $f: /"; done
+        sh_dev "uname -r; ip rule; ip -6 rule" | sed 's/^/     /'
+    }
     ctl block-add '*.iana.org' >/dev/null
     wait_until 15 "blocked for the app (www.iana.org)" app_blocked www.iana.org
     ctl apps | grep -q '"package":"com.google.android.gms",[^}]*"installed":true' && ok "the app is listed" \
         || bad "com.google.android.gms not in the app list: $(ctl apps | head -c 300)"
+    ctl apps | grep -q '"supported":true' && ok "this kernel can tell apps apart" || bad "apps: not supported on this kernel"
     out="$(ctl app-add com.google.android.gms)"
     case "$out" in *'"applied":true'*) ok "the app left out of the blocking" ;; *) bad "app-add: $out" ;; esac
+    app_rules
     wait_until 15 "the chosen app resolves the blocked name" app_lookup www.iana.org
     # Android now has that answer for every app, so a name nobody asked for.
     wait_until 10 "still blocked for everything else (data.iana.org)" unresolvable data.iana.org
     ctl app-remove com.google.android.gms >/dev/null
-    wait_until 15 "taken back: blocked for the app again (pti.iana.org)" app_blocked pti.iana.org
+    [ -z "$(sh_dev "$MOD/bin/approute list 4; $MOD/bin/approute list 6")" ] && ok "no rule left behind" || bad "rules left after app-remove"
+    wait_until 15 "taken back: blocked for the app again (rdap.iana.org)" app_blocked rdap.iana.org
     ctl block-remove iana.org >/dev/null
-    wait_until 20 "ordinary lookups go on" resolves www.kernel.org
+    # Blocked above, not missing.
+    wait_until 20 "unblocked: data.iana.org resolves" resolves data.iana.org
+    wait_until 20 "unblocked: rdap.iana.org resolves for the app" app_lookup rdap.iana.org
 else
     bad "no app uid found to test with"
 fi

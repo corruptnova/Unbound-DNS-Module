@@ -35,7 +35,6 @@ UB_UID=3003                # "inet": network access on paranoid-network kernels
 DL_UID=9999                # "nobody": list downloads (curl) run as this user
 UB_PORT=5335
 TEST_PORT=5336             # the test Unbound of the network DNS fallback (fallback.sh)
-APP_PORT=5337              # Unbound without the lists, for apps left out of the blocking
 TAB="$(printf '\t')"
 NL='
 '
@@ -135,8 +134,22 @@ json_lines() {
 
 json_bool() { if [ "$1" = 1 ] || [ "$1" = true ]; then printf true; else printf false; fi; }
 
-# json_num VALUE: digits or 0
-json_num() { case "$1" in ''|*[!0-9]*) printf 0 ;; *) printf '%s' "$1" ;; esac; }
+# has_room DIR: there is still room for the small files a change writes, so
+# what was written to DIR's storage just before is whole too.
+has_room() {
+    dd if=/dev/zero of="$1/room" bs=65536 count=1 2>/dev/null; _hr=$?
+    rm -f "$1/room"
+    return "$_hr"
+}
+
+# json_num VALUE: digits or 0; no leading zeros, which JSON does not have.
+json_num() {
+    case "$1" in
+        ''|*[!0-9]*) printf 0 ;;
+        0?*) _jn="${1#"${1%%[1-9]*}"}"; printf '%s' "${_jn:-0}" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
 
 # --- processes ---------------------------------------------------------------
 

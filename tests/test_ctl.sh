@@ -9,16 +9,14 @@ for f in unbound.conf control.conf custom.conf runtime.conf blocklist.conf var/r
     [ -f "$D/$f" ] && pass || fail "setup created $f"
 done
 assert_contains "runtime has ::1" "interface: ::1@5335" "$(cat "$D/runtime.conf")"
-for _a in 127.0.0.1 ::1; do
-    for _l in "interface-action: $_a@5335 allow" "interface: $_a@5337" "interface-action: $_a@5337 allow" \
-            "interface-view: $_a@5337 apps"; do
+for _a in 127.53.53.7/32 ::1/128; do
+    for _l in "access-control: $_a allow" "access-control-view: $_a apps"; do
         grep -qxF "    $_l" "$D/runtime.conf" && pass || fail "runtime: $_l"
     done
 done
-grep -q '^ *access-control:' "$D/unbound.conf" && fail "no access-control: it would override the apps' view" || pass
 : > "$TMP/if_inet6"
 ctl setup
-assert_not_contains "no ::1 without loopback v6" "::1" "$(cat "$D/runtime.conf")"
+assert_not_contains "no ::1 without loopback v6" "interface: ::1" "$(cat "$D/runtime.conf")"
 printf '00000000000000000000000000000001 01 80 10 80       lo\n' > "$TMP/if_inet6"
 # Unbound's config files are replaced whole, never rewritten in place: a
 # start, or a list update's reload, never reads one half-written.
@@ -773,7 +771,7 @@ grep -q 'include: ".*/test-runtime\.conf"' "$D/test.conf" && pass || fail "test 
 grep -q 'trust-anchor-file: ".*/test-root\.key"' "$D/test.conf" && ! grep -q 'auto-trust-anchor-file' "$D/test.conf" && pass || fail "test config: read-only anchor"
 grep -q '^    interface: 127\.0\.0\.1@5336$' "$D/test-runtime.conf" && pass || fail "test config: port 5336"
 grep -q '^    interface: ::1@5336$' "$D/test-runtime.conf" && pass || fail "test config: ::1 like the main one"
-grep -q '5337\|^view:' "$D/test-runtime.conf" && fail "test config: not on the apps' port" || pass
+grep -q 'access-control\|^view:' "$D/test-runtime.conf" && fail "test config: no view for apps" || pass
 assert_eq "test config: the main one's do-ip6" "$(grep 'do-ip6\|outgoing-interface' "$D/runtime.conf")" "$(grep 'do-ip6\|outgoing-interface' "$D/test-runtime.conf")"
 assert_eq "test config: anchor copied" "$(cat "$D/var/root.key")" "$(cat "$D/test-root.key")"
 assert_eq "test config: modes" "640 640 640" "$(stat -c %a "$D/test.conf" "$D/test-runtime.conf" "$D/test-root.key" | tr '\n' ' ' | sed 's/ $//')"

@@ -37,6 +37,7 @@ changed versions.env 's/^CURL_VERSION=.*/CURL_VERSION=9.0.0/'
 changed scripts/build.sh '$a # changed'
 changed scripts/lib.sh '$a # changed'
 changed src/dropexec.c '$a /* changed */'
+changed src/approute.c '$a /* changed */'
 changed keys/unbound.asc '$a changed'
 assert_eq "build inputs: back as it was" "$k0" "$(bash "$K" "$B" 2>&1)"
 # Releases build every binary from source, never from that cache.

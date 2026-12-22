@@ -1,6 +1,8 @@
 'use strict';
 
 let apps = []; // {package, system, on, installed, label}, in the order shown
+let supported = true; // this phone's kernel can do it
+const busy = new Map(); // package: the state being applied
 
 // The manager's own list knows the apps' names and icons (KernelSU and some
 // of its forks); elsewhere the package names have to do.
@@ -35,7 +37,8 @@ function row(a) {
   if (a.label && a.label !== a.package) main.append(el('span', { class: 'item-sub block' }, a.package));
   if (!a.installed) main.append(el('span', { class: 'item-sub block' }, 'Not installed'));
   const box = el('input', { type: 'checkbox', 'aria-label': `${nameOf(a)} without blocking` });
-  box.checked = a.on;
+  box.checked = busy.has(a.package) ? busy.get(a.package) : a.on;
+  box.disabled = busy.has(a.package) || (!supported && !a.on);
   box.addEventListener('change', () => choose(a, box));
   const label = el('label', { class: 'app-row' });
   if (appApi() && a.installed) {
@@ -58,17 +61,21 @@ function render() {
 }
 
 async function choose(a, box) {
+  const on = box.checked;
   box.disabled = true;
+  busy.set(a.package, on);
   try {
-    const r = await ctlResult(box.checked ? 'app-add' : 'app-remove', a.package);
+    const r = await ctlResult(on ? 'app-add' : 'app-remove', a.package);
     if (!r.ok) throw new Error(r.error || 'Could not change the app');
-    a.on = box.checked;
+    a.on = on;
     toast(r.applied ? 'Applied' : 'Saved; used once DNS goes to Unbound');
   } catch (e) {
-    box.checked = a.on;
     toast(e.message, true);
   } finally {
-    box.disabled = false;
+    busy.delete(a.package);
+    box.checked = a.on;
+    box.disabled = !supported && !a.on;
+    if (!box.isConnected) render(); // a search meanwhile drew the row anew
   }
 }
 
@@ -79,7 +86,9 @@ async function load() {
     // The chosen ones first; they keep their place while this page is open.
     for (const a of r.apps) a.pinned = a.on;
     apps = r.apps.sort((x, y) => (y.on - x.on) || nameOf(x).localeCompare(nameOf(y)));
-    $('apps-old').hidden = !r.sdk || r.sdk >= 30;
+    supported = r.supported !== false;
+    $('apps-unsupported').hidden = supported;
+    $('apps-old').hidden = !supported || !r.sdk || r.sdk >= 30;
     render();
   } catch (e) {
     $('apps-empty').textContent = 'The apps could not be read.';

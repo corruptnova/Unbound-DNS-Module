@@ -731,7 +731,7 @@ function check(name, ok, detail = '') {
       const waitToast = (t) => page.waitForFunction((x) => document.getElementById('toast').textContent === x, t, { timeout: 30000 }).then(() => true, () => false);
       await page.evaluate(() => { document.getElementById('toast').textContent = ''; });
       await sw('com.bank.app').check();
-      const appRule = (uid) => fs.readFileSync(path.join(STATE, 'iptables/nat/UNBOUND_DNS'), 'utf8').includes(`--uid-owner ${uid} -j REDIRECT --to-ports 5337`);
+      const appRule = (uid) => { try { return fs.readFileSync(path.join(STATE, 'approute.4'), 'utf8').split('\n').includes(String(uid)); } catch { return false; } };
       check(`apps: chosen, applied (${scheme})`, await waitToast('Applied') && appRule(10200), await page.textContent('#toast'));
       check(`apps: chosen: in the list (${scheme})`, appsList() === 'com.bank.app', appsList());
       await shot(page, `apps-${scheme}`);
@@ -759,6 +759,16 @@ function check(name, ok, detail = '') {
       await page.waitForFunction(() => /^1 app/.test(document.getElementById('apps-count').textContent), null, { timeout: 15000 }).catch(() => {});
       check(`apps: one in Settings (${scheme})`, /^1 app/.test(await page.textContent('#apps-count')), await page.textContent('#apps-count'));
       if (named) await shot(page, 'settings-apps-light', page.locator('#apps-link'));
+      // A search while a change is under way draws the rows anew: they show
+      // the state it ends in.
+      await page.goto('file://' + path.join(MOD, 'webroot/apps.html'));
+      await page.waitForSelector('#apps-list li');
+      await page.evaluate(() => { document.getElementById('toast').textContent = ''; });
+      await sw('com.bank.app').uncheck();
+      await page.fill('#apps-search', 'bank');
+      check(`apps: searched while applying: shown as asked (${scheme})`, !(await sw('com.bank.app').isChecked()));
+      await waitToast('Applied');
+      check(`apps: searched while applying: right in the end (${scheme})`, !(await sw('com.bank.app').isChecked()) && await sw('com.bank.app').isEnabled() && appsList() === '', appsList());
       fs.writeFileSync(path.join(data, 'lists/apps.list'), '');
       // Before Android 11, lookups cannot be told apart by app.
       if (named) {
@@ -767,6 +777,14 @@ function check(name, ok, detail = '') {
         await page.waitForSelector('#apps-list li');
         check('apps: Android 10: says it may have no effect', await page.isVisible('#apps-old'));
         fs.rmSync(path.join(STATE, 'sdk'));
+        // A kernel that cannot do it; one yes is remembered until a start.
+        fs.writeFileSync(path.join(STATE, 'approute.old'), '');
+        fs.rmSync(path.join(data, 'run/apps.kernel'), { force: true });
+        await page.goto('file://' + path.join(MOD, 'webroot/apps.html'));
+        await page.waitForSelector('#apps-list li');
+        check('apps: old kernel: says no app can be left out', await page.isVisible('#apps-unsupported') && await page.isHidden('#apps-old'));
+        check('apps: old kernel: switches off', await sw('com.bank.app').isDisabled());
+        fs.rmSync(path.join(STATE, 'approute.old'));
       }
 
       // Backup and restore, in Settings.
@@ -787,6 +805,16 @@ function check(name, ok, detail = '') {
       await page.waitForSelector('#backups li');
       const [bfile] = fs.readdirSync(DL);
       check(`backup: listed (${scheme})`, (await page.textContent('#backups')).includes(bfile), await page.textContent('#backups'));
+      // custom.conf from a file any app could have written: its lines are shown.
+      const cfile = 'unbound-dns-backup-custom.txt';
+      fs.writeFileSync(path.join(DL, cfile), `unbound-dns-backup 1\n[custom.conf]\n${Buffer.from('server:\n  # mine\n  version: "<img src=x onerror=alert(1)>"\n').toString('base64')}\n[end]\n`);
+      await page.goto('file://' + path.join(MOD, 'webroot/settings.html'));
+      await page.waitForSelector(`#backups li:has-text("${cfile}") button`);
+      await page.click(`#backups li:has-text("${cfile}") button`);
+      await page.waitForSelector('#backups .backup-custom');
+      check(`backup: custom.conf's lines shown (${scheme})`, (await page.textContent('#backups .backup-custom')) === 'server:\nversion: "<img src=x onerror=alert(1)>"', await page.textContent('#backups .backup-custom'));
+      await shot(page, `backup-custom-${scheme}`, page.locator('#backup-card'));
+      fs.rmSync(path.join(DL, cfile));
       // Something else chosen since, and a line in the file nobody can use.
       await ctlSet('settings-apply', 'CACHE_MIN_TTL=0', 'RESOLVER=quad9');
       await ctlSet('allow-remove', 'kept.example.com');

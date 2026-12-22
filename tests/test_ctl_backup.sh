@@ -79,13 +79,24 @@ rm -f "$DL/$(name_of "$out")" "$L/local"/*; mv "$TMP/many"/* "$L/local"
 _n2="$(name_of "$(ctl backup-save)")"; _n3="$(name_of "$(ctl backup-save)")"
 [ -n "$_n2" ] && [ -n "$_n3" ] && [ "$_n2" != "$_n3" ] && pass || fail "save: twice at once: two files ($_n2, $_n3)"
 rm -f "$DL/$_n2" "$DL/$_n3"
-# A name that is taken is not written over, nor followed if it is a link.
-mkdir -p "$TMP/fixdate"; printf '#!/bin/sh\ncase "$1" in +%%Y*-*) echo 20260102-030405 ;; *) exec /bin/date "$@" ;; esac\n' > "$TMP/fixdate/date"; chmod +x "$TMP/fixdate/date"
-echo mine > "$DL/unbound-dns-backup-20260102-030405.txt"
-( PATH="$TMP/fixdate:$PATH"; ctl backup-save >/dev/null 2>&1 ) && fail "save: a taken name: fails" || pass
-assert_eq "save: a taken name: not written over" mine "$(cat "$DL/unbound-dns-backup-20260102-030405.txt")"
-rm -f "$DL/unbound-dns-backup-20260102-030405.txt"; ln -s "$TMP/target" "$DL/unbound-dns-backup-20260102-030405.txt"
-( PATH="$TMP/fixdate:$PATH"; ctl backup-save >/dev/null 2>&1 ); [ ! -e "$TMP/target" ] && pass || fail "save: a link: not followed"
+# A name that is taken is not written over, nor followed if it is a link. Every
+# name of the next 20 seconds is: a standalone BusyBox runs its own date, so
+# the clock cannot be faked.
+next_names() {
+    _i="$(date +%s)"; _e=$((_i + 20))
+    while [ "$_i" -le "$_e" ]; do echo "unbound-dns-backup-$(date -d "@$_i" +%Y%m%d-%H%M%S).txt"; _i=$((_i + 1)); done
+}
+next_names > "$TMP/taken"
+while IFS= read -r _t; do echo mine > "$DL/$_t"; done < "$TMP/taken"
+assert_fails "save: a taken name: fails" ctl backup-save
+assert_eq "save: a taken name: not written over" "" "$(while IFS= read -r _t; do grep -qx mine "$DL/$_t" || echo "$_t"; done < "$TMP/taken")"
+while IFS= read -r _t; do rm -f "$DL/$_t"; done < "$TMP/taken"
+next_names > "$TMP/taken"
+while IFS= read -r _t; do ln -s "$TMP/target" "$DL/$_t"; done < "$TMP/taken"
+assert_fails "save: a link: fails" ctl backup-save
+[ ! -e "$TMP/target" ] && pass || fail "save: a link: not followed"
+while IFS= read -r _t; do rm -f "$DL/$_t"; done < "$TMP/taken"
+ln -s "$B" "$DL/unbound-dns-backup-20260102-030405.txt"
 
 # --- listed: plain files with a backup's name, the newest first -----------------------
 mkdir "$DL/unbound-dns-backup-folder.txt"; mkfifo "$DL/unbound-dns-backup-pipe.txt"
@@ -223,8 +234,81 @@ echo hello | refused "not a backup" "not a backup"
 : | refused "empty" "not a backup"
 sed 's/^unbound-dns-backup 1$/unbound-dns-backup 2/' "$TMP/b.keep" | refused "a newer kind" "newer version"
 printf 'unbound-dns-backup 1\n[settings]\nRESOLVER=custom\n[servers]\nnope\n[end]\n' | refused "custom servers without one" "server"
+{ printf 'unbound-dns-backup 1\n[allow]\n'; head -c 9000 /dev/zero | tr '\0' a; printf '\n[end]\n'; } | refused "a line no backup has (awk would take it whole into memory)" "not a backup"
 dd if=/dev/zero of="$DL/unbound-dns-backup-no.txt" bs=1048576 seek=64 count=1 2>/dev/null
 assert_contains "refused: too big" "could not be read" "$(ctl backup-show unbound-dns-backup-no.txt 2>&1)"
 assert_eq "refused: nothing left in run/" "" "$(leftovers)"
+
+# --- numbers written so that a shell reads them in base 8 ------------------------------------------
+printf 'unbound-dns-backup 1\nsaved=0179\n[settings]\nREFRESH_HOURS=08\nCACHE_MIN_TTL=0100\nTHREADS=02\n[end]\n' | put unbound-dns-backup-oct.txt
+out="$(ctl backup-show unbound-dns-backup-oct.txt)"
+assert_json "leading zeros: json" "$out"
+for _l in REFRESH_HOURS CACHE_MIN_TTL THREADS; do assert_contains "leading zeros: $_l left out" "$_l: its value is not valid" "$out"; done
+assert_fails "leading zeros: refresh_hours" ctl set refresh_hours 08
+_keep="$(cat "$D/settings.conf")"
+printf 'REFRESH_HOURS=08\n' >> "$D/settings.conf"      # as an earlier version took it
+assert_json "leading zeros: status all the same" "$(ctl status)"
+ctl start >/dev/null 2>&1; wait_for 10 eval 'ctl status | grep -q "\"running\":true"'; sleep 3
+assert_eq "leading zeros: the supervisor lives" 1 "$(supervisors)"
+ctl stop >/dev/null; wait_for 10 daemon_gone
+printf '%s\n' "$_keep" > "$D/settings.conf"
+
+# --- what else is shown and saved ---------------------------------------------------------------
+{ printf 'unbound-dns-backup 1\n[custom.conf]\n'; printf 'server:\n  # mine\n  num-threads: 2\n\n  identity: "<b>"\n' | base64; echo '[end]'; } | put unbound-dns-backup-cust.txt
+assert_contains "shown: custom.conf's own lines" '"custom_lines":["server:","num-threads: 2","identity: \"<b>\""]' "$(ctl backup-show unbound-dns-backup-cust.txt)"
+# Lists edited by hand: no newline at the end, a line like a section's name.
+cp "$L/allow.list" "$TMP/allow.keep"; cp "$L/block.list" "$TMP/block.keep"
+printf 'one.example.com\n[end]\ntwo.example.com' > "$L/allow.list"; printf 'bad.example.com' > "$L/block.list"
+N3="$(name_of "$(ctl backup-save)")"
+out="$(ctl backup-show "$N3")"
+assert_contains "saved: no newline at the end: allowlist" '"allow":2' "$out"
+assert_contains "saved: no newline at the end: blocklist" '"block":1' "$out"
+cp "$TMP/allow.keep" "$L/allow.list"; cp "$TMP/block.keep" "$L/block.list"
+: > "$TMP/cg/v2/cgroup.procs"; ctl backup-restore "$N3" >/dev/null
+[ -s "$TMP/cg/v2/cgroup.procs" ] && pass || fail "restore: out of the manager app's cgroups, which Android freezes with it"
+
+# --- hardly any room left ---------------------------------------------------------------------
+# On a small filesystem of its own, with less and less room: a restore is
+# whole, or it says no and nothing has changed. The same for a save.
+SM="$TMP/small"; mkdir "$SM"
+if mount -t tmpfs -o size=8m none "$SM" 2>/dev/null; then
+    awk 'BEGIN { for (i = 0; i < 20000; i++) print "allowed" i ".example.org" > "'"$TMP"'/a1"; for (i = 0; i < 20000; i++) print "blocked" i ".example.org" > "'"$TMP"'/b1" }'
+    LC_ALL=C sort "$TMP/a1" > "$L/allow.list"; LC_ALL=C sort "$TMP/b1" > "$L/block.list"
+    printf 'com.bank.app\n' > "$L/apps.list"
+    { printf 'unbound-dns-backup 1\n[settings]\nTHREADS=3\n[allow]\n'; sed 's/^allowed/other/' "$TMP/a1"; echo '[block]'; sed 's/^blocked/different/' "$TMP/b1"; printf '[apps]\ncom.game.fun\n[end]\n'; } | put unbound-dns-backup-big.txt
+    held() { ( cd "$1" && cat lists/allow.list lists/block.list lists/apps.list settings.conf custom.conf 2>/dev/null; ls lists/local ) | sha256sum; }
+    _no=0; _yes=0; _bad=""
+    for _free in 64 300 600 900 1200 1500 1800 2100 2400 2700 3000 3300 4000 5000; do
+        rm -rf "${SM:?}"/* ; cp -a "$D/." "$SM/"; _h0="$(held "$SM")"
+        _av="$(df -k "$SM" | awk 'END { print $(NF - 2) }')"
+        [ "$_av" -gt "$_free" ] && dd if=/dev/zero of="$SM/filler" bs=1024 count=$((_av - _free)) 2>/dev/null
+        _o="$(UNBOUND_DATA="$SM" sh "$MOD/ctl.sh" backup-restore unbound-dns-backup-big.txt 2>&1)"
+        case "$_o" in
+            *'"ok":true'*) _yes=$((_yes + 1))
+                [ "$(grep -c '^other' "$SM/lists/allow.list") $(grep -c '^different' "$SM/lists/block.list") $(cat "$SM/lists/apps.list")" = "20000 20000 com.game.fun" ] \
+                    || _bad="$_bad; $_free KB: ok, but not whole" ;;
+            *) _no=$((_no + 1)); [ "$(held "$SM")" = "$_h0" ] || _bad="$_bad; $_free KB: refused, but changed: $_o" ;;
+        esac
+        ls -d "$SM"/run/restore.* "$SM"/run/backup >/dev/null 2>&1 && _bad="$_bad; $_free KB: left in run/"
+    done
+    assert_eq "hardly any room: a restore is whole or changes nothing" "" "$_bad"
+    [ "$_no" -gt 0 ] && [ "$_yes" -gt 0 ] && pass || fail "hardly any room: both seen (refused $_no, restored $_yes)"
+    # A plain change of settings too: what it would go back to is kept first.
+    rm -rf "${SM:?}"/*; cp -a "$D/." "$SM/"; _h0="$(held "$SM")"; dd if=/dev/zero of="$SM/filler" bs=1024 count=9000 2>/dev/null
+    truncate -s "$(($(wc -c < "$SM/filler") - 8192))" "$SM/filler"      # room for the lock
+    out="$(UNBOUND_DATA="$SM" sh "$MOD/ctl.sh" settings-apply THREADS=4 2>&1)"
+    assert_contains "no room: a setting is refused" "storage is full" "$out"
+    assert_eq "no room: and nothing has changed" "$_h0" "$(held "$SM")"
+    # A full Download folder: nothing left behind.
+    rm -rf "${SM:?}"/*; dd if=/dev/zero of="$SM/filler" bs=1024 count=9000 2>/dev/null
+    assert_contains "save: Download is full: says so" "storage full" "$(UNBOUND_DOWNLOAD="$SM" ctl backup-save 2>&1)"
+    assert_eq "save: Download is full: nothing left behind" filler "$(ls -A "$SM")"
+    umount "$SM"
+elif [ "${CI:-}" = true ]; then
+    fail "hardly any room: could not mount a small filesystem"
+else
+    echo "test_ctl_backup.sh: hardly any room: not checked (no right to mount)"
+fi
+assert_eq "at the end: nothing left in run/" "" "$(leftovers)"
 
 done_testing

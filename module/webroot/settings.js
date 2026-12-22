@@ -174,7 +174,12 @@ function backupInfo(b) {
   if (b.local.length) info.append(line('Local lists', b.local.join(', ')));
   info.append(line('Domains', `${b.allow} allowed, ${b.block} blocked`));
   info.append(line('Apps without blocking', String(b.apps)));
-  info.append(line('custom.conf', b.custom ? 'your own' : 'nothing set'));
+  info.append(line('custom.conf', b.custom ? 'these lines, comments left out' : 'nothing set'));
+  // Shown because any app that can write to Download could have put them there.
+  if (b.custom) {
+    const more = b.custom_more ? `\n… and ${count(b.custom_more, 'more line', 'more lines')}` : '';
+    info.append(el('pre', { class: 'backup-custom' }, b.custom_lines.join('\n') + more));
+  }
   if (b.notes.length) {
     info.append(el('div', { class: 'notice warn' }, 'Not everything in it can be used:',
       ...b.notes.map((n) => el('div', {}, `• ${n}`))));

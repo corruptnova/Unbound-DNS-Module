@@ -231,7 +231,7 @@ assert_eq "fail closed: packets without a socket let through the IPv6 reject, af
     "$(socketless_ok "$STUB_STATE/ip6tables/filter/UNBOUND_DNS6")"
 # NAT64 discovery (ipv4only.arpa) is exempt here too, as in UNBOUND_DNS:
 # after the uids, before the rejects.
-nat64_v6="-p udp --dport 53 -m string --algo bm --icase --from 60 --to 75 --hex-string |08|ipv4only|04|arpa|00| -m string --algo bm --icase --from 61 --to 65535 ! --hex-string |08|ipv4only|04|arpa|00| -j RETURN"
+nat64_v6="! -s ::1 -p udp --dport 53 -m string --algo bm --icase --from 60 --to 75 --hex-string |08|ipv4only|04|arpa|00| -m string --algo bm --icase --from 61 --to 65535 ! --hex-string |08|ipv4only|04|arpa|00| -j RETURN"
 assert_eq "fail closed: NAT64 discovery exempt from the IPv6 reject, after the uids, before the rejects" ok \
     "$(awk -v r="$nat64_v6" '/--uid-owner/ { u = NR } $0 == r { n = NR } /REJECT/ && !j { j = NR }
         END { if (u && n > u && n < j) print "ok"; else print "uids to " u ", NAT64 at " n ", rejects from " j }' \

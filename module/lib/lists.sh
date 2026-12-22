@@ -236,7 +236,7 @@ _blocklist_restore() {
 lists_update() {
     _force="${1:-0}"
     lock update || { echo "an update is already running" >&2; return 2; }
-    _hours="$(setting_get REFRESH_HOURS 24)"
+    _hours="$(refresh_hours)"
     _failed=0
     if [ -f "$SOURCES" ]; then
         # Read the list up front; downloads get no stdin, so none can take

@@ -142,7 +142,8 @@ paste the report into a bug report.
   DNS cache for all apps: once such an app has looked up a blocked name,
   other apps reach it too until that answer runs out, usually minutes. The
   other way round, with blocked names answering 0.0.0.0, such an app can get
-  that answer for up to an hour. Needs Android 11 or later; apps that run as
+  that answer for up to an hour. Needs Android 11 or later with
+  kernel 4.17 or later; apps that run as
   part of Android can't be chosen; a resolver that blocks by itself (Quad9,
   NextDNS) still does.
 - **Certificates you turn off in Android's settings** are not trusted for list

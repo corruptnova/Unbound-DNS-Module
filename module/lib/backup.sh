@@ -41,9 +41,11 @@ backup_write() {
         echo "REFRESH_HOURS=$(setting_get REFRESH_HOURS 24)"
         echo "[servers]"; grep -v '^[[:space:]]*$' "$FORWARDERS" 2>/dev/null
         echo "[lists]"; cut -f2- "$SOURCES" 2>/dev/null
-        echo "[allow]"; cat "$ALLOW" 2>/dev/null
-        echo "[block]"; cat "$OWN_BLOCK" 2>/dev/null
-        echo "[apps]"; cat "$APPS" 2>/dev/null
+        # Lists a person may have edited: each line ended, and none that
+        # reads as a section.
+        for _f in "allow $ALLOW" "block $OWN_BLOCK" "apps $APPS"; do
+            echo "[${_f%% *}]"; awk '!/^\[/' "${_f#* }" 2>/dev/null
+        done
         echo "[custom.conf]"; base64 < "$DATA/custom.conf"
         _bw=0; _bi=0
         for _f in "$LOCAL_LISTS"/*; do
@@ -127,6 +129,11 @@ _bdomains() {
     echo $(( $(_blines "$1") - $(_blines "$2.all") ))
 }
 
+# _broom: end the command unless there is room left: whatever was written up
+# to now is whole then (only files that grow the folder lie between two
+# calls). Before anything is removed, which would make room again.
+_broom() { has_room "$_bd" || die "the phone's storage is full; free some space and try again"; }
+
 # _bdecode RAW OUT: base64, as it was saved.
 _bdecode() { ! grep -Evq '^[A-Za-z0-9+/]*=?=?$' "$1" && base64 -d < "$1" > "$2" 2>/dev/null; }
 
@@ -146,6 +153,8 @@ backup_read() {
     mkdir -m 0700 "$_bd" && mkdir "$_bd/raw" "$_bd/local" || die "no room for the backup"
     download_read "$1" > "$_bd/file" 2>/dev/null || die "$1 could not be read from the Download folder"
     _bid="$(sha256sum < "$_bd/file" | cut -d' ' -f1)"
+    # awk takes a line whole into memory, and no backup has one this long.
+    [ "$(fold -b -w 8192 < "$_bd/file" | wc -l)" = "$(wc -l < "$_bd/file")" ] || die "$1 is not a backup of this module"
     # Each section's lines go to raw/NAME (a local list's to raw/local.N, its
     # name to raw/names, line N). The most lines a section of choices may
     # have keeps the checks below quick, whatever the file.
@@ -186,6 +195,7 @@ backup_read() {
         4) die "$1 was made by a newer version of this module; update the module first" ;;
         *) die "$1 is cut short: its end is missing" ;;
     esac
+    _broom
     rm -f "$_bd/file"
     : > "$_bd/notes"; : > "$_bd/settings"; : > "$_bd/forwarders"; : > "$_bd/sources"; : > "$_bd/apps"
     _bsaved="$(json_num "$(sed -n 's/^saved=//p' "$_bd/raw/head" | head -n 1 | cut -c1-12)")"
@@ -254,7 +264,7 @@ backup_read() {
     _cc=""
     if ! _bdecode "$_bd/raw/custom.conf" "$_bd/custom.conf"; then _cc="it is damaged"
     else custom_check "$_bd/custom.conf"; fi
-    [ -z "$_cc" ] || _bnote "custom.conf left out: $_cc"
+    [ -z "$_cc" ] || { _broom; _bnote "custom.conf left out: $_cc"; }
     { [ -z "$_cc" ] && [ -s "$_bd/custom.conf" ]; } || cp -f "$MODDIR/conf/custom.conf" "$_bd/custom.conf"
 
     _n=0; _m=0
@@ -262,9 +272,10 @@ backup_read() {
         _m=$((_m + 1))
         valid_local "$_l" || { _n=$((_n + 1)); continue; }
         _bdecode "$_bd/raw/local.$_m" "$_bd/local/$_l" && continue
-        rm -f "$_bd/local/$_l"; _bnote "The local list $_l left out: it is damaged"
+        _broom; rm -f "$_bd/local/$_l"; _bnote "The local list $_l left out: it is damaged"
     done < "$_bd/raw/names"
     _bnote_n "$_n" "local list" "local lists"
+    _broom
     rm -rf "$_bd/raw"
 }
 
@@ -276,7 +287,13 @@ backup_json() {
     cut -f3 "$_bd/sources" > "$_bd/names"
     printf ',"lists":'; json_lines "$_bd/names"
     printf ',"allow":%s,"block":%s,"apps":%s' "$(_blines "$_bd/allow")" "$(_blines "$_bd/block")" "$(_blines "$_bd/apps")"
-    printf ',"custom":%s' "$(grep -qvE '^[[:space:]]*(#|$)' "$_bd/custom.conf" && echo true || echo false)"
+    # Whoever could change the file could change this most of all: its lines
+    # are shown, comments aside.
+    grep -vE '^[[:space:]]*(#|$)' "$_bd/custom.conf" > "$_bd/lines"
+    _n="$(_blines "$_bd/lines")"
+    printf ',"custom":%s,"custom_more":%s' "$([ "$_n" -gt 0 ] && echo true || echo false)" "$((_n > 100 ? _n - 100 : 0))"
+    head -n 100 "$_bd/lines" > "$_bd/names"
+    printf ',"custom_lines":'; json_lines "$_bd/names"
     # shellcheck disable=SC2012  # valid_local's names only
     ls -1 "$_bd/local" > "$_bd/names"
     printf ',"local":'; json_lines "$_bd/names"
@@ -329,8 +346,7 @@ _do_restore() {
     # What was logged of blocked lookups so far is counted first.
     _olb="$(opt LOG_BLOCKED)"; [ "$_olb" = 1 ] && blocked_fold
     APPLY_FILES="$APPLY_FILES $SOURCES $ALLOW $OWN_BLOCK $APPS"
-    backup_files
-    if ! cp -a "$LOCAL_LISTS" "$RUN/backup/local"; then
+    if ! backup_files || ! cp -a "$LOCAL_LISTS" "$RUN/backup/local" 2>/dev/null; then
         rm -rf "$RUN/backup"; unlock update
         _restore_failed "the phone's storage is full"; return 1
     fi

@@ -40,17 +40,14 @@ apps out of the blocking instead, and only out of that.
 2. Past Unbound, as the Wi-Fi login app: the network's DNS, unencrypted.
 3. A second Unbound without lists: like 1, but twice the memory; dropped.
 
-How 1 works (checked with Unbound 1.19.2): Unbound listens on a second
-loopback port, 5337, whose queries it answers from a view without the lists
-(`interface-view`). The firewall sends the chosen apps' port 53 there,
-matched by uid, ahead of the rule for everyone. The view applies only when
-no `access-control` matches the client, so `unbound.conf`'s "allow all"
-becomes an `interface-action: ... allow` per listening address. Clients on
-127.0.0.1 match Unbound's built-in loopback rule first and stay blocked on
-that port too: dialling it is no way around the lists.
-
-The port is always open, apps or not: no restart when the first app is
-chosen, nothing to order, and it costs two sockets per address.
+How 1 works (changed after the review; the first version matched the uid in
+the firewall, which never sees an app's lookup, as Android's resolver opens
+the socket as root and hands it over): for each chosen uid a routing rule
+sends its port 53 to a table of ours, whose only route gives the lookup the
+source address 127.53.53.7 (`::1` over IPv6). The usual redirect takes it to
+Unbound, which answers these addresses from a view without the lists. The
+kernel can match a port in such a rule since 4.17; before, the feature is
+not offered.
 
 ## The design
 
@@ -58,11 +55,9 @@ chosen, nothing to order, and it costs two sockets per address.
 - `ctl.sh apps` (JSON: installed apps, which are chosen, chosen ones no
   longer installed, the Android version), `app-add PACKAGE`,
   `app-remove PACKAGE`.
-- Rules: in `UNBOUND_DNS`, after the exempt uids and NAT64 discovery, a
-  REDIRECT to 5337 per uid (UDP and TCP). Uids are read as the login app's
-  are. A change is applied by the supervisor's next pass, woken for it,
-  over the rules in place.
+- Rules: one per uid and family, priority 5337, table 533753, set by
+  `approute` after the redirect and removed before it. Uids are read as the
+  login app's are. A change is applied by the supervisor's next pass, woken
+  for it.
 - The page shows names and icons where the root manager offers them
   (KernelSU's `getPackagesInfo`), package names elsewhere.
-- A `custom.conf` with its own `access-control` for the phone's addresses
-  turns the feature off (the lists apply): noted in DEVELOPMENT.

@@ -24,17 +24,15 @@ conf_install() {
 write_runtime_conf() {
     _if6="${UNBOUND_IF_INET6:-/proc/net/if_inet6}"
     _rp="${1:-$UB_PORT}"; _rf="${2:-$DATA/runtime.conf}"
-    # The main one also listens for apps left out of the blocking.
-    _ra=""; [ "$_rf" = "$DATA/runtime.conf" ] && _ra="$APP_PORT"
     {
         echo "# Generated at every start by ctl.sh; do not edit."
         echo "server:"
-        _listen_on 127.0.0.1
+        echo "    interface: 127.0.0.1@$_rp"
         if grep -Eq '^0{31}1 .* lo$' "$_if6" 2>/dev/null; then
             # The phone's IPv6 DNS is redirected to ::1, and Unbound listens
             # there only with do-ip6. Without IPv6 to servers, it then sends
             # from IPv4 alone.
-            _listen_on ::1
+            echo "    interface: ::1@$_rp"
             echo "    do-ip6: yes"
             ipv6_upstream || echo "    outgoing-interface: 0.0.0.0"
         elif ipv6_upstream; then
@@ -42,11 +40,16 @@ write_runtime_conf() {
         else
             echo "    do-ip6: no"
         fi
-        if [ -n "$_ra" ]; then
-            # What APP_PORT answers: no lists, but Unbound's own zones
-            # (localhost and such), for which the view needs a zone of its
-            # own. Home network names are not among them: these go where
+        if [ "$_rf" = "$DATA/runtime.conf" ]; then
+            # Apps left out of the blocking (apps.sh): what comes from their
+            # addresses is answered without the lists, but with Unbound's own
+            # zones (localhost and such), for which the view needs a zone of
+            # its own. Home network names are not among them: these go where
             # localnames.sh forwards them.
+            for _rz in "$APP_SRC4/32" "$APP_SRC6/128"; do
+                echo "    access-control: $_rz allow"
+                echo "    access-control-view: $_rz apps"
+            done
             echo "view:"
             echo '    name: "apps"'
             echo "    view-first: no"
@@ -54,17 +57,6 @@ write_runtime_conf() {
             for _rz in $LOCAL_BUILTIN; do echo "    local-zone: \"$_rz\" nodefault"; done
         fi
     } > "$_rf.tmp.$$" && conf_install "$_rf.tmp.$$" "$_rf"
-}
-
-# _listen_on ADDRESS: write_runtime_conf's lines for it. Every source is
-# allowed by the port it asks (see unbound.conf).
-_listen_on() {
-    echo "    interface: $1@$_rp"
-    echo "    interface-action: $1@$_rp allow"
-    [ -n "$_ra" ] || return 0
-    echo "    interface: $1@$_ra"
-    echo "    interface-action: $1@$_ra allow"
-    echo "    interface-view: $1@$_ra apps"
 }
 
 # --- custom.conf ------------------------------------------------------------------
@@ -77,17 +69,23 @@ _listen_on() {
 CUSTOM_LOCKED="username chroot directory pidfile logfile do-daemonize port interface interface-automatic interface-automatic-ports include include-toplevel remote-control"
 
 # custom_locked FILE: the locked options FILE sets, space-separated; nothing
-# when there are none. Comments and quoted text do not count.
+# when there are none. Comments and quoted text do not count, told apart as
+# Unbound does (util/configlexer.lex): # starts a comment only where a word
+# could start, and \ takes the next character with it, a quote too. In doubt
+# (a word like x:port:) it counts: this also checks what a backup brings.
 custom_locked() {
     LC_ALL=C awk -v locked="$CUSTOM_LOCKED" '
         BEGIN { n = split(locked, a, " "); for (i = 1; i <= n; i++) lk[a[i]] = 1 }
         {
-            s = ""; q = ""
+            s = ""; q = ""; word = 0        # word: inside an unquoted one
             for (i = 1; i <= length($0); i++) {
                 c = substr($0, i, 1)
+                if (c == "\\") { i++; s = s "\\"; if (q == "") word = 1; continue }
                 if (q != "") { if (c == q) { q = ""; s = s c } else s = s " "; continue }
-                if (c == "\"" || c == "\047") q = c
-                else if (c == "#") break
+                if (c == "#" && !word) break
+                word = 1
+                if (c == "\"" || c == "\047") { q = c; word = 0 }
+                else if (c ~ /[ \t\r]/) word = 0
                 s = s c
             }
             s = tolower(s)
@@ -798,7 +796,7 @@ health_tick() {
 refresh_due() {
     grep -q "^[0-9a-f]*${TAB}1${TAB}" "$SOURCES" 2>/dev/null || return 1
     locked update && return 1
-    _h="$(setting_get REFRESH_HOURS 24)"
+    _h="$(refresh_hours)"
     _interval=$((_h * 3600))
     # After a failed refresh, try again within the hour.
     [ "$(setting_get LAST_UPDATE_OK 1)" = 1 ] || [ "$_interval" -le 3600 ] || _interval=3600
@@ -1111,22 +1109,27 @@ fail_closed() {
 # redirect_tick: on each pass while the redirect is wanted: applied if it is
 # not; rebuilt on a maintenance pass when the apps it lets past changed; our
 # rules that something else removed put back (the IPv4 jump on each pass,
-# everything on maintenance passes); IPv6 as NETWORK_FALLBACK says now.
+# everything on maintenance passes); IPv6 as NETWORK_FALLBACK says now. Then
+# the apps left out of the blocking, on maintenance passes (one installed
+# again has a new uid) and when one was chosen or taken back (ctl.sh app-add).
 redirect_tick() {
     _scope=dns; [ "$_maint" = 1 ] && _scope=all
-    # An app was left out of the blocking or taken back (ctl.sh app-add):
-    # the mark goes before the list is read.
-    _rt_ex="$_maint"; [ -e "$RUN/apps.changed" ] && { rm -f "$RUN/apps.changed"; _rt_ex=1; }
+    _rt_a="$_maint"
     if [ "$_applied" = 0 ]; then
         redirect_apply && _applied=1
-    elif [ "$_rt_ex" = 1 ] && exempt_changed; then
+    elif [ "$_maint" = 1 ] && exempt_changed; then
         # shellcheck disable=SC2154  # _eu is set by exempt_changed (redirect.sh)
         redirect_apply "redirect: rebuilt, as the apps it lets past changed (uids $_eu)" || _applied=0
     elif redirect_missing "$_scope"; then
         redirect_repair || _applied=0
+        _rt_a=1                             # IPv6 may be without it now
     fi
     [ "$_applied" = 1 ] || return 0
     if [ "$_maint" = 1 ]; then redirect_v6_sync retry; else redirect_v6_sync; fi
+    if [ "$_rt_a" = 1 ] || [ -e "$RUN/apps.changed" ]; then
+        rm -f "$RUN/apps.changed"           # before the list is read
+        apps_sync
+    fi
 }
 
 # redirect_drop: no redirect while Unbound is not running (falling back on,
@@ -1179,7 +1182,7 @@ daemon_main() {
     trap '' USR1
     trap 'trap "" TERM INT; exec sh "$MODDIR/ctl.sh" daemon-exit' TERM INT
     echo $$ > "$RUN/daemon.pid"
-    rm -f "$RUN/stop" "$RUN/wake" "$RUN/daemon.sleep" "$RUN/daemon.watch"
+    rm -f "$RUN/stop" "$RUN/wake" "$RUN/daemon.sleep" "$RUN/daemon.watch" "$RUN/apps.kernel" "$RUN/apps.old"
     _in_daemon=1
     log "daemon: started ($(module_version), unbound $(unbound_version))"
     _ms_shown="Starting"; _ms_res=""

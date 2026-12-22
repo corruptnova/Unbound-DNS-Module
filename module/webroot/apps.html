@@ -17,6 +17,7 @@
     <section class="card" aria-label="About">
       <p class="muted small">These apps skip your blocklists and "Stop apps using their own encrypted DNS". Their lookups still go through Unbound, to the resolver you chose. Android shares answers between apps: for a while after one of these looks up a blocked name, other apps may reach it too.</p>
       <p class="notice warn" id="apps-old" hidden>This may have no effect here: before Android 11, lookups don't show which app they come from.</p>
+      <p class="notice warn" id="apps-unsupported" hidden>This phone's Android kernel is too old to tell which app a lookup comes from (it needs version 4.17 or later), so no app can be left out.</p>
     </section>
 
     <section class="card" aria-label="Apps">

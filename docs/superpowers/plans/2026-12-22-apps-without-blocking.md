@@ -1,5 +1,8 @@
 # Apps without blocking: Implementation Plan
 
+> The rules changed after the review: see "How 1 works" in the design. The
+> port and `interface-view` below were replaced by routing rules.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A Settings page where chosen apps skip the blocking but still use Unbound.

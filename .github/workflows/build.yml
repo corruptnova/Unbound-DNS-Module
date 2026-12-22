@@ -102,7 +102,7 @@ jobs:
         with:
           name: versions
       # Binaries built before from the same inputs (scripts/build-inputs.sh:
-      # the pinned versions, the build scripts, dropexec's source, the keys)
+      # the pinned versions, the build scripts, the helpers' sources, the keys)
       # on the same runner image are reused, except for a release, which
       # builds from source.
       - name: What goes into the binaries

@@ -18,7 +18,9 @@ What goes into the zip:
 - **dropexec** (`src/dropexec.c`), a small helper that runs a program as an
   unprivileged user (downloads, `unbound-anchor`), reads files the Unbound
   user owns without following links, empties folders by file descriptor,
-  and sends the health check's DNS probe.
+  and sends the health check's DNS probe;
+- **approute** (`src/approute.c`), a small helper that sets the routing
+  rules for "Apps without blocking".
 
 Every source tarball must carry a good release signature from its project's
 key in `keys/` (see `keys/README.md`) and match the sha256 pinned in
@@ -59,7 +61,7 @@ node tests/webui/webui.test.cjs  # the WebUI, in Chromium (Playwright)
   the zip is built. Each architecture's binaries are reused from an
   earlier run when nothing that goes into them changed
   (`scripts/build-inputs.sh`: the pinned versions but not
-  `MODULE_REVISION`, the build scripts, `src/dropexec.c`, the keys) on
+  `MODULE_REVISION`, the build scripts, `src/*.c`, the keys) on
   the same runner image; a release builds them all from source.
 
 ## Releases
@@ -145,27 +147,44 @@ blocks too loads with a warning ("duplicate local-zone"), the list's line,
 read later, winning. Apps that reach a server by its address still get
 past (names only, the owner's choice).
 
-**Apps without blocking.** Android's resolver sends each lookup from a
-socket owned by the app that asked (Android 11 and later), so the firewall
-can tell apps apart: `UNBOUND_DNS` sends the port 53 of the uids in
-`lists/apps.list` (each user's copy, read as the login app's are) to
-`APP_PORT`, 5337, after the exempt uids and before the rule for the rest.
-Unbound listens there too and answers it from the view `apps`
-(`runtime.conf`), which has none of the lists nor `options.conf`'s
-DNS-over-HTTPS zones: no blocking, everything else as on 5335. A view shows
-nothing of the global local zones, `local-data` in `custom.conf` included;
-Unbound's built-in ones are its own, but for the home network's, left out
-(`nodefault`) so that these names go where `localnames.sh` forwards them.
-`interface-view` counts only where no `access-control` matches the client.
-So there is none: each address has `interface-action: ... allow`, and a
-`custom.conf` with an `access-control` for the phone's addresses turns the
-feature off (the lists apply). Unbound's own rule for 127.0.0.0/8 matches
-first, so an app dialling 5337 itself is still blocked. The port is open
-with no app chosen as well: choosing the first one needs no restart. Only
-the supervisor changes the rules: `app-add` marks `run/apps.changed`, wakes
-it and waits for its pass. Uids below 10000 (Android's own, shared) never
-get a rule. The page takes names and icons from the manager
-(`getPackagesInfo`, `ksu://icon/`) where it has them.
+**Apps without blocking** (`lib/apps.sh`, `src/approute.c`). Android's
+resolver (netd) opens a lookup's socket as root and then hands it to the app
+that asked with `fchown` (Android 11 and later). The firewall's `owner`
+match looks at who opened a socket, so it never sees the app; policy
+routing (`uidrange`) looks at who owns it now. For each uid of the packages
+in `lists/apps.list` (each user's copy, read as the login app's are) there
+is a routing rule, priority 5337: its port 53 looks in table 533753, which
+holds one route, "local, and the source address is 127.53.53.7" (`::1` for
+IPv6). The firewall then redirects the lookup to 5335 like any other, and
+Unbound answers these two addresses from the view `apps` (`runtime.conf`),
+which has none of the lists nor `options.conf`'s DNS-over-HTTPS zones. A
+view shows nothing of the global local zones, `local-data` in `custom.conf`
+included; Unbound's built-in ones are its own, but for the home network's,
+left out (`nodefault`) so that these names go where `localnames.sh` forwards
+them.
+
+- The rules are only there with the redirect: set after it, removed before
+  it (without it, they would lead to nothing). Android's network service
+  empties the routing rules when it restarts; a maintenance pass puts ours
+  back.
+- `approute` sets them over netlink, because Android's own `ip` cannot match
+  a port. A kernel before 4.17 cannot either, and takes such a rule for one
+  about all of the app's traffic: `approute check` finds that out (by
+  setting one that matches nobody and reading it back), and the page says so.
+- With no app chosen nothing is asked of the kernel at all.
+- Only the supervisor changes the rules: `app-add` marks `run/apps.changed`,
+  wakes it and waits for its pass. Uids below 10000 (Android's own, shared)
+  never get a rule.
+- No protection against an app that wants past the lists: one that asks
+  Unbound from 127.53.53.7, or over `::1`, is answered without them. It
+  could as well bring its own encrypted DNS.
+- An app that sends its own DNS packets from a socket bound to the phone's
+  network address keeps that address, and the lists.
+- The page takes names and icons from the manager (`getPackagesInfo`,
+  `ksu://icon/`) where it has them.
+
+`test_apps_kernel.sh` checks all this on a real kernel, in a network
+namespace, with sockets opened and handed over as netd does.
 
 **Backup and restore.** `lib/backup.sh`. One text file in Download (its
 format is in `docs/superpowers/specs/2026-12-22-backup-restore-design.md`).
@@ -173,8 +192,11 @@ Apps with file access can write there, so it is data from outside: root
 never opens it by path but has `dropexec read` do so as Android's media user
 (1023), into `run/restore.PID`, where `backup_read` checks every line with
 the functions that check the WebUI's input. What is not valid is left out
-and listed as a note in the preview; `backup-show` gives the file's checksum
-and `backup-restore NAME ID` refuses another file. The restore itself is a
+and listed as a note in the preview, which also shows `custom.conf`'s lines;
+`backup-show` gives the file's checksum and `backup-restore NAME ID` refuses
+another file. With the storage full it stops before anything is changed:
+`_broom` while reading, `backup_files` before the files are replaced, and
+going back moves the kept files, which needs no room. The restore itself is a
 settings change like the rest (`apply_with_rollback`), with the lists among
 the files that go back when Unbound does not come up. Locks: `apply`, then
 `update` while the files change, then `apps` for that list. A new setting is
