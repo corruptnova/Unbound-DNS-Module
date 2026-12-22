@@ -220,11 +220,14 @@ build_curl() {
     )
 }
 
-# dropexec: the module's small privilege-drop helper (src/dropexec.c).
-build_dropexec() {
-    log "[$ABI] building dropexec"
-    # shellcheck disable=SC2086  # flag lists
-    "$CC" $CFLAGS -Wall -Wextra -Werror $LDFLAGS -o "$OUT/dropexec" "$ROOT_DIR/src/dropexec.c"
+# The module's own small helpers: dropexec (drops root's rights) and approute
+# (the routing rules of apps left out of the blocking).
+build_helpers() {
+    for _h in dropexec approute; do
+        log "[$ABI] building $_h"
+        # shellcheck disable=SC2086  # flag lists
+        "$CC" $CFLAGS -Wall -Wextra -Werror $LDFLAGS -o "$OUT/$_h" "$ROOT_DIR/src/$_h.c"
+    done
 }
 
 build_abi() {
@@ -239,8 +242,9 @@ build_abi() {
     build_libevent
     build_unbound
     build_curl
-    build_dropexec
-    "$STRIP" --strip-unneeded "$OUT/unbound" "$OUT/unbound-control" "$OUT/unbound-anchor" "$OUT/curl" "$OUT/dropexec"
+    build_helpers
+    "$STRIP" --strip-unneeded "$OUT/unbound" "$OUT/unbound-control" "$OUT/unbound-anchor" "$OUT/curl" \
+        "$OUT/dropexec" "$OUT/approute"
     mkdir -p "$OUT/licenses"
     cp "$BUILD/src/unbound/LICENSE" "$OUT/licenses/unbound.txt"
     cp "$BUILD/src/openssl/LICENSE.txt" "$OUT/licenses/openssl.txt"
@@ -256,7 +260,7 @@ build_abi() {
         echo "ndk=$NDK_VERSION api=$ANDROID_API"
         echo "unbound=$UNBOUND_VERSION openssl=$OPENSSL_VERSION expat=$EXPAT_VERSION libevent=$LIBEVENT_VERSION curl=$CURL_VERSION"
     } > "$OUT/BUILDINFO"
-    log "[$ABI] done: $(cd "$OUT" && du -ch unbound unbound-control unbound-anchor curl dropexec | tail -1)"
+    log "[$ABI] done: $(cd "$OUT" && du -ch unbound unbound-control unbound-anchor curl dropexec approute | tail -1)"
 }
 
 [ $# -eq 1 ] || die "usage: $0 <arm64-v8a|armeabi-v7a|x86_64|all>"

@@ -337,6 +337,25 @@ assert_contains "refusal names the options" "may not set username, chroot:" \
     "$(ctl custom-set "$(b64 'server:
     username: ""
     chroot: ""')" 2>&1)"
+# Words as Unbound itself splits them: a # inside one is no comment, and \"
+# does not end quoted text.
+printf '%s\n' 'server: identity: a#b interface: 0.0.0.0@5399' \
+    'server: identity: "a\"" interface: 0.0.0.0@5399' \
+    'server: identity: "a\\" interface: 0.0.0.0@5399' \
+    "server: identity: 'a\\\\' interface: 0.0.0.0@5399" \
+    'server: identity: "x"interface: 0.0.0.0@5399' \
+    'server: identity: "a # b" interface: 0.0.0.0@5399' \
+    'server: identity: a\\ interface: 0.0.0.0@5399' > "$TMP/hidden.txt"
+while IFS= read -r _txt; do
+    assert_contains "refused: $_txt" "may not set interface:" "$(ctl custom-set "$(b64 "$_txt")" 2>&1)"
+done < "$TMP/hidden.txt"
+out="$(ctl custom-set "$(b64 "server:
+    # interface: 0.0.0.0
+    identity: x   # port: 53
+    local-data: \"a.example. TXT 'interface: \\\"x\\\" port: 5'\"
+    version: 'chroot: \"\"'")" 2>&1)"
+assert_not_contains "comments and quoted text still do not count" "may not set" "$out"
+ctl custom-set "$(base64 < "$TMP/custom.txt" | tr -d '\n')" >/dev/null 2>&1
 assert_eq "custom.conf unchanged after refusals" "$(cat "$TMP/custom.txt")" "$(cat "$D/custom.conf")"
 # One custom-set waiting for its turn, another refused meanwhile: each keeps
 # its own text, so the waiting one installs what it checked.

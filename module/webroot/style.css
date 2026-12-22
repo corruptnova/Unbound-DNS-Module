@@ -257,6 +257,35 @@ body.busy .top-bar::after {
 .item-sub { color: var(--md-on-surface-variant); font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
 .item-sub.bad { color: var(--md-error); }
 .empty[hidden] { display: none; }
+/* An app and its switch: the whole row toggles it. */
+.app-row { display: flex; align-items: center; gap: 16px; flex: 1; min-width: 0; cursor: pointer; }
+.app-icon { width: 40px; height: 40px; flex: none; }
+/* A backup; what is in it opens below its name. */
+.items li.backup { flex-wrap: wrap; }
+.backup-info { flex-basis: 100%; min-width: 0; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; overflow-wrap: anywhere; }
+.backup-info > div { max-width: 100%; }
+.backup-custom {
+  margin: 0;
+  max-width: 100%;
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font: 12px/18px var(--md-mono);
+}
+/* A setting that opens a page of its own. */
+.nav-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 56px;
+  color: var(--md-on-surface);
+  font: 400 16px/24px var(--md-font);
+  letter-spacing: 0.5px;
+  text-decoration: none;
+}
+.nav-row .muted.small { letter-spacing: 0.25px; }
+.nav-row:focus-visible { outline: 3px solid var(--md-secondary); outline-offset: 2px; border-radius: 8px; }
 
 /* --- buttons ------------------------------------------------------------------ */
 button, select, input, textarea { font: inherit; color: inherit; }

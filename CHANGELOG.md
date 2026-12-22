@@ -6,7 +6,11 @@ user; the how and why belong in the commit message.
 
 ## Unreleased
 
+- New: "Backup" in Settings saves your settings, servers, lists, allowlist, blocklist, apps without blocking and custom.conf to a file in Download, and restores them from it.
+- New: "Apps without blocking" in Settings: choose apps that skip your blocklists, for those that break when something is blocked. Their lookups still go through Unbound, to the resolver you chose. Needs Android 11 and kernel 4.17 or later.
 - New: "Stop apps using their own encrypted DNS" (on by default): browsers and apps with their own DNS-over-HTTPS, such as Chrome, use Unbound instead, as Unbound answers "no such domain" for known DNS-over-HTTPS servers.
+- Fix: with the phone's storage full, a settings change that didn't work out could damage the files it was meant to put back. It is now refused before anything changes.
+- Fix: a `custom.conf` written in unusual ways could still set options the module keeps to itself.
 - The module log no longer says a saved cache was deleted, or not loaded, when there was none.
 - Fix: `ctl.sh` run by hand with the manager's busybox (`busybox sh ctl.sh ...`) used Android's own awk, sed and the rest instead of busybox's.
 - Fix: on phones whose kernel can't redirect IPv6 DNS, apps could use encrypted DNS (DNS-over-TLS) over IPv6 to get around Unbound. It is blocked there too now.

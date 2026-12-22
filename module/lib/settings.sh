@@ -30,10 +30,18 @@ setting_default() {
 # opt KEY: the stored value, or the default.
 opt() { setting_get "$1" "$(setting_default "$1")"; }
 
-# num_in VALUE MIN MAX
+# num_in VALUE MIN MAX. No leading zeros: the shell's arithmetic takes 010 for
+# 8, and stops the script at 08.
 num_in() {
-    case "$1" in ''|*[!0-9]*) return 1 ;; esac
+    case "$1" in ''|*[!0-9]*|0?*) return 1 ;; esac
     [ "${#1}" -le 7 ] && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]
+}
+
+# refresh_hours: the hours between list updates. One that is not valid (a
+# version before this one took 08) counts as the default.
+refresh_hours() {
+    _rh="$(setting_get REFRESH_HOURS 24)"
+    if num_in "$_rh" 1 168; then echo "$_rh"; else echo 24; fi
 }
 
 # setting_valid KEY VALUE
@@ -256,6 +264,7 @@ settings_json() {
     done
     printf '},"forwarders":'
     json_lines "$FORWARDERS"
+    printf ',"apps":%s' "$(json_num "$(grep -c . "$APPS" 2>/dev/null)")"
     printf ',"resolver_label":"%s","anchor":' "$(json_esc "$(resolver_label "$(opt RESOLVER)")")"
     anchor_json
     printf '}\n'

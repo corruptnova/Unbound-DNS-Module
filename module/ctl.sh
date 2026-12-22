@@ -26,6 +26,7 @@ UNBOUND_MODDIR="${UNBOUND_MODDIR:-$(cd "${0%/*}" && pwd)}"
 . "$UNBOUND_MODDIR/lib/common.sh"
 . "$LIB_DIR/lists.sh"
 . "$LIB_DIR/trust.sh"
+. "$LIB_DIR/apps.sh"
 . "$LIB_DIR/redirect.sh"
 . "$LIB_DIR/settings.sh"
 . "$LIB_DIR/daemon.sh"
@@ -34,6 +35,7 @@ UNBOUND_MODDIR="${UNBOUND_MODDIR:-$(cd "${0%/*}" && pwd)}"
 . "$LIB_DIR/blocked.sh"
 . "$LIB_DIR/localnames.sh"
 . "$LIB_DIR/netcheck.sh"
+. "$LIB_DIR/backup.sh"
 umask 022
 
 usage() {
@@ -52,6 +54,9 @@ usage: ctl.sh <command> [args]
   allow-remove DOMAIN
   block-add DOMAIN           always block DOMAIN and its subdomains (*.DOMAIN works too)
   block-remove DOMAIN
+  apps                       JSON of the apps and those left out of the blocking
+  app-add PACKAGE            leave an app out of the blocking (com.example.app)
+  app-remove PACKAGE
   update-lists [--force] [--bg]
                              download due (or all) lists and rebuild
   rebuild                    rebuild from cached lists and reload Unbound
@@ -64,6 +69,11 @@ usage: ctl.sh <command> [args]
   settings-reset             all settings back to defaults
   custom-get | custom-set BASE64
                              read / replace custom.conf (rolled back on error)
+  backup-save                save all of the above to a file in Download
+  backups                    JSON of the backups in Download
+  backup-show NAME           what is in one, and what of it would be left out
+  backup-restore NAME [ID]   put it in place of what is there (rolled back on
+                             error); ID: only the file backup-show showed
   anchor-update | anchor-reset
                              refresh the DNSSEC root trust anchor / restore
                              the built-in one
@@ -156,7 +166,7 @@ status_json() {
     printf '"bypassed":%s,"health_error":"%s","network_dns":"%s",' "$([ -f "$RUN/bypass" ] && echo true || echo false)" \
         "$(json_esc "$(cat "$RUN/health.error" 2>/dev/null)")" "$(json_esc "$_nd")"
     printf '"refresh_hours":%s,"custom_refused":"%s","blocklist_error":"%s","error":"%s"}\n' \
-        "$(json_num "$(setting_get REFRESH_HOURS 24)")" \
+        "$(refresh_hours)" \
         "$(json_esc "$(cat "$RUN/custom.refused" 2>/dev/null)")" \
         "$(json_esc "$(cat "$RUN/blocklist.error" 2>/dev/null)")" "$(json_esc "$_err")"
 }
@@ -201,23 +211,42 @@ lists_json() {
 APPLY_FILES="$SETTINGS $FORWARDERS $DATA/custom.conf"   # plus root.key, see below
 
 # backup_files: keep what a change may change, to put it back if Unbound
-# does not come up with it.
+# does not come up with it. Fails, with nothing kept, when a file could not
+# be copied whole: the change must not begin then (no_room says so).
 backup_files() {
     _oldblock="$(opt BLOCK_ANSWER)"; _oldrebind="$(opt REBIND_PROTECT)"
-    rm -rf "$RUN/backup"; mkdir -p "$RUN/backup"
+    rm -rf "$RUN/backup"; mkdir -p "$RUN/backup" || return 1
+    _bk=0
     for _f in $APPLY_FILES; do
-        if [ -f "$_f" ]; then cp -p "$_f" "$RUN/backup/${_f##*/}"
-        else : > "$RUN/backup/${_f##*/}.absent"; fi
-    done
-    ub_read root.key > "$RUN/backup/root.key" 2>/dev/null || rm -f "$RUN/backup/root.key"
+        if [ -f "$_f" ]; then cp -p "$_f" "$RUN/backup/${_f##*/}" || _bk=1
+        else { : > "$RUN/backup/${_f##*/}.absent"; } || _bk=1; fi
+    done 2>/dev/null
+    ub_read root.key > "$RUN/backup/root.key" 2>/dev/null
+    case $? in
+        0) ;;
+        126) _bk=1 ;;                       # it could not write
+        *) rm -f "$RUN/backup/root.key" ;;  # there is none to keep
+    esac
+    [ "$_bk" = 0 ] && has_room "$RUN/backup" || { rm -rf "$RUN/backup"; return 1; }
 }
 
+# no_room: a change that did not begin, as JSON.
+no_room() {
+    log "settings: not changed: the phone's storage is full"
+    printf '{"ok":false,"error":"Not applied: the phone'"'"'s storage is full. Nothing has changed."}\n'
+    return 1
+}
+
+# restore_files: what backup_files kept, moved back: that needs no room.
 restore_files() {
     for _f in $APPLY_FILES; do
         _b="$RUN/backup/${_f##*/}"
         if [ -f "$_b.absent" ]; then rm -f "$_f"
-        elif [ -f "$_b" ]; then cp -p "$_b" "$_f"; fi
+        elif [ -f "$_b" ]; then mv -f "$_b" "$_f"; fi
     done
+    if [ -d "$RUN/backup/local" ]; then     # kept by a restore (backup.sh)
+        rm -rf "$LOCAL_LISTS"; mv "$RUN/backup/local" "$LOCAL_LISTS"
+    fi
     if [ -s "$RUN/backup/root.key" ]; then install_root_key "$RUN/backup/root.key"; fi
 }
 
@@ -272,10 +301,10 @@ apply_reload() {
 
 # apply_with_rollback WHAT: the caller has backed up and changed files.
 # Prints a JSON result; on failure the previous files are restored. The
-# blocklist is rebuilt when the answer for blocked names changed (and again
-# when that is undone).
+# blocklist is rebuilt when the answer for blocked names changed, or the
+# caller changed the lists ($_rebuild_lists 1), and again when that is undone.
 apply_with_rollback() {
-    _rebuild=0
+    _rebuild="${_rebuild_lists:-0}"
     [ "$(opt BLOCK_ANSWER)" != "$_oldblock" ] && _rebuild=1
     if ! regenerate; then
         _err="a blocklist update is running; try again once it is done"
@@ -408,7 +437,7 @@ _do_settings_apply() {
         printf '{"ok":true,"applied":%s}\n' "$_lbok"
         return 0
     fi
-    backup_files
+    backup_files || { no_room; return 1; }
     for _kv in "$@"; do
         _k="${_kv%%=*}"; _v="${_kv#*=}"
         if [ "$_k" = FORWARDERS ]; then
@@ -438,10 +467,23 @@ _blocked_set_option() {
 _do_settings_reset() {
     # LOG_BLOCKED goes back to off: count what was logged since the last pass.
     [ "$(opt LOG_BLOCKED)" = 1 ] && blocked_fold
-    backup_files
+    backup_files || { no_room; return 1; }
     for _k in $SETTING_KEYS; do setting_set "$_k" ""; done
     rm -f "$FORWARDERS"
     apply_with_rollback "reset to defaults"
+}
+
+# custom_check FILE: why FILE cannot be custom.conf, in $_cc; empty if it can.
+custom_check() {
+    _cc=""
+    if [ "$(wc -c < "$1")" -gt 65536 ]; then
+        _cc="custom.conf is too large (64 KB at most)"
+    elif [ "$(tr -d '\000' < "$1" | wc -c)" != "$(wc -c < "$1")" ]; then
+        _cc="custom.conf must be text"
+    else
+        _cl="$(custom_locked "$1")"
+        [ -z "$_cl" ] || _cc="custom.conf may not set $(printf '%s' "$_cl" | sed 's/ /, /g'): the module sets these to keep Unbound chrooted, unprivileged and on this phone only"
+    fi
 }
 
 cmd_custom_set() {
@@ -452,22 +494,16 @@ cmd_custom_set() {
     _cn="$RUN/custom.new.$$"
     trap 'rm -f "$_cn"' EXIT
     printf '%s' "$1" | base64 -d > "$_cn" 2>/dev/null || die "invalid encoding"
-    [ "$(wc -c < "$_cn")" -le 65536 ] || die "custom.conf is too large (64 KB at most)"
-    [ "$(tr -d '\000' < "$_cn" | wc -c)" = "$(wc -c < "$_cn")" ] \
-        || die "custom.conf must be text"
-    _cl="$(custom_locked "$_cn")"
-    if [ -n "$_cl" ]; then
-        die "custom.conf may not set $(printf '%s' "$_cl" | sed 's/ /, /g'): the module sets these to keep Unbound chrooted, unprivileged and on this phone only"
-    fi
+    custom_check "$_cn"
+    [ -z "$_cc" ] || die "$_cc"
     run_locked apply 120 _do_custom_set
 }
 
 _do_custom_set() {
-    backup_files
-    cp -f "$_cn" "$DATA/custom.conf"
-    rm -f "$_cn"
-    chown 0:"$UB_UID" "$DATA/custom.conf" 2>/dev/null
-    chmod 0640 "$DATA/custom.conf"
+    backup_files || { no_room; return 1; }
+    chown 0:"$UB_UID" "$_cn" 2>/dev/null
+    chmod 0640 "$_cn"
+    mv -f "$_cn" "$DATA/custom.conf"
     apply_with_rollback "custom.conf"
 }
 
@@ -534,7 +570,7 @@ _anchor_update() {
 }
 
 _do_anchor_install() {
-    backup_files
+    backup_files || { no_room; return 1; }
     install_root_key "$1"
     apply_with_rollback "$2"
 }
@@ -557,6 +593,65 @@ list_edit() {
     lists_rebuild
 }
 
+# pass_wait SECONDS: until a supervisor pass that began after this call is
+# through (the handshake cmd_redirect describes). Fails when there is none
+# to wait for: no supervisor, or Unbound down or starting.
+pass_wait() {
+    daemon_running || return 1
+    : > "$RUN/redirect.asked"
+    wake_daemon
+    _pw=0
+    while [ -e "$RUN/redirect.asked" ] || [ -e "$RUN/redirect.seen" ]; do
+        { daemon_running && unbound_running && [ ! -e "$RUN/blocklist.starting" ]; } || return 1
+        [ "$_pw" -lt $(( $1 * 5 )) ] || return 1
+        sleep 0.2; _pw=$((_pw + 1))
+    done
+}
+
+# app_edit add|remove PACKAGE (caller holds the apps lock): the list, then
+# the rules, which only the supervisor changes. "applied": they are in place.
+app_edit() {
+    if [ "$1" = add ]; then
+        { cat "$APPS" 2>/dev/null; echo "$2"; } | LC_ALL=C sort -u > "$APPS.tmp"
+        log "apps: $2 added to the apps without blocking"
+    else
+        grep -vxF -- "$2" "$APPS" > "$APPS.tmp" 2>/dev/null
+        log "apps: $2 removed from the apps without blocking"
+    fi
+    mv -f "$APPS.tmp" "$APPS"
+    : > "$RUN/apps.changed"
+    _ap=false
+    pass_wait 20 && redirect_active && apps_in_place && _ap=true
+    printf '{"ok":true,"applied":%s}\n' "$_ap"
+}
+
+# apps_json: the apps Android lists, those that can be chosen (see
+# app_uids), and the chosen ones no longer installed. Every name printed is
+# a package name, so nothing needs escaping.
+apps_json() {
+    printf '{"sdk":%s,"supported":%s,"apps":[' "$(json_num "$(getprop ro.build.version.sdk 2>/dev/null)")" \
+        "$(apps_supported && echo true || echo false)"
+    {
+        sed 's/^/L /' "$APPS" 2>/dev/null
+        cmd package list packages -3 2>/dev/null | sed 's/^package:/U /'
+        cmd package list packages -U 2>/dev/null | sed 's/^package:/P /'
+    } | awk '
+        function out(p, s, o, i) {
+            printf "%s{\"package\":\"%s\",\"system\":%s,\"on\":%s,\"installed\":%s}", (n++ ? "," : ""), p, s, o, i
+        }
+        $2 !~ /^[A-Za-z][A-Za-z0-9._]*$/ || $2 !~ /\./ { next }
+        $1 == "L" { on[$2] = 1; next }
+        $1 == "U" { user[$2] = 1; next }
+        {
+            if ($2 in seen) next
+            seen[$2] = 1
+            u = $3; sub(/^uid:/, "", u); sub(/,.*/, "", u)
+            if (u % 100000 >= 10000) out($2, ($2 in user) ? "false" : "true", ($2 in on) ? "true" : "false", "true")
+        }
+        END { for (p in on) if (!(p in seen)) out(p, "false", "true", "false") }'
+    printf ']}\n'
+}
+
 # diag: everything needed to see where DNS stops, as plain text.
 cmd_diag() {
     _sec() { printf '\n== %s\n' "$1"; }
@@ -569,12 +664,16 @@ cmd_diag() {
     _sec "status"
     status_json
     _sec "config in use"
-    grep -E '^[[:space:]]*(interface|port|access-control|do-ip[46]|username|chroot):' "$CONF" "$DATA/runtime.conf" 2>/dev/null
+    grep -E '^[[:space:]]*(interface|port|access-control|access-control-view|do-ip[46]|username|chroot):' "$CONF" "$DATA/runtime.conf" 2>/dev/null
     # The DNS-over-HTTPS servers' zones as one count, not a line each.
     grep -vE '^[[:space:]]*(#|$|local-zone:)' "$OPTIONS_CONF" 2>/dev/null | sed 's/^/options.conf: /'
     _dg_doh="$(grep -c ' always_nxdomain$' "$OPTIONS_CONF" 2>/dev/null)"
     [ "${_dg_doh:-0}" = 0 ] || echo "options.conf: blocks $_dg_doh names of DNS-over-HTTPS servers"
     grep -vE '^[[:space:]]*(#|$)' "$DATA/custom.conf" 2>/dev/null | sed 's/^/custom.conf: /'
+    if [ -s "$APPS" ]; then
+        echo "apps without blocking: $(grep -c . "$APPS") (uids: $(app_uids | tr '\n' ' '))"
+        for _f in 4 6; do echo "their rules, IPv$_f: $("$BIN/approute" list "$_f" 2>&1 | tr '\n' ' ')"; done
+    fi
     _sec "listening sockets (port $UB_PORT)"
     _hex="$(printf '%04X' "$UB_PORT")"
     for _f in /proc/net/udp /proc/net/udp6 /proc/net/tcp /proc/net/tcp6; do
@@ -794,6 +893,20 @@ case "$cmd" in
         _d="$(normalise_domain "${1:-}")" \
             || die "invalid domain name (use example.com or *.example.com; partial patterns are not possible)"
         run_locked update 300 list_edit "$OWN_BLOCK" "own blocklist" "${cmd#block-}" "$_d" ;;
+    apps) apps_json ;;
+    app-add)
+        valid_package "${1:-}" || die "invalid app: give its package name, like com.example.app"
+        if [ -z "$(app_uids "$1")" ]; then
+            for _d in "$USERDE"/*/"$1" "$APPDATA/$1" "$USERDATA"/*/"$1"; do
+                [ -d "$_d" ] && die "$1 runs as part of Android, under an ID many of its parts share: it can't be left out of the blocking"
+            done
+            die "$1 is not installed"
+        fi
+        apps_supported || die "this phone's kernel ($(uname -r)) can't tell which app a lookup comes from; version 4.17 or later can"
+        run_locked apps 30 app_edit add "$1" ;;
+    app-remove)
+        valid_package "${1:-}" || die "invalid app: give its package name, like com.example.app"
+        run_locked apps 30 app_edit remove "$1" ;;
     update-lists)
         _force=0; _bg=0
         for _a in "$@"; do
@@ -815,8 +928,7 @@ case "$cmd" in
     set)
         case "${1:-}" in
             refresh_hours)
-                case "${2:-}" in ''|*[!0-9]*) die "hours must be a number" ;; esac
-                [ "$2" -ge 1 ] && [ "$2" -le 168 ] || die "hours must be 1-168"
+                num_in "${2:-}" 1 168 || die "hours must be a number from 1 to 168"
                 setting_set REFRESH_HOURS "$2" ;;
             *) die "unknown setting" ;;
         esac ;;
@@ -852,6 +964,10 @@ case "$cmd" in
     settings-reset) run_locked apply 120 _do_settings_reset ;;
     custom-get) cat "$DATA/custom.conf" 2>/dev/null ;;
     custom-set) cmd_custom_set "${1:-}" ;;
+    backup-save) cmd_backup_save ;;
+    backups) backups_json ;;
+    backup-show) backup_read "${1:-}"; backup_json "$1" ;;
+    backup-restore) leave_app_cgroups; cmd_backup_restore "${1:-}" "${2:-}" ;;
     anchor-update) cmd_anchor_update ;;
     anchor-reset) run_locked apply 120 _do_anchor_install "$MODDIR/conf/root.key" "trust anchor reset to built-in" ;;
     help|-h|--help) usage ;;

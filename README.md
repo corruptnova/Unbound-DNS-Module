@@ -29,6 +29,8 @@ release is published whenever Unbound or one of its libraries updates.
   that can't exist on the internet.
 - **Cache kept across restarts and reboots.**
 - **Blocked lookups:** optionally see which names were blocked (off by default).
+- **Apps without blocking:** leave out an app that breaks when something is
+  blocked. Its lookups still go through Unbound, encrypted if you chose that.
 - **Wi-Fi login pages and IPv6-only carriers** keep working. (On a kernel
   that can't redirect IPv6 DNS, with falling back to the network's DNS off,
   DNS fails instead on an IPv6-only carrier.)
@@ -77,10 +79,10 @@ need a WebUI host app such as KsuWebUI or MMRL.
     answers from the internet).
   - **Network and blocking:** use IPv6 to reach DNS servers; ask the
     network for local names; stop apps using their own encrypted DNS (on);
-    fall back to the network's DNS (off: DNS
-    fails on such Wi-Fi until Unbound can resolve, and also while Unbound
-    is not running); notify about lasting problems; what blocked names
-    answer ("no such domain" or 0.0.0.0); log level.
+    apps without blocking; fall back to the network's DNS (off: DNS fails on
+    such Wi-Fi until Unbound can resolve, and also while Unbound is not
+    running); notify about lasting problems; what blocked names answer ("no
+    such domain" or 0.0.0.0); log level.
   - **Advanced:** your own Unbound settings (`custom.conf`). The few that
     would undo the module's protection are refused, and the WebUI says which.
   - **Restore all defaults.**
@@ -107,9 +109,18 @@ lists everything):
 ```sh
 ctl.sh status
 ctl.sh block-add '*.example.com'
+ctl.sh app-add com.example.app   # leave an app out of the blocking
 ctl.sh set refresh_hours 12   # how often lists refresh, 1 to 168 hours (24 by default)
+ctl.sh backup-save            # to Download; backups, backup-show and backup-restore NAME
 ctl.sh rebuild                # after adding files to /data/adb/unbound/lists/local/
 ```
+
+**Backup:** Settings → Backup saves your settings, servers, lists, allowlist,
+blocklist, apps without blocking and `custom.conf` to a text file in the
+phone's Download folder, and restores one from there. Removing the module
+deletes all of these, so save one first, and copy it off the phone before a
+factory reset. The file isn't encrypted and has your server names in it (a
+NextDNS ID, for example).
 
 ## Troubleshooting
 
@@ -127,6 +138,14 @@ paste the report into a bug report.
   such a server by its IP address still gets past. Chrome set to a custom
   secure DNS provider doesn't fall back: pages stop loading until you turn
   that off in Chrome. Allowing a server's name lets that one through.
+- **Apps without blocking share answers with the rest.** Android keeps one
+  DNS cache for all apps: once such an app has looked up a blocked name,
+  other apps reach it too until that answer runs out, usually minutes. The
+  other way round, with blocked names answering 0.0.0.0, such an app can get
+  that answer for up to an hour. Needs Android 11 or later with
+  kernel 4.17 or later; apps that run as
+  part of Android can't be chosen; a resolver that blocks by itself (Quad9,
+  NextDNS) still does.
 - **Certificates you turn off in Android's settings** are not trusted for list
   downloads or for DNS-over-TLS either. With DNS-over-TLS, Unbound restarts
   once to pick the change up. While it restarts, the phone uses the

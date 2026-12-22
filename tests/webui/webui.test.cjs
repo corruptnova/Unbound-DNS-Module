@@ -53,6 +53,9 @@ const env = {
   UNBOUND_MODDIR: MOD,
   UNBOUND_DATA: path.join(tmp, 'data'),
   UNBOUND_APPDATA: path.join(tmp, 'appdata'),
+  UNBOUND_USERDATA: path.join(tmp, 'userdata'),
+  UNBOUND_USERDE: path.join(tmp, 'userde'),
+  UNBOUND_DOWNLOAD: path.join(tmp, 'Download'),
   UNBOUND_NO_BUSYBOX_REEXEC: '1',
   UNBOUND_POLL: '1',
   UNBOUND_HEALTH: '1',
@@ -62,6 +65,21 @@ const env = {
   UNBOUND_CA_BUNDLE: path.join(tmp, 'ca.pem'),
   UNBOUND_PROC_NET_UDP: path.join(STATE, 'proc_net_udp'),
 };
+
+// own DIR UID: an app's folder belongs to the app. CI runs this as an ordinary
+// user, who may not give a folder away but may use sudo.
+function own(dir, uid) {
+  if (process.getuid() === 0) fs.chownSync(dir, uid, uid);
+  else execFileSync('sudo', ['-n', 'chown', `${uid}:${uid}`, dir]);
+}
+
+// Apps on the phone: what Android's package list says, and each app's folder.
+const APPS = [['com.bank.app', 10200, 'user'], ['com.game.fun', 10201, 'user'], ['com.android.browser', 10050, 'system']];
+fs.writeFileSync(path.join(STATE, 'packages'), APPS.map((a) => a.join(' ')).join('\n') + '\n');
+for (const [pkg, uid] of APPS) {
+  fs.mkdirSync(path.join(tmp, 'userde/0', pkg), { recursive: true });
+  own(path.join(tmp, 'userde/0', pkg), uid);
+}
 
 const executed = [];
 // Status reads running at once, now and at the most.
@@ -119,6 +137,11 @@ function check(name, ok, detail = '') {
           },
         };
         if (!withSpawn) return;
+        // KernelSU also tells the page about the phone's apps.
+        window.ksu.listPackages = () => '[]';
+        window.ksu.getPackagesInfo = (json) => JSON.stringify(JSON.parse(json).map((packageName) => ({
+          packageName, appLabel: { 'com.bank.app': 'My Bank', 'com.game.fun': 'Fun <b>Game</b>' }[packageName] || packageName,
+        })));
         const lines = (t) => (t === '' ? [] : t.replace(/\n$/, '').split('\n'));
         window.ksu.spawn = (cmd, args, opts, name) => {
           window.__used.spawn++;
@@ -690,6 +713,152 @@ function check(name, ok, detail = '') {
       const overflowB = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
       check(`blocked: no horizontal scroll (${scheme})`, !overflowB);
       await page.click('#back-link');
+      await page.waitForSelector('#status-text');
+      // Apps without blocking: a page of its own, from Settings. Light: the
+      // manager knows the apps' names; dark: it does not.
+      const named = scheme === 'light';
+      const appsList = () => { try { return fs.readFileSync(path.join(data, 'lists/apps.list'), 'utf8').trim(); } catch { return ''; } };
+      await page.goto('file://' + path.join(MOD, 'webroot/settings.html'));
+      await page.waitForFunction(() => /None/.test(document.getElementById('apps-count').textContent), null, { timeout: 15000 }).catch(() => {});
+      check(`apps: none in Settings (${scheme})`, /None/.test(await page.textContent('#apps-count')), await page.textContent('#apps-count'));
+      await page.click('#apps-link');
+      await page.waitForSelector('#apps-list li');
+      const appRows = async () => (await page.locator('#apps-list li').allTextContents()).map((t) => t.replace(/\s+/g, ' ').trim());
+      check(`apps: yours, not Android's own (${scheme})`, (await appRows()).join('|')
+        === (named ? 'Fun <b>Game</b>com.game.fun|My Bankcom.bank.app' : 'com.bank.app|com.game.fun'), (await appRows()).join('|'));
+      check(`apps: says they still use Unbound (${scheme})`, (await page.textContent('main')).includes('Their lookups still go through Unbound'));
+      check(`apps: says answers are shared (${scheme})`, (await page.textContent('main')).includes('Android shares answers between apps'));
+      check(`apps: no Android version note (${scheme})`, await page.isHidden('#apps-old'));
+      await page.fill('#apps-search', named ? 'bank' : 'BANK');
+      check(`apps: search (${scheme})`, (await page.locator('#apps-list li').count()) === 1 && (await appRows())[0].includes('com.bank.app'), (await appRows()).join('|'));
+      await page.fill('#apps-search', 'zzz');
+      check(`apps: nothing found (${scheme})`, (await page.textContent('#apps-empty')).trim() === 'No app matches.' && await page.isVisible('#apps-empty'));
+      await page.fill('#apps-search', '');
+      const sw = (pkg) => page.locator(`#apps-list li:has-text("${pkg}") input`);
+      const waitToast = (t) => page.waitForFunction((x) => document.getElementById('toast').textContent === x, t, { timeout: 30000 }).then(() => true, () => false);
+      await page.evaluate(() => { document.getElementById('toast').textContent = ''; });
+      await sw('com.bank.app').check();
+      const appRule = (uid) => { try { return fs.readFileSync(path.join(STATE, 'approute.4'), 'utf8').split('\n').includes(String(uid)); } catch { return false; } };
+      check(`apps: chosen, applied (${scheme})`, await waitToast('Applied') && appRule(10200), await page.textContent('#toast'));
+      check(`apps: chosen: in the list (${scheme})`, appsList() === 'com.bank.app', appsList());
+      await shot(page, `apps-${scheme}`);
+      await page.check('#apps-system');
+      check(`apps: system apps on request (${scheme})`, (await appRows()).some((r) => r.includes('com.android.browser')), (await appRows()).join('|'));
+      // One uninstalled meanwhile is still shown, to be taken off the list.
+      fs.appendFileSync(path.join(data, 'lists/apps.list'), 'com.gone.app\n');
+      await page.goto('file://' + path.join(MOD, 'webroot/apps.html'));
+      await page.waitForSelector('#apps-list li');
+      const rows1 = await appRows();
+      check(`apps: chosen ones first (${scheme})`, rows1.slice(0, 2).join('|').includes('com.bank.app') && rows1.slice(0, 2).join('|').includes('com.gone.app'), rows1.join('|'));
+      check(`apps: an uninstalled one says so (${scheme})`, rows1.some((r) => r.includes('com.gone.app') && r.includes('Not installed')), rows1.join('|'));
+      await page.evaluate(() => { document.getElementById('toast').textContent = ''; });
+      await sw('com.gone.app').uncheck();
+      await waitToast('Applied');
+      check(`apps: the uninstalled one taken off (${scheme})`, appsList() === 'com.bank.app', appsList());
+      // Refused (gone between the list and the tap): the switch goes back.
+      fs.rmSync(path.join(tmp, 'userde/0/com.game.fun'), { recursive: true });
+      await sw('com.game.fun').check({ force: true }).catch(() => {});
+      check(`apps: refused: says why (${scheme})`, await waitToast('com.game.fun is not installed'), await page.textContent('#toast'));
+      check(`apps: refused: switch back (${scheme})`, !(await sw('com.game.fun').isChecked()));
+      fs.mkdirSync(path.join(tmp, 'userde/0/com.game.fun')); own(path.join(tmp, 'userde/0/com.game.fun'), 10201);
+      check(`apps: no horizontal scroll (${scheme})`, !(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)));
+      await page.click('#back-link');
+      await page.waitForFunction(() => /^1 app/.test(document.getElementById('apps-count').textContent), null, { timeout: 15000 }).catch(() => {});
+      check(`apps: one in Settings (${scheme})`, /^1 app/.test(await page.textContent('#apps-count')), await page.textContent('#apps-count'));
+      if (named) await shot(page, 'settings-apps-light', page.locator('#apps-link'));
+      // A search while a change is under way draws the rows anew: they show
+      // the state it ends in.
+      await page.goto('file://' + path.join(MOD, 'webroot/apps.html'));
+      await page.waitForSelector('#apps-list li');
+      await page.evaluate(() => { document.getElementById('toast').textContent = ''; });
+      await sw('com.bank.app').uncheck();
+      await page.fill('#apps-search', 'bank');
+      check(`apps: searched while applying: shown as asked (${scheme})`, !(await sw('com.bank.app').isChecked()));
+      await waitToast('Applied');
+      check(`apps: searched while applying: right in the end (${scheme})`, !(await sw('com.bank.app').isChecked()) && await sw('com.bank.app').isEnabled() && appsList() === '', appsList());
+      fs.writeFileSync(path.join(data, 'lists/apps.list'), '');
+      // Before Android 11, lookups cannot be told apart by app.
+      if (named) {
+        fs.writeFileSync(path.join(STATE, 'sdk'), '29\n');
+        await page.goto('file://' + path.join(MOD, 'webroot/apps.html'));
+        await page.waitForSelector('#apps-list li');
+        check('apps: Android 10: says it may have no effect', await page.isVisible('#apps-old'));
+        fs.rmSync(path.join(STATE, 'sdk'));
+        // A kernel that cannot do it; one yes is remembered until a start.
+        fs.writeFileSync(path.join(STATE, 'approute.old'), '');
+        fs.rmSync(path.join(data, 'run/apps.kernel'), { force: true });
+        await page.goto('file://' + path.join(MOD, 'webroot/apps.html'));
+        await page.waitForSelector('#apps-list li');
+        check('apps: old kernel: says no app can be left out', await page.isVisible('#apps-unsupported') && await page.isHidden('#apps-old'));
+        check('apps: old kernel: switches off', await sw('com.bank.app').isDisabled());
+        fs.rmSync(path.join(STATE, 'approute.old'));
+      }
+
+      // Backup and restore, in Settings.
+      const DL = path.join(tmp, 'Download');
+      fs.rmSync(DL, { recursive: true, force: true }); fs.mkdirSync(DL);
+      const allowed = () => fs.readFileSync(path.join(data, 'lists/allow.list'), 'utf8').trim().split('\n').filter(Boolean).length;
+      const val = (n) => page.evaluate((k) => document.querySelector(`[name="${k}"]`).value, n);
+      const ctlSet = (...a) => run(`sh /data/adb/modules/unbound-dns/ctl.sh ${a.map((x) => `'${x}'`).join(' ')}`);
+      await ctlSet('settings-apply', 'CACHE_MIN_TTL=120', 'RESOLVER=custom', 'FORWARDERS=45.90.28.0#abc123.dns.nextdns.io');
+      await ctlSet('allow-add', 'kept.example.com');
+      const nAllowed = allowed();
+      await page.goto('file://' + path.join(MOD, 'webroot/settings.html'));
+      await page.waitForFunction(() => document.getElementById('backups-empty').textContent.trim() === 'No backups in Download.', null, { timeout: 15000 }).catch(() => {});
+      check(`backup: none yet (${scheme})`, (await page.textContent('#backups-empty')).trim() === 'No backups in Download.', await page.textContent('#backups-empty'));
+      check(`backup: says it is not encrypted (${scheme})`, (await page.textContent('#backup-card')).includes("isn't encrypted"));
+      await page.click('#backup-save');
+      check(`backup: saved (${scheme})`, await waitToast('Saved to Download'), await page.textContent('#toast'));
+      await page.waitForSelector('#backups li');
+      const [bfile] = fs.readdirSync(DL);
+      check(`backup: listed (${scheme})`, (await page.textContent('#backups')).includes(bfile), await page.textContent('#backups'));
+      // custom.conf from a file any app could have written: its lines are shown.
+      const cfile = 'unbound-dns-backup-custom.txt';
+      fs.writeFileSync(path.join(DL, cfile), `unbound-dns-backup 1\n[custom.conf]\n${Buffer.from('server:\n  # mine\n  version: "<img src=x onerror=alert(1)>"\n').toString('base64')}\n[end]\n`);
+      await page.goto('file://' + path.join(MOD, 'webroot/settings.html'));
+      await page.waitForSelector(`#backups li:has-text("${cfile}") button`);
+      await page.click(`#backups li:has-text("${cfile}") button`);
+      await page.waitForSelector('#backups .backup-custom');
+      check(`backup: custom.conf's lines shown (${scheme})`, (await page.textContent('#backups .backup-custom')) === 'server:\nversion: "<img src=x onerror=alert(1)>"', await page.textContent('#backups .backup-custom'));
+      await shot(page, `backup-custom-${scheme}`, page.locator('#backup-card'));
+      fs.rmSync(path.join(DL, cfile));
+      // Something else chosen since, and a line in the file nobody can use.
+      await ctlSet('settings-apply', 'CACHE_MIN_TTL=0', 'RESOLVER=quad9');
+      await ctlSet('allow-remove', 'kept.example.com');
+      const text = fs.readFileSync(path.join(DL, bfile), 'utf8');
+      fs.writeFileSync(path.join(DL, bfile), text.replace('[apps]\n', '[apps]\n<img src=x onerror=alert(1)>\n'));
+      await page.goto('file://' + path.join(MOD, 'webroot/settings.html'));
+      await page.waitForSelector('#backups li button');
+      await page.click('#backups li button');
+      await page.waitForSelector('#backups .backup-info');
+      const info = (await page.textContent('#backups .backup-info')).replace(/\s+/g, ' ');
+      for (const w of ['Custom servers (encrypted)', '45.90.28.0#abc123.dns.nextdns.io', '1 app left out: not valid', `${nAllowed} allowed`]) {
+        check(`backup: shown: ${w} (${scheme})`, info.includes(w), info);
+      }
+      await shot(page, `backup-${scheme}`, page.locator('#backups'));
+      check(`backup: no horizontal scroll (${scheme})`, !(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)));
+      const rst = page.locator('#backups button:has-text("Restore")');
+      await rst.click();
+      check(`backup: restore asks first (${scheme})`, (await rst.count()) === 0
+        && (await page.textContent('#backups')).includes('Tap again to replace'), await page.textContent('#backups'));
+      check(`backup: nothing changed yet (${scheme})`, (await val('CACHE_MIN_TTL')) === '0');
+      await page.click('#backups button:has-text("Tap again to replace")');
+      check(`backup: restored (${scheme})`, await waitToast('Restored'), await page.textContent('#toast'));
+      check(`backup: the form shows it (${scheme})`, (await val('CACHE_MIN_TTL')) === '120'
+        && (await page.inputValue('#forwarders')).includes('45.90.28.0 abc123.dns.nextdns.io'));
+      check(`backup: the allowlist too (${scheme})`, fs.readFileSync(path.join(data, 'lists/allow.list'), 'utf8').includes('kept.example.com'));
+      await page.waitForFunction(() => !document.querySelector('#backups .backup-info'), null, { timeout: 15000 }).catch(() => {});
+      check(`backup: closed again (${scheme})`, (await page.locator('#backups .backup-info').count()) === 0);
+      // Swapped since it was shown: refused, said at the top.
+      await page.click('#backups li button');
+      await page.waitForSelector('#backups .backup-info');
+      fs.appendFileSync(path.join(DL, bfile), '\n');
+      await page.click('#backups button:has-text("Restore")');
+      await page.click('#backups button:has-text("Tap again to replace")');
+      await page.waitForSelector('#apply-error:not([hidden])', { timeout: 15000 }).catch(() => {});
+      check(`backup: changed since shown: refused (${scheme})`, (await page.textContent('#apply-error')).includes('has changed since it was shown'), await page.textContent('#apply-error'));
+      await ctlSet('settings-reset'); await ctlSet('allow-remove', 'kept.example.com');
+      await page.goto('file://' + path.join(MOD, 'webroot/index.html'));
       await page.waitForSelector('#status-text');
       check(`no page errors (${scheme})`, errors.length === 0, errors.join('; '));
       // The exec path waits for a frame before its first call.

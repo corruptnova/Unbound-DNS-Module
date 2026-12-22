@@ -515,6 +515,32 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     reset), the live Unbound (no such domain with 0.0.0.0 answers, a name a
     list blocks too), the WebUI switch, and the emulator (`dns.google` and
     `cloudflare-dns.com` do not exist, `www.cloudflare.com` does).
+61. **Apps without blocking** (item 6 of the idea list; design and plan
+    `2026-12-22-apps-without-blocking*`; the owner chose "skip only the
+    blocking" over leaving Unbound altogether, which would send an app's
+    lookups to the network unencrypted). First built with
+    the firewall's `owner` match and a second Unbound port; the review found
+    that this match never sees an app's lookup, as netd opens the socket as
+    root (`DnsResolver/res_send.cpp`, `resolv_private.h`; `xt_owner` looks
+    at `f_cred`). Now by routing rules, which go by the socket's owner; see
+    "Apps without blocking" in `docs/DEVELOPMENT.md`. Kernel 4.17 or later.
+    Tests: `test_apps_kernel.sh` (real kernel, sockets handed over as netd
+    does; with IPv6 and on 6.8 and 4.15 by hand in a virtual machine),
+    `test_ctl_apps.sh`, the live Unbound, the WebUI page with and without
+    the manager's app names, and the emulator (Play services' uid, chosen
+    and taken back). Not checked: whether FinaSU gives the page names and
+    icons (no public source found); package names show otherwise. **The same
+    finding means the uid exemption of the Wi-Fi login app (item 58, and
+    older) most likely never matches its ordinary lookups either.** Falling
+    back to the network's DNS (on by default) is what lets a login page
+    load; with it off, the page likely cannot. Not looked into further.
+62. **Backup and restore** (item 7 of the idea list; design and plan
+    `2026-12-22-backup-restore*`). See "Backup and restore" in
+    `docs/DEVELOPMENT.md`. Manual only, by the owner's choice: nothing is
+    saved at removal. Tests: `test_ctl_backup.sh` (round trip, each kind of
+    line left out, refused files, a swapped file, rollback, a running list
+    update, nearly full storage on a small tmpfs), the WebUI card, and the
+    emulator (saved, readable through shared storage, restored).
 
 ## What is left
 
@@ -639,6 +665,13 @@ as new:
   Firefox keeps DNS-over-HTTPS on; but its provider's name does not resolve
   either, so it falls back to the phone's DNS, unless set to Max
   protection.
+- Apps without blocking: Android's one DNS cache lets other apps reach a
+  name such an app looked up until its answer runs out, and, with 0.0.0.0
+  answers, gives such an app that answer for up to an hour ("doesn't exist"
+  carries no SOA, so Android does not keep it). A phone whose maker makes
+  Android send all lookups under one uid (`enforceDnsUid`) shows no effect.
+  Apps sharing a uid are left out together. Off Wi-Fi, these apps' lookups
+  of `home.arpa` and private reverse names go to the resolver.
 - A fail-closed takeover waits 10 s for the new supervisor's start-up
   cleanup, then removes `run/takeover`; on a phone slower than that, the
   cleanup would drop the kept redirect for a moment. A stale marker is
@@ -789,8 +822,7 @@ From the session's suggestion lists; none is in the code yet:
   added after r3; until such a field exists, a name that must answer with
   one of them, such as a developer's `localtest.me`, needs a
   `private-domain` line in `custom.conf`.)
-- Later: app picker for redirect exemptions, settings/list export and
-  import, one-tap suggested lists.
+- Later: one-tap suggested lists.
 - Blocklist merging already removes duplicates across lists and
   subdomains covered by a blocked parent. Per-list "adds N unique domains"
   was offered and declined.

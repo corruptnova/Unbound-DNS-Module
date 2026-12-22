@@ -190,7 +190,8 @@ fi
 say "lookups from a real app's uid (apps, not root, are what users run)"
 # Run curl as an installed app's uid: getaddrinfo then goes through netd
 # exactly as for that app (permission checks, socket owned by the app uid).
-app_uid="$(sh_dev "pm list packages -U com.google.android.gms" | sed -n 's/.*uid:\([0-9]*\).*/\1/p' | head -n 1)"
+# pm lists every package whose name contains this one, so match it whole.
+app_uid="$(sh_dev "pm list packages -U com.google.android.gms" | sed -n 's/^package:com\.google\.android\.gms uid:\([0-9]*\).*/\1/p' | head -n 1)"
 if [ -n "$app_uid" ]; then
     sh_dev "cp $MOD/bin/curl /data/local/tmp/ubcurl && chmod 0755 /data/local/tmp/ubcurl"
     app_lookup() {
@@ -297,6 +298,51 @@ wait_until 15 "own block applies (example.org)" unresolvable example.org
 ctl block-remove example.org >/dev/null
 wait_until 20 "removing it unblocks" resolves example.org
 
+say "apps without blocking (one app's lookups skip the lists, told apart by the kernel)"
+if [ -n "$app_uid" ]; then
+    # app_lookup leaves curl's exit code in $rc; 6 = could not resolve.
+    app_blocked() { app_lookup "$1"; [ "$rc" = 6 ]; }
+    app_rules() {
+        for f in 4 6; do sh_dev "$MOD/bin/approute list $f" | sed "s/^/     approute $f: /"; done
+        sh_dev "uname -r; ip rule; ip -6 rule" | sed 's/^/     /'
+    }
+    # app_trace NAME: the app's lookup of NAME on its way, held up by an
+    # Unbound that is stopped for a moment: who owns the socket, the address
+    # it sends from, and whom Unbound then thinks it is talking to.
+    app_trace() {
+        sh_dev "ip route show table 533753; ip route show table all | grep 127.53; cat /proc/sys/net/ipv4/conf/{all,lo,wlan0}/{rp_filter,route_localnet} | tr '\\n' ' '" | sed 's/^/     route: /'
+        sh_dev "$MOD/bin/unbound-control -c /data/adb/unbound/control.conf set_option log-queries: yes; $MOD/bin/unbound-control -c /data/adb/unbound/control.conf set_option log-replies: yes" | sed 's/^/     log: /'
+        sh_dev "logcat -c; kill -STOP \$(cat /data/adb/unbound/run/unbound.pid); su $app_uid /data/local/tmp/ubcurl -sS -m 4 -o /dev/null http://$1/ >/dev/null 2>&1 & sleep 1
+            grep -E ':0035 |:14D7 ' /proc/net/udp /proc/net/udp6; grep -E 'dport=(53|5335) ' /proc/net/nf_conntrack | tail -n 6
+            kill -CONT \$(cat /data/adb/unbound/run/unbound.pid); wait" | sed 's/^/     in flight: /'
+        app_lookup "$1"
+        sh_dev "grep -h '$1' /data/adb/unbound/log/*.log | tail -n 8; iptables -t nat -vnL UNBOUND_DNS; logcat -d | grep -iE 'resolv|netd|chown' | tail -n 12; dumpsys dnsresolver | grep -iE 'uid|server|10[.]0[.]2' | head -n 20" | sed 's/^/     /'
+        sh_dev "$MOD/bin/unbound-control -c /data/adb/unbound/control.conf set_option log-queries: no; $MOD/bin/unbound-control -c /data/adb/unbound/control.conf set_option log-replies: no" >/dev/null
+    }
+    ctl block-add '*.iana.org' >/dev/null
+    wait_until 15 "blocked for the app (www.iana.org)" app_blocked www.iana.org
+    ctl apps | grep -q '"package":"com.google.android.gms",[^}]*"installed":true' && ok "the app is listed" \
+        || bad "com.google.android.gms not in the app list: $(ctl apps | head -c 300)"
+    ctl apps | grep -q '"supported":true' && ok "this kernel can tell apps apart" || bad "apps: not supported on this kernel"
+    out="$(ctl app-add com.google.android.gms)"
+    case "$out" in *'"applied":true'*) ok "the app left out of the blocking" ;; *) bad "app-add: $out" ;; esac
+    app_rules
+    [ "$(sh_dev "$MOD/bin/approute list 4")" = "$app_uid" ] && ok "the rule is for the app's own uid" \
+        || bad "the rule is not for uid $app_uid: $(sh_dev "$MOD/bin/approute list 4")"
+    wait_until 15 "the chosen app resolves the blocked name" app_lookup www.iana.org || app_trace www.iana.org
+    # Android now has that answer for every app, so a name nobody asked for.
+    wait_until 10 "still blocked for everything else (data.iana.org)" unresolvable data.iana.org
+    ctl app-remove com.google.android.gms >/dev/null
+    [ -z "$(sh_dev "$MOD/bin/approute list 4; $MOD/bin/approute list 6")" ] && ok "no rule left behind" || bad "rules left after app-remove"
+    wait_until 15 "taken back: blocked for the app again (rdap.iana.org)" app_blocked rdap.iana.org
+    ctl block-remove iana.org >/dev/null
+    # Blocked above, not missing.
+    wait_until 20 "unblocked: data.iana.org resolves" resolves data.iana.org
+    wait_until 20 "unblocked: rdap.iana.org resolves for the app" app_lookup rdap.iana.org
+else
+    bad "no app uid found to test with"
+fi
+
 say "blocked lookups"
 # Fresh names throughout: Android caches answers, and a name it has seen never
 # reaches Unbound. The block comes first, so that recording is switched on
@@ -316,6 +362,29 @@ out="$(ctl settings-apply LOG_BLOCKED=0)"
 case "$out" in *'"applied":true'*) ok "recording turned off" ;; *) bad "LOG_BLOCKED=0: $out" ;; esac
 # www.example.org was not looked up while blocked, so nothing caches it as missing.
 wait_until 20 "unblocked again (www.example.org)" resolves www.example.org
+
+say "backup and restore (a file in Download, read back as Android's media user)"
+ctl settings-apply CACHE_MIN_TTL=77 >/dev/null
+ctl allow-add kept.example.net >/dev/null
+out="$(ctl backup-save)"
+backup="$(echo "$out" | sed -n 's/.*"name":"\([^"]*\)".*/\1/p')"
+[ -n "$backup" ] && ok "saved ($backup)" || bad "backup-save: $out"
+# As an app sees it: through shared storage, not root's view of /data.
+wait_until 10 "readable in the phone's Download folder" eval \
+    'sh_dev "su shell cat /sdcard/Download/$backup" | grep -qx "CACHE_MIN_TTL=77"'
+ctl settings-apply CACHE_MIN_TTL=0 >/dev/null
+ctl allow-remove kept.example.net >/dev/null
+ctl backups | grep -q "\"$backup\"" && ok "listed" || bad "not listed: $(ctl backups)"
+out="$(ctl backup-show "$backup")"
+case "$out" in *'"ok":true'*'"notes":[]'*) ok "shown, all of it usable" ;; *) bad "backup-show: $out" ;; esac
+out="$(ctl backup-restore "$backup")"
+case "$out" in *'"applied":true'*) ok "restored" ;; *) bad "backup-restore: $out" ;; esac
+ctl settings | grep -q '"CACHE_MIN_TTL":"77"' && ok "the setting is back" || bad "setting not restored"
+ctl lists | grep -q '"kept.example.net"' && ok "the allowlist is back" || bad "allowlist not restored"
+wait_until 20 "still resolving" resolves www.wikipedia.org
+ctl allow-remove kept.example.net >/dev/null
+ctl settings-apply CACHE_MIN_TTL=0 >/dev/null
+sh_dev "rm -f /data/media/0/Download/$backup"
 
 say "encrypted forwarding (Quad9, DNS-over-TLS) and back"
 qa="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"

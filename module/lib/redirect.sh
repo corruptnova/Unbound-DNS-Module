@@ -7,6 +7,8 @@
 # IPv6 NAT keep their IPv6 DNS untouched rather than losing DNS altogether,
 # unless falling back is off: then filter/OUTPUT -> UNBOUND_DNS6 rejects it
 # (the same exemptions RETURN first).
+# Apps left out of the blocking are not told apart here but by where their
+# lookups come from: see apps.sh.
 
 NAT_CHAIN=UNBOUND_DNS
 DOT_CHAIN=UNBOUND_DOT
@@ -103,10 +105,12 @@ _chain_close() {
 # through CHAIN. Needs the kernel's string match. Kernels before 6.5 read
 # --to as the last offset the pattern may start at, newer ones as where it
 # must end; so the name must be found in the question slot and, in a second
-# match, nowhere after its first byte.
+# match, nowhere after its first byte. Not for apps left out of the blocking:
+# the way their lookups are sent (apps.sh), only Unbound is there to answer.
 _nat64_return() {
-    if [ "$1" = ip6tables ]; then _at="$NAT64_AT_V6"; else _at="$NAT64_AT_V4"; fi
-    _ipt "$1" -w -t "$2" -A "$3" -p udp --dport 53 \
+    if [ "$1" = ip6tables ]; then _at="$NAT64_AT_V6"; _as="$APP_SRC6"
+    else _at="$NAT64_AT_V4"; _as="$APP_SRC4"; fi
+    _ipt "$1" -w -t "$2" -A "$3" ! -s "$_as" -p udp --dport 53 \
         -m string --algo bm --icase --from "$_at" --to "$((_at + NAT64_QNAME_LEN))" \
             --hex-string "$NAT64_QNAME" \
         -m string --algo bm --icase --from "$((_at + 1))" --to 65535 \
@@ -257,6 +261,7 @@ redirect_apply() {
         _v6_none
     fi
     if ! _chains_add iptables; then
+        apps_clear
         _chains_del iptables
         _chains_del ip6tables
         _v6_block_del
@@ -266,9 +271,11 @@ redirect_apply() {
     fi
     exempt_list; echo "$_eu" > "$RUN/exempt.uids"
     log "${1:-redirect: on}"
+    apps_sync
 }
 
 redirect_remove() {
+    apps_clear
     _chains_del iptables
     _chains_del ip6tables
     _v6_block_del

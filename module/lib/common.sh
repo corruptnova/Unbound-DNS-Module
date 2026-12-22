@@ -20,6 +20,7 @@ LOCAL_LISTS="$LISTS/local"
 SOURCES="$LISTS/sources.list"
 ALLOW="$LISTS/allow.list"
 OWN_BLOCK="$LISTS/block.list"
+APPS="$LISTS/apps.list"    # apps left out of the blocking, a package a line
 SETTINGS="$DATA/settings.conf"
 CONF="$DATA/unbound.conf"
 TEST_CONF="$DATA/test.conf"
@@ -92,6 +93,16 @@ valid_name() {
     printf '%s\n' "$1" | grep -Eq '^[A-Za-z0-9 ._()+-]{1,48}$'
 }
 
+# valid_package NAME: an Android package name (com.example.app): a letter
+# first and a dot, so never a path. Builtins only.
+valid_package() {
+    case "$1" in
+        ''|[!A-Za-z]*|*[!A-Za-z0-9._]*) return 1 ;;
+        *.*) [ "${#1}" -le 255 ] ;;
+        *) return 1 ;;
+    esac
+}
+
 valid_id() { printf '%s\n' "$1" | grep -Eq '^[0-9a-f]{12}$' && no_newline "$1"; }
 
 # normalise_domain IN -> prints the canonical lowercase name, or fails.
@@ -123,8 +134,22 @@ json_lines() {
 
 json_bool() { if [ "$1" = 1 ] || [ "$1" = true ]; then printf true; else printf false; fi; }
 
-# json_num VALUE: digits or 0
-json_num() { case "$1" in ''|*[!0-9]*) printf 0 ;; *) printf '%s' "$1" ;; esac; }
+# has_room DIR: there is still room for the small files a change writes, so
+# what was written to DIR's storage just before is whole too.
+has_room() {
+    dd if=/dev/zero of="$1/room" bs=65536 count=1 2>/dev/null; _hr=$?
+    rm -f "$1/room"
+    return "$_hr"
+}
+
+# json_num VALUE: digits or 0; no leading zeros, which JSON does not have.
+json_num() {
+    case "$1" in
+        ''|*[!0-9]*) printf 0 ;;
+        0?*) _jn="${1#"${1%%[1-9]*}"}"; printf '%s' "${_jn:-0}" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
 
 # --- processes ---------------------------------------------------------------
 

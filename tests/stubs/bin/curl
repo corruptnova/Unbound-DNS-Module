@@ -53,6 +53,8 @@ fi
 if [ -f "$STUB_STATE/curl.bare" ]; then
     echo "curl: option --bogus: is unknown" >&2; exit 2
 fi
+# curl.hold: the server does not answer until the file is removed (60 s at most).
+i=0; while [ -e "$STUB_STATE/curl.hold" ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done
 src="$STUB_STATE/www/${url##*/}"
 [ -f "$src" ] || { echo "curl: (6) Could not resolve host" >&2; exit 6; }
 if [ -n "$out" ]; then cp "$src" "$out"; else cat "$src"; fi
