@@ -42,18 +42,26 @@ apps_supported() {
     true > "$RUN/apps.kernel"
 }
 
-# approute_none 4|6|login: no rule of that kind. Where approute fails, or is
+# approute_none 4|6|login|login6: no rule of that kind. Where approute fails, or is
 # gone (an older version installed over this one), Android's own ip takes the
 # rules away: it cannot write one with a port, but remove it by its number.
 approute_none() {
     "$BIN/approute" set "$1" 2>/dev/null && return 0
-    case "$1" in
-        login) _an="-4 rule del pref 5336 table 533754" ;;      # as in approute.c
-        *) _an="-$1 rule del pref 5337 table 533753" ;;
+    case "$1" in                                                # as in approute.c
+        login) _an="-4 rule del pref 5336 table 533754" ;;
+        login6) _an="-6 rule del pref 5336 unreachable" ;;
+        6) _ip_rules_del "-6 rule del pref 5337 unreachable"; _an="-6 rule del pref 5337 table 533753" ;;
+        *) _an="-4 rule del pref 5337 table 533753" ;;
     esac
+    _ip_rules_del "$_an"
+}
+
+# _ip_rules_del "ARGS": Android's ip with ARGS for as long as there is such a
+# rule; 0 when there was one.
+_ip_rules_del() {
     _ac=0
     # shellcheck disable=SC2086  # words
-    while [ "$_ac" -lt 20000 ] && "${UNBOUND_IP:-/system/bin/ip}" $_an 2>/dev/null; do _ac=$((_ac + 1)); done
+    while [ "$_ac" -lt 20000 ] && "${UNBOUND_IP:-/system/bin/ip}" $1 2>/dev/null; do _ac=$((_ac + 1)); done
     [ "$_ac" -gt 0 ]
 }
 

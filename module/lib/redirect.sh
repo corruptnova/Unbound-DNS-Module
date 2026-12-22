@@ -250,6 +250,27 @@ _dot_del() {
     return 0
 }
 
+# redirect_linklocal: some routers name themselves as the DNS server by a
+# link-local IPv6 address (fe80::1). Lookups sent to one reach Unbound only
+# with a route on the interface they go out by (src/approute.c says why), and
+# that goes whenever the interface does: so on every pass.
+redirect_linklocal() {
+    _installed ip6tables v6 || { linklocal_clear; return 0; }
+    true > "$RUN/linklocal"
+    if _le="$("$BIN/approute" linklocal on 2>&1)"; then rm -f "$RUN/linklocal.failed"; return 0; fi
+    [ -e "$RUN/linklocal.failed" ] || log "redirect: lookups to link-local DNS servers may fail: $(printf '%s' "$_le" | head -n 1)"
+    true > "$RUN/linklocal.failed"
+}
+
+# linklocal_clear: the same undone; without approute (approute_none in apps.sh
+# says when), the rule alone. Its routes do no harm, and go with their
+# interfaces. Builtins only when there is nothing to do.
+linklocal_clear() {
+    [ -e "$RUN/linklocal" ] || return 0
+    "$BIN/approute" linklocal off 2>/dev/null || _ip_rules_del "-6 rule del pref 5338 unreachable" || return 0
+    rm -f "$RUN/linklocal"
+}
+
 # redirect_apply [LINE]: IPv4 must succeed; IPv6 is recorded as
 # ok/unsupported/blocked. IPv6 goes first so its status is known by the time
 # the IPv4 jump (which redirect_active looks for) appears. Over rules already
@@ -263,7 +284,7 @@ redirect_apply() {
         _v6_none
     fi
     if ! _chains_add iptables; then
-        apps_clear; login_clear
+        apps_clear; login_clear; linklocal_clear
         _chains_del iptables
         _chains_del ip6tables
         _v6_block_del
@@ -273,17 +294,18 @@ redirect_apply() {
     fi
     exempt_list; echo "$_eu" > "$RUN/exempt.uids"
     log "${1:-redirect: on}"
+    redirect_linklocal
     apps_sync
     login_sync rebuild
 }
 
 redirect_remove() {
-    apps_clear; login_clear
+    apps_clear; login_clear; linklocal_clear
     _chains_del iptables
     _chains_del ip6tables
     _v6_block_del
     rm -f "$RUN/redirect.v6" "$RUN/v6.failed" "$RUN/nat64.iptables" "$RUN/nat64.ip6tables" \
-        "$RUN/dot.iptables" "$RUN/dot.ip6tables" "$RUN/exempt.uids" "$RUN/apps.failed" "$RUN/login.failed"
+        "$RUN/dot.iptables" "$RUN/dot.ip6tables" "$RUN/exempt.uids" "$RUN/apps.failed" "$RUN/login.failed" "$RUN/linklocal.failed"
 }
 
 # _has_jump IPT TABLE CHAIN [HOOK]: HOOK (OUTPUT) in TABLE still jumps to CHAIN. Reads

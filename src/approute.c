@@ -1,6 +1,7 @@
 /*
- * approute: the routing rules behind "Apps without blocking" (lib/apps.sh)
- * and Wi-Fi login pages (lib/login.sh).
+ * approute: the routing rules behind "Apps without blocking" (lib/apps.sh),
+ * Wi-Fi login pages (lib/login.sh), and DNS servers with a link-local address
+ * (redirect_linklocal in lib/redirect.sh).
  *
  * Android's resolver opens a lookup's socket as root and hands it to the app
  * that asked (fchown). The firewall's uid match goes by who opened a socket;
@@ -12,20 +13,36 @@
  * firewall and Unbound then know the lookup. There are three kinds, each with
  * a table and an address: 4 and 6, the apps without blocking, whose lookups
  * the module's redirect takes to Unbound; and login (IPv4), Android's Wi-Fi
- * login app, whose lookups go on to the network's own server. Only rules with
- * a kind's priority and table are ever looked at, changed or removed.
+ * login app, whose lookups go on to the network's own server. A fourth,
+ * login6, has no table: see linklocal below. Only rules with a kind's priority
+ * and table are ever looked at, changed or removed.
  *
  *   approute check
  *       Can this kernel do it? An older one takes such a rule but overlooks
  *       the port, and all of an app's traffic would follow it: tried with a
  *       uid no app has.
  *
- *   approute set 4|6|login [UID...]
+ *   approute set 4|6|login|login6 [UID...]
  *       Make the rules of that kind exactly those for the UIDs, and its
  *       routes. No UID: no rule of that kind, and no route.
  *
- *   approute list 4|6|login
+ *   approute list 4|6|login|login6
  *       Print the uids that have a rule, one per line, in order.
+ *
+ *   approute linklocal on|off
+ *       A DNS server with a link-local IPv6 address (fe80::1%wlan0) ties the
+ *       lookup's socket to that interface. The redirect sends the lookup to
+ *       ::1, and for that the kernel then takes no route but one through the
+ *       same interface: out to the router. On: ::1 is the phone itself there
+ *       too, on each interface that has such an address now; to be said again
+ *       later, as a route goes when its interface does. And what is for ::1
+ *       and finds no such route fails at once instead of going out. (From the
+ *       network, the kernel takes nothing that is for ::1.) Off: neither.
+ *
+ *       Not for the apps without blocking and the login app: such a lookup
+ *       comes from the interface's own address, so Unbound would take it for
+ *       any app's. "set 6", beside its own rules, and "set login6" have theirs
+ *       fail at once, and Android asks the network's next server.
  *
  * Exit status: 0 done (check: yes), 1 check: no, or something could not be
  * changed (what could be, was), 126 bad use or setup error.
@@ -53,14 +70,20 @@ struct kind {
     const char *src;            /* as APP_SRC4, APP_SRC6 and LOGIN_SRC in lib/ */
     int add_src;                /* src is no address of the phone: make it one */
     uint32_t unmarked;          /* not for what has this mark bit: see below */
+    const char *to;             /* or, without a table: what goes there fails */
+    unsigned char to_len;
 };
 static const struct kind kinds[] = {
-    { "4", AF_INET, 5337, 533753, "127.53.53.7", 0, 0 },
-    { "6", AF_INET6, 5337, 533753, "::1", 0, 0 },
+    { "4", AF_INET, 5337, 533753, "127.53.53.7", 0, 0, NULL, 0 },
+    { "6", AF_INET6, 5337, 533753, "::1", 0, 0, NULL, 0 },
     /* The firewall marks these lookups (LOGIN_MARK in lib/login.sh), and the
      * kernel then looks for their route again: that time not here. */
-    { "login", AF_INET, 5336, 533754, "203.0.113.53", 1, 0x200000 },
+    { "login", AF_INET, 5336, 533754, "203.0.113.53", 1, 0x200000, NULL, 0 },
+    { "login6", AF_INET6, 5336, 0, NULL, 0, 0, "fe80::", 10 },
 };
+/* Beside each rule of kind 6; and the one rule for everybody, any port. */
+static const struct kind refused6 = { "6", AF_INET6, 5337, 0, NULL, 0, 0, "fe80::", 10 };
+static const struct kind loopback6 = { NULL, AF_INET6, 5338, 0, NULL, 0, 0, "::1", 128 };
 #define NOBODY 4294967294U      /* no app's uid; 4294967295 is no uid at all */
 
 static int nl;                  /* the rtnetlink socket */
@@ -91,8 +114,9 @@ static void die(const char *what)
 static void usage(void)
 {
     fprintf(stderr, "usage: approute check\n"
-                    "       approute set 4|6|login [UID...]\n"
-                    "       approute list 4|6|login\n");
+                    "       approute set 4|6|login|login6 [UID...]\n"
+                    "       approute list 4|6|login|login6\n"
+                    "       approute linklocal on|off\n");
     exit(126);
 }
 
@@ -148,16 +172,25 @@ static int change(struct request *r)
 static int change_rule(const struct kind *k, int type, struct rule x)
 {
     struct fib_rule_port_range port = { 53, 53 };
+    unsigned char to[16];
     uint32_t none = 0;
     struct request r;
 
     begin(&r, type, type == RTM_NEWRULE ? NLM_F_CREATE | NLM_F_EXCL : 0, sizeof r.u.rule);
     r.u.rule.family = (uint8_t)k->family;
-    r.u.rule.action = FR_ACT_TO_TBL;
+    r.u.rule.action = k->to ? FR_ACT_UNREACHABLE : FR_ACT_TO_TBL;
     r.u.rule.table = RT_TABLE_UNSPEC;
     attr(&r, FRA_PRIORITY, &k->priority, sizeof k->priority);
-    attr(&r, FRA_TABLE, &k->table, sizeof k->table);
-    attr(&r, FRA_UID_RANGE, &x.uid, sizeof x.uid);
+    if (k->to) {
+        if (inet_pton(k->family, k->to, to) != 1)
+            die("address");
+        r.u.rule.dst_len = k->to_len;
+        attr(&r, FRA_DST, to, sizeof to);
+    } else {
+        attr(&r, FRA_TABLE, &k->table, sizeof k->table);
+    }
+    if (k->name)
+        attr(&r, FRA_UID_RANGE, &x.uid, sizeof x.uid);
     if (x.port)
         attr(&r, FRA_DPORT_RANGE, &port, sizeof port);
     if (x.unmarked) {
@@ -217,6 +250,24 @@ static int change_routes(const struct kind *k, int add)
     return bad;
 }
 
+/* Make ::1 the phone itself on interface dev too, or no longer. */
+static int change_loopback(uint32_t dev, int type)
+{
+    static const unsigned char one[16] = { [15] = 1 };
+    struct request r;
+
+    begin(&r, type, type == RTM_NEWROUTE ? NLM_F_CREATE : 0, sizeof r.u.route);
+    r.u.route.rtm_family = AF_INET6;
+    r.u.route.rtm_table = RT_TABLE_LOCAL;
+    r.u.route.rtm_protocol = RTPROT_STATIC;
+    r.u.route.rtm_scope = RT_SCOPE_HOST;
+    r.u.route.rtm_type = RTN_LOCAL;
+    r.u.route.rtm_dst_len = 128;
+    attr(&r, RTA_DST, one, sizeof one);
+    attr(&r, RTA_OIF, &dev, sizeof dev);
+    return change(&r);
+}
+
 /* Is h a rule of ours? Then what it matches, in *out. */
 static int ours(const struct nlmsghdr *h, const struct kind *k, struct rule *out)
 {
@@ -249,7 +300,8 @@ static int ours(const struct nlmsghdr *h, const struct kind *k, struct rule *out
             out->port = p.start == 53 && p.end == 53;
         }
     }
-    return prio == k->priority && table == k->table && uid;
+    return prio == k->priority && table == k->table && uid == (k->name != NULL)
+        && f->dst_len == k->to_len && f->action == (k->to ? FR_ACT_UNREACHABLE : FR_ACT_TO_TBL);
 }
 
 /* Every rule of kind k, in *out (malloced); returns how many. None on a
@@ -354,7 +406,7 @@ static int set(const struct kind *k, uint32_t *uids, size_t count)
 
     /* The route is what makes the rules do anything: there before the first,
      * and gone, in one step, before the last. */
-    bad = change_routes(k, count > 0);
+    bad = k->to ? 0 : change_routes(k, count > 0);
     if (bad && count)
         return 1;
     n = rules(k, &have);
@@ -380,6 +432,39 @@ static int set(const struct kind *k, uint32_t *uids, size_t count)
     return bad;
 }
 
+static int linklocal(int on)
+{
+    struct rule *have, all = { { 0, 0 }, 0, 0 };
+    size_t n = rules(&loopback6, &have), i;
+    uint32_t dev, scope, lo = if_nametoindex("lo");
+    FILE *f;
+    int e, bad = 0;
+
+    free(have);
+    for (i = on ? n : 0; i < (on ? 1 : n); i++) {
+        e = change_rule(&loopback6, on ? RTM_NEWRULE : RTM_DELRULE, all);
+        if (!e || e == (on ? EEXIST : ENOENT))
+            continue;
+        fprintf(stderr, "approute: rule for ::1: %s\n", strerror(e));
+        bad = 1;
+    }
+    f = fopen("/proc/net/if_inet6", "re");
+    /* Address, interface, prefix, scope (0x20: link-local), flags, name. */
+    while (f && fscanf(f, "%*32s %x %*x %x %*x %*s", &dev, &scope) == 2) {
+        if (scope != 0x20 || dev == lo)
+            continue;
+        e = change_loopback(dev, on ? RTM_NEWROUTE : RTM_DELROUTE);
+        /* There already; or it, or its interface, went meanwhile. */
+        if (!e || e == EEXIST || e == ESRCH || e == ENODEV || e == ENETDOWN)
+            continue;
+        fprintf(stderr, "approute: route for ::1: %s\n", strerror(e));
+        bad = 1;
+    }
+    if (f)
+        fclose(f);
+    return bad;
+}
+
 int main(int argc, char **argv)
 {
     const struct kind *k = NULL;
@@ -394,6 +479,10 @@ int main(int argc, char **argv)
         die("socket");
     if (argc == 2 && !strcmp(argv[1], "check"))
         return check();
+    if (argc == 3 && !strcmp(argv[1], "linklocal") && !strcmp(argv[2], "on"))
+        return linklocal(1);
+    if (argc == 3 && !strcmp(argv[1], "linklocal") && !strcmp(argv[2], "off"))
+        return linklocal(0);
     for (n = 0; argc >= 3 && n < sizeof kinds / sizeof *kinds; n++)
         if (!strcmp(argv[2], kinds[n].name))
             k = &kinds[n];
@@ -418,6 +507,8 @@ int main(int argc, char **argv)
         uids[i - 3] = (uint32_t)v;
     }
     i = set(k, uids, (size_t)(argc - 3));
+    if (!strcmp(k->name, "6"))
+        i |= set(&refused6, uids, (size_t)(argc - 3));
     free(uids);
     return i;
 }

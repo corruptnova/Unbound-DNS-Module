@@ -259,6 +259,24 @@ else
 fi
 sh_dev "svc wifi enable" || true
 
+say "DNS servers with a link-local IPv6 address: ::1 from an interface"
+# Without IPv6 NAT (this emulator) no lookup is redirected to ::1; what the
+# redirect relies on is checked by itself (lookups: test_apps_kernel.sh).
+ll_if="$(sh_dev "cat /proc/net/if_inet6" | awk '$4 == "20" && $6 ~ /^(wlan|eth)/ { print $6; exit }')"
+ll_way() { sh_dev "ip -6 route get ::1 oif $ll_if 2>&1" | head -n 1; }
+if [ -n "$ll_if" ]; then
+    echo "     $ll_if, as Android has it: $(ll_way)"
+    out="$(sh_dev "$MOD/bin/approute linklocal on 2>&1; echo rc=\$?")"
+    [ "$out" = "rc=0" ] && ok "approute linklocal on" || bad "approute linklocal on: $out"
+    case "$(ll_way)" in "local ::1 "*) ok "::1 is the phone itself from $ll_if" ;; *) bad "::1 from $ll_if: $(ll_way)" ;; esac
+    sh_dev "ip -6 route del local ::1 dev $ll_if table local"
+    case "$(ll_way)" in *unreachable*) ok "without the route, nothing for ::1 leaves the phone" ;; *) bad "::1 from $ll_if without the route: $(ll_way)" ;; esac
+    out="$(sh_dev "$MOD/bin/approute linklocal on; $MOD/bin/approute linklocal off 2>&1; echo rc=\$?; ip -6 rule | grep 5338; ip -6 route show table local | grep '::1 dev $ll_if'")"
+    [ "$out" = "rc=0" ] && ok "approute linklocal off: nothing left" || bad "approute linklocal off: $out"
+else
+    echo "note: no Wi-Fi or Ethernet interface with a link-local address here; skipped"
+fi
+
 say "blocklist download over TLS on the device"
 ctl list-add https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts "StevenBlack" >/dev/null
 ctl update-lists && ok "list downloaded and applied" || bad "update-lists failed"

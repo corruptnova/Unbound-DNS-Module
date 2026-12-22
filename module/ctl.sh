@@ -688,6 +688,7 @@ cmd_diag() {
     done
     echo "-- ip6tables filter $V6_CHAIN"
     ip6tables -w -L "$V6_CHAIN" -v -n 2>&1
+    echo "::1 answers on (for link-local DNS servers): $(awk '$1 ~ /^0+1$/ && $2 == "80" { printf "%s ", $10 }' /proc/net/ipv6_route 2>/dev/null)"
     _sec "networks and their DNS servers"
     dumpsys connectivity 2>/dev/null | grep -oE 'ni\{[A-Z_]+[^}]*\}|InterfaceName: [^ ]+|DnsAddresses: \[[^]]*\]|PrivateDnsServerName: [^ ]+|UsePrivateDns: [a-z]+' | head -n 40
     echo "private_dns_mode: $(settings get global private_dns_mode 2>/dev/null)"

@@ -148,7 +148,8 @@ paste the report into a bug report.
   that answer for up to an hour. Needs Android 11 or later with
   kernel 4.17 or later; apps that run as
   part of Android can't be chosen; a resolver that blocks by itself (Quad9,
-  NextDNS) still does.
+  NextDNS) still does. On a network whose only DNS server has a link-local
+  IPv6 address (`fe80::...`), these apps can't look anything up.
 - **A Wi-Fi's login page shares answers too,** as on any Android phone: what
   that Wi-Fi's DNS server told the login app stays in the same cache, so other
   apps can get those few names' answers from it, until they run out or you

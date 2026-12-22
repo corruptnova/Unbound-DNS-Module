@@ -10,6 +10,7 @@ user; the how and why belong in the commit message.
 - New: "Apps without blocking" in Settings: choose apps that skip your blocklists, for those that break when something is blocked. Their lookups still go through Unbound, to the resolver you chose. Needs Android 11 and kernel 4.17 or later.
 - New: "Stop apps using their own encrypted DNS" (on by default): browsers and apps with their own DNS-over-HTTPS, such as Chrome, use Unbound instead, as Unbound answers "no such domain" for known DNS-over-HTTPS servers.
 - Fix: "Sign in to network" pages on Wi-Fi could fail to load, or take minutes. Android's login app now asks that Wi-Fi's own DNS server, often the only one that knows the page; other apps' lookups still go to Unbound. Needs Android 11 and kernel 4.17 or later.
+- Fix: on Wi-Fi whose router names itself as the DNS server by a link-local IPv6 address (`fe80::...`), lookups sent there timed out, and went to the router unencrypted instead of to Unbound. They now reach Unbound.
 - Fix: with the phone's storage full, a change to your allowlist or blocklist could empty the list, and a settings change that didn't work out could damage the files it was meant to put back. Both are now refused before anything changes.
 - Fix: a `custom.conf` written in unusual ways could still set options the module keeps to itself.
 - The module log no longer says a saved cache was deleted, or not loaded, when there was none.

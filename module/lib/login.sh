@@ -15,8 +15,11 @@
 # Not covered: a page Android opens in the browser instead ("custom tab",
 # Android 16, when Google or the Wi-Fi turns it on), as the lookups are the
 # browser's then; "Use classic view" in its menu goes back to the login app.
-# IPv4 servers only. Any app can use the address, but none can set a mark: it
-# ends at Unbound. So does the login app where one of the first two is missing.
+# IPv4 servers only: a lookup to one with a global IPv6 address ends at
+# Unbound. One to a link-local server (redirect_linklocal in redirect.sh) fails
+# at once while IPv6 is redirected, so that Android asks the IPv4 server next.
+# Any app can use the address, but none can set a mark: it ends at Unbound. So
+# does the login app where one of the first two is missing.
 
 LOGIN_CHAIN=UNBOUND_LOGIN
 LOGIN_SRC=203.0.113.53          # from a range for examples, on no network (as in approute.c)
@@ -69,9 +72,10 @@ login_sync() {
     _lw="$(_login_uids | tr '\n' ' ')"; _lw="${_lw% }"
     if [ -z "$_lw" ] || ! apps_supported; then login_clear; return 0; fi
     true > "$RUN/login.rules"
+    _l6=""; _installed ip6tables v6 && _l6="$_lw"
     # shellcheck disable=SC2086  # a uid per word
     if _login_chain nat POSTROUTING "${1:-}" && _login_chain mangle OUTPUT "${1:-}" \
-            && _le="$("$BIN/approute" set login $_lw 2>&1)"; then
+            && _le="$("$BIN/approute" set login6 $_l6 2>&1 && "$BIN/approute" set login $_lw 2>&1)"; then
         rm -f "$RUN/login.failed"
         return 0
     fi
@@ -84,6 +88,7 @@ login_sync() {
 login_clear() {
     [ -e "$RUN/login.rules" ] || return 0
     approute_none login; _lcl=$?
+    approute_none login6 || _lcl=1
     _login_del mangle OUTPUT
     _login_del nat POSTROUTING
     [ "$_lcl" != 0 ] || rm -f "$RUN/login.rules"

@@ -148,6 +148,32 @@ calls_after "$_m" | grep -q -- '-t nat -F UNBOUND_DNS$' && pass || fail "rebuild
 assert_eq "rebuild without a listing: the new rules only" "$_want" "$(our_rules)"
 rm -f "$STUB_STATE/iptables.nolist"; rremove
 
+# --- DNS servers with a link-local IPv6 address (what approute does for them:
+# test_apps_kernel.sh) ------------------------------------------------------------
+LL="$STUB_STATE/approute.linklocal"
+rapply; [ -e "$LL" ] && pass || fail "link-local: on with the redirect"
+rremove; [ ! -e "$LL" ] && pass || fail "link-local: off with it"
+_m="$(calls_mark)"; rremove
+assert_eq "link-local: off already: nothing asked" "" "$(calls_after "$_m" | grep '^approute')"
+UNBOUND_MAINT=600 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present; passes
+# The route goes with its interface, so no pass can take it for granted.
+rm -f "$LL"; passes 0; [ -e "$LL" ] && pass || fail "link-local: said again on an ordinary pass"
+: > "$STUB_STATE/approute.fail"; log_mark="$(wc -l < "$D/log/module.log")"
+passes 2
+assert_eq "link-local: a failure is logged once" 1 "$(tail -n "+$((log_mark + 1))" "$D/log/module.log" | grep -c 'link-local')"
+# Failing as the redirect goes too: done on a later pass.
+ctl redirect off >/dev/null; [ -e "$LL" ] && pass || fail "link-local: setup: still there"
+rm -f "$STUB_STATE/approute.fail"; passes 0
+[ ! -e "$LL" ] && pass || fail "link-local: off on a pass after the redirect"
+ctl redirect on >/dev/null; [ -e "$LL" ] && pass || fail "link-local: on again"
+ctl stop >/dev/null; wait_for 10 daemon_gone
+[ ! -e "$LL" ] && pass || fail "link-local: off at a stop"
+# IPv6 DNS that is not redirected needs nothing.
+touch "$STUB_STATE/ip6tables.nonat"; _m="$(calls_mark)"; rapply
+assert_eq "link-local: no IPv6 NAT: nothing asked" "" "$(calls_after "$_m" | grep '^approute linklocal')"
+rremove; rm -f "$STUB_STATE/ip6tables.nonat"
+
 # --- the Wi-Fi login app: exempt before the first unlock, and followed -------------
 # At boot the supervisor starts before the phone is first unlocked, while the
 # names in /data/data and /data/user/N are still encrypted: the app's uid is

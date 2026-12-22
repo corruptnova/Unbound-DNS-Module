@@ -1116,7 +1116,7 @@ fail_closed() {
 # so does a repair that fails, by way of it.
 redirect_tick() {
     _scope=dns; [ "$_maint" = 1 ] && _scope=all
-    _rt_a="$_maint"
+    _rt_a="$_maint"; _rt_l="$_applied"
     if [ "$_applied" = 0 ]; then
         redirect_apply && _applied=1; _rt_a=0
     elif [ "$_maint" = 1 ] && exempt_changed; then
@@ -1129,6 +1129,7 @@ redirect_tick() {
     fi
     [ "$_applied" = 1 ] || return 0
     if [ "$_maint" = 1 ]; then redirect_v6_sync retry; else redirect_v6_sync; fi
+    [ "$_rt_l" = 0 ] || redirect_linklocal      # redirect_apply just did it
     if [ "$_rt_a" = 1 ] || [ -e "$RUN/apps.changed" ]; then
         rm -f "$RUN/apps.changed"           # before the list is read
         apps_sync
@@ -1186,7 +1187,7 @@ daemon_main() {
     trap '' USR1
     trap 'trap "" TERM INT; exec sh "$MODDIR/ctl.sh" daemon-exit' TERM INT
     echo $$ > "$RUN/daemon.pid"
-    rm -f "$RUN/stop" "$RUN/wake" "$RUN/daemon.sleep" "$RUN/daemon.watch" "$RUN/apps.kernel" "$RUN/apps.old" "$RUN/apps.failed" "$RUN/login.failed"
+    rm -f "$RUN/stop" "$RUN/wake" "$RUN/daemon.sleep" "$RUN/daemon.watch" "$RUN/apps.kernel" "$RUN/apps.old" "$RUN/apps.failed" "$RUN/login.failed" "$RUN/linklocal.failed"
     _in_daemon=1
     log "daemon: started ($(module_version), unbound $(unbound_version))"
     _ms_shown="Starting"; _ms_res=""
@@ -1305,7 +1306,7 @@ daemon_main() {
         fi
         # No redirect, no app's rule: an app would be without any DNS. For one
         # that could not be removed with it (builtins only if there is none).
-        [ "$_applied" = 1 ] || { apps_clear; login_clear; }
+        [ "$_applied" = 1 ] || { apps_clear; login_clear; linklocal_clear; }
         # The redirect is as this pass's setting wants: ctl.sh redirect may answer.
         [ -e "$RUN/redirect.seen" ] && rm -f "$RUN/redirect.seen"
 
