@@ -160,6 +160,7 @@ function check(name, ok, detail = '') {
         check('cache cleared from the WebUI', fs.readFileSync(path.join(STATE, 'ub.cached'), 'utf8').trim() === '0');
         check('custom url fields hidden for presets', !(await page.isVisible('#custom-url')));
         check('empty state shown', await page.isVisible('#sources-empty'));
+        check('empty state: no list blocks yet, apps\' own encrypted DNS aside', (await page.textContent('#sources-empty')).includes('Apart from apps\' own encrypted DNS servers, nothing is blocked until you add one.'), await page.textContent('#sources-empty'));
 
         // Add a preset list; it downloads in the background.
         await page.selectOption('#preset', { label: 'HaGeZi Pro' });
@@ -516,6 +517,27 @@ function check(name, ok, detail = '') {
         await page.click('#apply-btn');
         await page.waitForFunction(() => document.getElementById('toast').textContent === 'Applied', null, { timeout: 30000 });
         check('local names back on', !settingsFile().includes('LOCAL_NAMES='));
+
+        // Apps' own encrypted DNS: in options.conf, so it applies with a reload.
+        const optionsFile = () => fs.readFileSync(path.join(env.UNBOUND_DATA, 'options.conf'), 'utf8');
+        const dohLabel = 'label.toggle:has(input[name=BLOCK_DOH])';
+        check('apps\' own encrypted DNS: switch on by default', await page.isChecked('input[name=BLOCK_DOH]'));
+        check('apps\' own encrypted DNS: labelled', (await page.textContent(dohLabel)).includes('Stop apps using their own encrypted DNS'));
+        check('apps\' own encrypted DNS: says what still gets past', (await page.textContent(dohLabel)).includes('Apps that reach such a server by its address still get past.'));
+        check('apps\' own encrypted DNS: on in options.conf', optionsFile().includes('local-zone: "dns.google." always_nxdomain'));
+        await page.evaluate(() => { window.busyTexts = []; });
+        await page.uncheck('input[name=BLOCK_DOH]');
+        await clearToast();
+        await page.click('#apply-btn');
+        await page.waitForFunction(() => document.getElementById('toast').textContent === 'Applied', null, { timeout: 30000 });
+        check('apps\' own encrypted DNS: turned off', settingsFile().includes('BLOCK_DOH=0'));
+        check('apps\' own encrypted DNS: says applying', (await page.evaluate(() => window.busyTexts)).includes('Applying…'));
+        check('apps\' own encrypted DNS: off in options.conf', !optionsFile().includes('dns.google'));
+        await page.check('input[name=BLOCK_DOH]');
+        await clearToast();
+        await page.click('#apply-btn');
+        await page.waitForFunction(() => document.getElementById('toast').textContent === 'Applied', null, { timeout: 30000 });
+        check('apps\' own encrypted DNS: back on', !settingsFile().includes('BLOCK_DOH=') && optionsFile().includes('local-zone: "dns.google." always_nxdomain'));
 
         // Falling back to the network's DNS: read by the supervisor, so it
         // too is saved without touching Unbound.

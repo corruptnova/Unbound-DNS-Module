@@ -54,6 +54,62 @@ assert_contains "custom server rendered" 'forward-addr: 2001:db8::1@8853#dns.exa
 ctl settings-apply RESOLVER=recursive >/dev/null
 assert_not_contains "recursive has no forward zone" 'forward-zone' "$(cat "$D/options.conf")"
 
+# --- settings: apps' own encrypted DNS (BLOCK_DOH) -----------------------------------
+# Known DNS-over-HTTPS servers' names, and Firefox's signal name, answer "no
+# such domain", so browsers and apps fall back to Unbound. Your allowlist wins.
+doh_zone() { grep -qxF "    local-zone: \"$1.\" $2" "$D/options.conf"; }     # in server:, indented
+# doh_covered NAME: NAME or a parent of it answers "no such domain".
+doh_covered() {
+    _dc="$1"
+    while :; do
+        doh_zone "$_dc" always_nxdomain && return 0
+        case "$_dc" in *.*) _dc="${_dc#*.}" ;; *) return 1 ;; esac
+    done
+}
+assert_contains "doh: on by default" '"BLOCK_DOH":"1"' "$(ctl settings)"
+ctl settings-apply PREFETCH=1 >/dev/null              # options.conf written, key absent
+doh_zone dns.google always_nxdomain && pass || fail "doh: a listed name blocked by default"
+doh_zone use-application-dns.net always_nxdomain && pass || fail "doh: Firefox's signal name blocked"
+# Chrome's built-in providers (net/dns/public/doh_provider_entry.cc), the
+# ones its automatic mode switches to by itself.
+for _h in dns.google dns64.dns.google chrome.cloudflare-dns.com doh.cleanbrowsing.org doh.xfinity.com \
+        doh.cox.net odvr.nic.cz protective.joindns4.eu doh.dns.sb public.dns.iij.jp dns.levonet.sk \
+        chromium.dns.nextdns.io doh.opendns.com doh.familyshield.opendns.com dns11.quad9.net \
+        dns10.quad9.net dns.quad9.net doh.quickline.ch doh-01.spectrum.com doh-02.spectrum.com; do
+    doh_covered "$_h" && pass || fail "doh: Chrome's built-in provider $_h blocked"
+done
+# Never a name used for something else: the 1.1.1.1 site and its check page,
+# nor a company's DNS that has no fallback (Cisco Umbrella).
+doh_covered one.one.one.one && fail "doh: the 1.1.1.1 website not blocked" || pass
+doh_covered doh.umbrella.com && fail "doh: Cisco Umbrella's company DNS not blocked" || pass
+ctl settings-apply BLOCK_ANSWER=null >/dev/null
+doh_zone dns.google always_nxdomain && pass || fail "doh: no such domain with blocked names answering 0.0.0.0"
+ctl allow-add opendns.com >/dev/null                   # a parent allowed
+doh_zone doh.opendns.com always_nxdomain && fail "doh: a name under an allowed one not blocked" || pass
+doh_zone dns.google always_nxdomain && pass || fail "doh: the other names still blocked"
+ctl allow-add chrome.cloudflare-dns.com >/dev/null     # under a listed name
+doh_zone chrome.cloudflare-dns.com transparent && pass || fail "doh: an allowed name under a listed one let through"
+doh_zone cloudflare-dns.com always_nxdomain && pass || fail "doh: the listed name around it still blocked"
+ctl allow-remove opendns.com >/dev/null; ctl allow-remove chrome.cloudflare-dns.com >/dev/null
+doh_zone doh.opendns.com always_nxdomain && pass || fail "doh: blocked again once no longer allowed"
+doh_zone chrome.cloudflare-dns.com transparent && fail "doh: no longer let through once not allowed" || pass
+ctl settings-apply BLOCK_DOH=0 >/dev/null
+grep -q 'dns.google' "$D/options.conf" && fail "doh: off, no zones" || pass
+assert_fails "doh: only 0 or 1" ctl settings-apply BLOCK_DOH=yes
+ctl settings-apply BLOCK_DOH=1 >/dev/null
+_diag="$(ctl diag)"
+assert_contains "doh: diag counts the names" "options.conf: blocks" "$_diag"
+assert_not_contains "doh: diag does not list each zone" 'local-zone: "dns.google."' "$_diag"
+ctl settings-apply BLOCK_DOH=0 BLOCK_ANSWER=nxdomain >/dev/null; ctl settings-reset >/dev/null
+doh_zone dns.google always_nxdomain && pass || fail "doh: on again after Restore all defaults"
+# options.conf is written through a temporary file of the writer's own: an
+# allowlist edit (update lock) and a settings change (apply lock) may write
+# it at once. A leftover of the shared name must not stop a write.
+mkdir "$D/options.conf.tmp"
+ctl settings-apply BLOCK_DOH=0 >/dev/null
+grep -q 'dns.google' "$D/options.conf" && fail "doh: options.conf written past a leftover temporary file" || pass
+rmdir "$D/options.conf.tmp"; ctl settings-apply BLOCK_DOH=1 >/dev/null
+
 ctl settings-apply CACHE_SIZE=large THREADS=3 DNSSEC=0 REBIND_PROTECT=1 QNAME_MIN=0 LOG_LEVEL=2 \
     CACHE_MIN_TTL=60 CACHE_MAX_TTL=3600 PREFETCH=0 SERVE_EXPIRED=0 UPSTREAM_IPV6=0 >/dev/null
 opts="$(cat "$D/options.conf")"
