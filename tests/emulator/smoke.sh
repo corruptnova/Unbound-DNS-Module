@@ -305,6 +305,19 @@ if [ -n "$app_uid" ]; then
         for f in 4 6; do sh_dev "$MOD/bin/approute list $f" | sed "s/^/     approute $f: /"; done
         sh_dev "uname -r; ip rule; ip -6 rule" | sed 's/^/     /'
     }
+    # app_trace NAME: the app's lookup of NAME on its way, held up by an
+    # Unbound that is stopped for a moment: who owns the socket, the address
+    # it sends from, and whom Unbound then thinks it is talking to.
+    app_trace() {
+        sh_dev "ip route show table 533753; ip route show table all | grep 127.53; cat /proc/sys/net/ipv4/conf/{all,lo,wlan0}/{rp_filter,route_localnet} | tr '\\n' ' '" | sed 's/^/     route: /'
+        sh_dev "$MOD/bin/unbound-control -c /data/adb/unbound/control.conf set_option log-queries: yes; $MOD/bin/unbound-control -c /data/adb/unbound/control.conf set_option log-replies: yes" | sed 's/^/     log: /'
+        sh_dev "logcat -c; kill -STOP \$(cat /data/adb/unbound/run/unbound.pid); su $app_uid /data/local/tmp/ubcurl -sS -m 4 -o /dev/null http://$1/ >/dev/null 2>&1 & sleep 1
+            grep -E ':0035 |:14D7 ' /proc/net/udp /proc/net/udp6; grep -E 'dport=(53|5335) ' /proc/net/nf_conntrack | tail -n 6
+            kill -CONT \$(cat /data/adb/unbound/run/unbound.pid); wait" | sed 's/^/     in flight: /'
+        app_lookup "$1"
+        sh_dev "grep -h '$1' /data/adb/unbound/log/*.log | tail -n 8; iptables -t nat -vnL UNBOUND_DNS; logcat -d | grep -iE 'resolv|netd|chown' | tail -n 12; dumpsys dnsresolver | grep -iE 'uid|server|10[.]0[.]2' | head -n 20" | sed 's/^/     /'
+        sh_dev "$MOD/bin/unbound-control -c /data/adb/unbound/control.conf set_option log-queries: no; $MOD/bin/unbound-control -c /data/adb/unbound/control.conf set_option log-replies: no" >/dev/null
+    }
     ctl block-add '*.iana.org' >/dev/null
     wait_until 15 "blocked for the app (www.iana.org)" app_blocked www.iana.org
     ctl apps | grep -q '"package":"com.google.android.gms",[^}]*"installed":true' && ok "the app is listed" \
@@ -313,7 +326,7 @@ if [ -n "$app_uid" ]; then
     out="$(ctl app-add com.google.android.gms)"
     case "$out" in *'"applied":true'*) ok "the app left out of the blocking" ;; *) bad "app-add: $out" ;; esac
     app_rules
-    wait_until 15 "the chosen app resolves the blocked name" app_lookup www.iana.org
+    wait_until 15 "the chosen app resolves the blocked name" app_lookup www.iana.org || app_trace www.iana.org
     # Android now has that answer for every app, so a name nobody asked for.
     wait_until 10 "still blocked for everything else (data.iana.org)" unresolvable data.iana.org
     ctl app-remove com.google.android.gms >/dev/null
