@@ -8,8 +8,10 @@ CA_IN_CHROOT="$DATA/ca.pem"
 # Names that cannot exist on the internet: options.conf lets them answer
 # with local addresses, and the local names (localnames.sh) forward them.
 LOCAL_FIXED="lan. home.arpa. internal. home. localdomain."
+# DNS-over-HTTPS servers' names (BLOCK_DOH): see doh_zones.
+DOH_LIST="$MODDIR/conf/doh.list"
 
-SETTING_KEYS="RESOLVER CACHE_SIZE CACHE_MIN_TTL CACHE_MAX_TTL PREFETCH SERVE_EXPIRED CACHE_KEEP THREADS DNSSEC DNSSEC_PERMISSIVE QNAME_MIN REBIND_PROTECT UPSTREAM_IPV6 BLOCK_ANSWER LOG_LEVEL NETWORK_FALLBACK NOTIFY LOG_BLOCKED LOCAL_NAMES HIDE_SNI"
+SETTING_KEYS="RESOLVER CACHE_SIZE CACHE_MIN_TTL CACHE_MAX_TTL PREFETCH SERVE_EXPIRED CACHE_KEEP THREADS DNSSEC DNSSEC_PERMISSIVE QNAME_MIN REBIND_PROTECT UPSTREAM_IPV6 BLOCK_ANSWER LOG_LEVEL NETWORK_FALLBACK NOTIFY LOG_BLOCKED LOCAL_NAMES HIDE_SNI BLOCK_DOH"
 
 setting_default() {
     case "$1" in
@@ -17,7 +19,7 @@ setting_default() {
         CACHE_SIZE) echo medium ;;
         CACHE_MIN_TTL) echo 0 ;;
         CACHE_MAX_TTL) echo 86400 ;;
-        PREFETCH|SERVE_EXPIRED|CACHE_KEEP|DNSSEC|QNAME_MIN|UPSTREAM_IPV6|NETWORK_FALLBACK|NOTIFY|LOCAL_NAMES) echo 1 ;;
+        PREFETCH|SERVE_EXPIRED|CACHE_KEEP|DNSSEC|QNAME_MIN|UPSTREAM_IPV6|NETWORK_FALLBACK|NOTIFY|LOCAL_NAMES|BLOCK_DOH) echo 1 ;;
         DNSSEC_PERMISSIVE|REBIND_PROTECT|LOG_BLOCKED|HIDE_SNI) echo 0 ;;
         THREADS) echo 1 ;;
         BLOCK_ANSWER) echo nxdomain ;;
@@ -41,7 +43,7 @@ setting_valid() {
         CACHE_SIZE) case "$2" in small|medium|large) return 0 ;; esac ;;
         CACHE_MIN_TTL) num_in "$2" 0 3600 && return 0 ;;
         CACHE_MAX_TTL) num_in "$2" 60 604800 && return 0 ;;
-        PREFETCH|SERVE_EXPIRED|CACHE_KEEP|DNSSEC|DNSSEC_PERMISSIVE|QNAME_MIN|REBIND_PROTECT|UPSTREAM_IPV6|NETWORK_FALLBACK|NOTIFY|LOG_BLOCKED|LOCAL_NAMES|HIDE_SNI)
+        PREFETCH|SERVE_EXPIRED|CACHE_KEEP|DNSSEC|DNSSEC_PERMISSIVE|QNAME_MIN|REBIND_PROTECT|UPSTREAM_IPV6|NETWORK_FALLBACK|NOTIFY|LOG_BLOCKED|LOCAL_NAMES|HIDE_SNI|BLOCK_DOH)
             case "$2" in 0|1) return 0 ;; esac ;;
         THREADS) num_in "$2" 1 4 && return 0 ;;
         BLOCK_ANSWER) case "$2" in nxdomain|null) return 0 ;; esac ;;
@@ -114,6 +116,34 @@ install_ca_bundle() {
     return 0
 }
 
+# doh_zones: with BLOCK_DOH on, Unbound's zones for the DNS-over-HTTPS
+# servers in DOH_LIST: "no such domain" for each name and all under it, so
+# browsers and apps fall back to Unbound (Firefox needs that answer, not
+# 0.0.0.0, for its signal name). The allowlist wins: a listed name it covers
+# (the name or a parent) is left out, and a name it allows under a listed
+# one is let through.
+doh_zones() {
+    [ "$(opt BLOCK_DOH)" = 1 ] && [ -f "$DOH_LIST" ] || return 0
+    _dz_allow="$ALLOW"; [ -f "$_dz_allow" ] || _dz_allow=/dev/null
+    LC_ALL=C awk '
+        function covered(n,    p) {
+            for (p = n; p != ""; p = (index(p, ".") ? substr(p, index(p, ".") + 1) : ""))
+                if (p in allow) return 1
+            return 0
+        }
+        { sub(/#.*/, ""); gsub(/[ \t\r]/, ""); $0 = tolower($0); sub(/\.$/, "") }
+        $0 == "" { next }
+        FILENAME == ARGV[1] { allow[$0] = 1; next }
+        !covered($0) { print "local-zone: \"" $0 ".\" always_nxdomain"; blocked[$0] = 1 }
+        END {
+            for (a in allow)
+                for (p = a; index(p, "."); ) {
+                    p = substr(p, index(p, ".") + 1)
+                    if (p in blocked) { print "local-zone: \"" a ".\" transparent"; break }
+                }
+        }' "$_dz_allow" "$DOH_LIST"
+}
+
 write_options_conf() {
     _threads="$(opt THREADS)"
     _slabs=1
@@ -165,6 +195,7 @@ write_options_conf() {
         # forwarded, they get no answer anyway), also when custom.conf sets
         # private-address itself (without any, these lines do nothing).
         for _wo_pd in $LOCAL_FIXED; do echo "    private-domain: \"${_wo_pd%.}\""; done
+        doh_zones | sed 's/^/    /'
         if [ -s "$CA_IN_CHROOT" ]; then
             echo "    tls-cert-bundle: \"$CA_IN_CHROOT\""
         fi

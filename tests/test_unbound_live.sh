@@ -411,6 +411,16 @@ tail -n 5 "$TMP/unbound.out" | LC_ALL=C awk -v tally=/dev/null -v now=0 -f "$LIB
 awk -F'\t' '$4 == "null.example" && $5 == "null.example" && $2 == 1' "$TMP/blocked.tally" | grep -q . \
     && pass || fail "live: blocked.awk reads Unbound's log-local-actions line ($(tail -n 3 "$TMP/unbound.out"))"
 ubctl set_option log-local-actions: no >/dev/null
+# Apps' own encrypted DNS: the listed names answer "no such domain", also
+# with blocked names answering 0.0.0.0, and one a list blocks too still
+# loads (Unbound warns of the duplicate) and stays blocked.
+printf 'U null.example\nU dns.google\n' | lists_merge "$T/blocklist.conf" "$T/count" always_null
+render_live BLOCK_ANSWER=null; reload_unbound
+assert_contains "live: a DoH server's name is no such domain" "status: NXDOMAIN" "$(q use-application-dns.net A)"
+assert_contains "live: one under a listed name too" "status: NXDOMAIN" "$(q mozilla.cloudflare-dns.com A)"
+assert_contains "live: a name a list blocks too stays blocked" "0.0.0.0" "$(q +short dns.google A)"
+[ -z "$CHECK" ] || assert_ok "live: unbound-checkconf with the DoH zones" "$CHECK" "$T/unbound.conf"
+render_live; reload_unbound
 assert_contains "logs to stderr (saved by the module)" "start of service" "$(cat "$TMP/unbound.out")"
 others=""
 for f in "$T"/var/* "$T"/var/.[!.]*; do

@@ -1,0 +1,91 @@
+# DNS-over-HTTPS servers that browsers and apps use instead of the phone's
+# DNS. With "Stop apps using their own encrypted DNS" on, Unbound answers
+# "no such domain" for each name and every name under it (settings.sh,
+# doh_zones), so they fall back to Unbound. Only names that serve DNS: never
+# a provider's main site or a name used for anything else. Your allowlist
+# wins over this list.
+
+# Firefox turns off DNS-over-HTTPS it turned on by default when this name
+# does not exist.
+use-application-dns.net
+
+# Google Public DNS
+dns.google
+dns.google.com
+
+# Cloudflare (mozilla., chrome., security., family. and others under it)
+cloudflare-dns.com
+one.one.one.one
+
+# Quad9
+dns.quad9.net
+dns9.quad9.net
+dns10.quad9.net
+dns11.quad9.net
+dns12.quad9.net
+
+# Cisco OpenDNS and Umbrella
+doh.opendns.com
+doh.familyshield.opendns.com
+doh.umbrella.com
+
+# CleanBrowsing
+doh.cleanbrowsing.org
+
+# Comcast Xfinity
+doh.xfinity.com
+
+# NextDNS (the profile's own names are under it)
+dns.nextdns.io
+
+# AdGuard DNS
+dns.adguard.com
+dns-family.adguard.com
+dns-unfiltered.adguard.com
+dns.adguard-dns.com
+family.adguard-dns.com
+unfiltered.adguard-dns.com
+d.adguard-dns.com
+
+# Control D
+freedns.controld.com
+dns.controld.com
+
+# CIRA Canadian Shield
+private.canadianshield.cira.ca
+protected.canadianshield.cira.ca
+family.canadianshield.cira.ca
+
+# Mullvad
+dns.mullvad.net
+doh.mullvad.net
+
+# DNS.SB
+doh.dns.sb
+doh.sb
+
+# Alibaba, DNSPod and 360
+dns.alidns.com
+doh.pub
+dns.pub
+doh.360.cn
+
+# SWITCH, CZ.NIC and TWNIC (Quad101)
+dns.switch.ch
+odvr.nic.cz
+dns.twnic.tw
+
+# Others
+dns.digitale-gesellschaft.ch
+doh.applied-privacy.net
+doh.libredns.gr
+wikimedia-dns.org
+dns.surfsharkdns.com
+dns.njal.la
+
+# DNS4EU
+protective.joindns4.eu
+child.joindns4.eu
+noads.joindns4.eu
+child-noads.joindns4.eu
+unfiltered.joindns4.eu

@@ -54,6 +54,35 @@ assert_contains "custom server rendered" 'forward-addr: 2001:db8::1@8853#dns.exa
 ctl settings-apply RESOLVER=recursive >/dev/null
 assert_not_contains "recursive has no forward zone" 'forward-zone' "$(cat "$D/options.conf")"
 
+# --- settings: apps' own encrypted DNS (BLOCK_DOH) -----------------------------------
+# Known DNS-over-HTTPS servers' names, and Firefox's signal name, answer "no
+# such domain", so browsers and apps fall back to Unbound. Your allowlist wins.
+doh_zone() { grep -qxF "    local-zone: \"$1.\" $2" "$D/options.conf"; }     # in server:, indented
+assert_contains "doh: on by default" '"BLOCK_DOH":"1"' "$(ctl settings)"
+ctl settings-apply PREFETCH=1 >/dev/null              # options.conf written, key absent
+doh_zone dns.google always_nxdomain && pass || fail "doh: a listed name blocked by default"
+doh_zone use-application-dns.net always_nxdomain && pass || fail "doh: Firefox's signal name blocked"
+ctl settings-apply BLOCK_ANSWER=null >/dev/null
+doh_zone dns.google always_nxdomain && pass || fail "doh: no such domain with blocked names answering 0.0.0.0"
+ctl allow-add opendns.com >/dev/null                   # a parent allowed
+doh_zone doh.opendns.com always_nxdomain && fail "doh: a name under an allowed one not blocked" || pass
+doh_zone dns.google always_nxdomain && pass || fail "doh: the other names still blocked"
+ctl allow-add chrome.cloudflare-dns.com >/dev/null     # under a listed name
+doh_zone chrome.cloudflare-dns.com transparent && pass || fail "doh: an allowed name under a listed one let through"
+doh_zone cloudflare-dns.com always_nxdomain && pass || fail "doh: the listed name around it still blocked"
+ctl allow-remove opendns.com >/dev/null; ctl allow-remove chrome.cloudflare-dns.com >/dev/null
+doh_zone doh.opendns.com always_nxdomain && pass || fail "doh: blocked again once no longer allowed"
+doh_zone chrome.cloudflare-dns.com transparent && fail "doh: no longer let through once not allowed" || pass
+ctl settings-apply BLOCK_DOH=0 >/dev/null
+grep -q 'dns.google' "$D/options.conf" && fail "doh: off, no zones" || pass
+assert_fails "doh: only 0 or 1" ctl settings-apply BLOCK_DOH=yes
+ctl settings-apply BLOCK_DOH=1 >/dev/null
+_diag="$(ctl diag)"
+assert_contains "doh: diag counts the names" "options.conf: blocks" "$_diag"
+assert_not_contains "doh: diag does not list each zone" 'options.conf: local-zone: "dns.google."' "$_diag"
+ctl settings-apply BLOCK_DOH=0 BLOCK_ANSWER=nxdomain >/dev/null; ctl settings-reset >/dev/null
+doh_zone dns.google always_nxdomain && pass || fail "doh: on again after Restore all defaults"
+
 ctl settings-apply CACHE_SIZE=large THREADS=3 DNSSEC=0 REBIND_PROTECT=1 QNAME_MIN=0 LOG_LEVEL=2 \
     CACHE_MIN_TTL=60 CACHE_MAX_TTL=3600 PREFETCH=0 SERVE_EXPIRED=0 UPSTREAM_IPV6=0 >/dev/null
 opts="$(cat "$D/options.conf")"
