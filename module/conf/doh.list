@@ -13,9 +13,9 @@ use-application-dns.net
 dns.google
 dns.google.com
 
-# Cloudflare (mozilla., chrome., security., family. and others under it)
+# Cloudflare (mozilla., chrome., security., family. and others under it).
+# Not one.one.one.one: the 1.1.1.1 site and its check page.
 cloudflare-dns.com
-one.one.one.one
 
 # Quad9
 dns.quad9.net
@@ -24,16 +24,23 @@ dns10.quad9.net
 dns11.quad9.net
 dns12.quad9.net
 
-# Cisco OpenDNS and Umbrella
+# Cisco OpenDNS. Not Umbrella's or Cloudflare Gateway's DNS: companies use
+# them without a fallback, so blocking would break their phones' DNS.
 doh.opendns.com
 doh.familyshield.opendns.com
-doh.umbrella.com
 
 # CleanBrowsing
 doh.cleanbrowsing.org
 
-# Comcast Xfinity
+# Internet providers' own, built into Chrome: Comcast Xfinity, Cox, Charter
+# Spectrum, IIJ (Japan), Levonet (Slovakia), Quickline (Switzerland)
 doh.xfinity.com
+doh.cox.net
+doh-01.spectrum.com
+doh-02.spectrum.com
+public.dns.iij.jp
+dns.levonet.sk
+doh.quickline.ch
 
 # NextDNS (the profile's own names are under it)
 dns.nextdns.io

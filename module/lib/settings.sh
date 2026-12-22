@@ -212,7 +212,7 @@ write_options_conf() {
             echo "    forward-tls-upstream: yes"
             configured_forwarders | while read -r _f; do echo "    forward-addr: $_f"; done
         fi
-    } > "$OPTIONS_CONF.tmp" && mv -f "$OPTIONS_CONF.tmp" "$OPTIONS_CONF"
+    } > "$OPTIONS_CONF.tmp.$$" && mv -f "$OPTIONS_CONF.tmp.$$" "$OPTIONS_CONF"
     chown 0:"$UB_UID" "$OPTIONS_CONF" 2>/dev/null
     chmod 0640 "$OPTIONS_CONF"
 }

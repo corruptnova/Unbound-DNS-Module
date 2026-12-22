@@ -500,13 +500,18 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     design and plan `2026-12-22-doh-block*`; the owner chose names only, on
     by default). `BLOCK_DOH=1`: `options.conf` gets an `always_nxdomain`
     zone for each name in `conf/doh.list` (about 50 DNS-only names of
-    DNS-over-HTTPS servers, and Firefox's `use-application-dns.net`), minus
+    DNS-over-HTTPS servers, every provider Chrome has built in, as in
+    `net/dns/public/doh_provider_entry.cc` on 2026-12-22, and Firefox's
+    `use-application-dns.net`), minus
     what the allowlist covers, a `transparent` zone for an allowed name
     under a listed one; an allowlist change rewrites `options.conf` first.
     Chrome in automatic mode then uses the phone's DNS; Chrome set to a
     custom provider stops loading pages (the switch's text says so). Left
-    out of the list: `cloudflare-gateway.com` (Cloudflare Zero Trust, no
-    fallback). Tests: `test_ctl_settings.sh` (default, allowlist, diag,
+    out of the list: `one.one.one.one` (the 1.1.1.1 site and its check
+    page), `cloudflare-gateway.com` and `doh.umbrella.com` (companies use
+    them without a fallback). `options.conf` is written through a temporary
+    file of the writer's own (`.tmp.PID`): an allowlist edit and a settings
+    change may write it at once. Tests: `test_ctl_settings.sh` (default, allowlist, diag,
     reset), the live Unbound (no such domain with 0.0.0.0 answers, a name a
     list blocks too), the WebUI switch, and the emulator (`dns.google` and
     `cloudflare-dns.com` do not exist, `www.cloudflare.com` does).
@@ -630,8 +635,10 @@ as new:
 - Apps' own encrypted DNS: names only, so an app that reaches a
   DNS-over-HTTPS server by its address still gets past. A list that also
   blocks Firefox's `use-application-dns.net`, with blocked names answering
-  0.0.0.0, answers it 0.0.0.0 (the list's line comes later and wins), and
-  Firefox keeps its own DNS.
+  0.0.0.0, answers it 0.0.0.0 (the list's line comes later and wins), so
+  Firefox keeps DNS-over-HTTPS on; but its provider's name does not resolve
+  either, so it falls back to the phone's DNS, unless set to Max
+  protection.
 - A fail-closed takeover waits 10 s for the new supervisor's start-up
   cleanup, then removes `run/takeover`; on a phone slower than that, the
   cleanup would drop the kept redirect for a moment. A stale marker is

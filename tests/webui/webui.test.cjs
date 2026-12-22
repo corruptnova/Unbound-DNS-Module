@@ -160,6 +160,7 @@ function check(name, ok, detail = '') {
         check('cache cleared from the WebUI', fs.readFileSync(path.join(STATE, 'ub.cached'), 'utf8').trim() === '0');
         check('custom url fields hidden for presets', !(await page.isVisible('#custom-url')));
         check('empty state shown', await page.isVisible('#sources-empty'));
+        check('empty state: no list blocks yet, apps\' own encrypted DNS aside', (await page.textContent('#sources-empty')).includes('Apart from apps\' own encrypted DNS servers, nothing is blocked until you add one.'), await page.textContent('#sources-empty'));
 
         // Add a preset list; it downloads in the background.
         await page.selectOption('#preset', { label: 'HaGeZi Pro' });
