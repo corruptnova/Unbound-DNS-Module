@@ -29,6 +29,10 @@ export UNBOUND_MODDIR="$TMP/module" UNBOUND_DATA="$T" UNBOUND_USERDE="$TMP/userd
 cp -R "$REPO_DIR/module" "$TMP/module"; mkdir -p "$TMP/module/bin"
 AR="$TMP/module/bin/approute"
 assert_ok "approute builds without warnings" "$CC" -O2 -Wall -Wextra -Werror -o "$AR" "$REPO_DIR/src/approute.c"
+# As the NDK's compiler sees it, which warns where gcc does not.
+if command -v clang >/dev/null 2>&1; then
+    assert_ok "approute builds without warnings: clang" clang -Wall -Wextra -Werror -fsyntax-only "$REPO_DIR/src/approute.c"
+fi
 mkdir -p "$T/run" "$T/lists" "$T/log" "$TMP/w"
 for f in common settings lists localnames apps redirect daemon; do
     # shellcheck disable=SC1090

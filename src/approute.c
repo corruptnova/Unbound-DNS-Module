@@ -112,7 +112,7 @@ static int change(struct request *r)
         die("send");
     for (;;) {
         ssize_t n = recv(nl, buf, sizeof buf, 0);
-        int left = (int)n;
+        long long left = n;     /* wide enough for NLMSG_OK's unsigned lengths */
         struct nlmsghdr *h = (struct nlmsghdr *)(void *)buf;
 
         if (n < 0) {
@@ -212,7 +212,7 @@ static size_t rules(int family, struct rule **out)
         die("send");
     for (;;) {
         ssize_t got = recv(nl, buf, sizeof buf, 0);
-        int left = (int)got;
+        long long left = got;
         struct nlmsghdr *h = (struct nlmsghdr *)(void *)buf;
 
         if (got < 0) {
