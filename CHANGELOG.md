@@ -15,7 +15,6 @@ user; the how and why belong in the commit message.
 - Fix: `ctl.sh` run by hand with the manager's busybox (`busybox sh ctl.sh ...`) used Android's own awk, sed and the rest instead of busybox's.
 - Fix: on phones whose kernel can't redirect IPv6 DNS, apps could use encrypted DNS (DNS-over-TLS) over IPv6 to get around Unbound. It is blocked there too now.
 - Fix: if another app emptied the module's firewall rules but left them hooked in, DNS went around Unbound until the next restart. The module now notices and puts them back, as it does when they are removed.
-- Fix: after a restart of a phone with a screen lock, Wi-Fi login pages could fail to load: the module starts before the first unlock and missed the login app. It now finds it then too, and follows changes, such as a user added to the phone.
 - With "Fall back to the network's DNS" off, the WebUI no longer says "Protecting all DNS" while Unbound starts (lookups fail until it answers), says why IPv6 DNS is blocked, and the Network card's line says DNS is blocked.
 
 ## v1.26.3-r5
