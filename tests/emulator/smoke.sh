@@ -192,14 +192,16 @@ say "lookups from a real app's uid (apps, not root, are what users run)"
 # exactly as for that app (permission checks, socket owned by the app uid).
 # pm lists every package whose name contains this one, so match it whole.
 app_uid="$(sh_dev "pm list packages -U com.google.android.gms" | sed -n 's/^package:com\.google\.android\.gms uid:\([0-9]*\).*/\1/p' | head -n 1)"
+sh_dev "cp $MOD/bin/curl /data/local/tmp/ubcurl && chmod 0755 /data/local/tmp/ubcurl"
+# uid_lookup UID NAME: does NAME resolve for the app with that uid?
+uid_lookup() {
+    # curl exit 6 = could not resolve; anything else means the name resolved.
+    rc="$(sh_dev "su $1 /data/local/tmp/ubcurl -sS -m 10 -o /dev/null http://$2/ 2>&1; echo rc=\$?" | sed -n 's/^rc=//p')"
+    echo "     app uid $1 lookup $2: curl exit $rc"
+    [ -n "$rc" ] && [ "$rc" != 6 ]
+}
 if [ -n "$app_uid" ]; then
-    sh_dev "cp $MOD/bin/curl /data/local/tmp/ubcurl && chmod 0755 /data/local/tmp/ubcurl"
-    app_lookup() {
-        # curl exit 6 = could not resolve; anything else means the name resolved.
-        rc="$(sh_dev "su $app_uid /data/local/tmp/ubcurl -sS -m 10 -o /dev/null http://$1/ 2>&1; echo rc=\$?" | sed -n 's/^rc=//p')"
-        echo "     app uid $app_uid lookup $1: curl exit $rc"
-        [ -n "$rc" ] && [ "$rc" != 6 ]
-    }
+    app_lookup() { uid_lookup "$app_uid" "$1"; }
     q0="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
     wait_until 30 "app resolves www.example.com through Unbound" app_lookup www.example.com
     wait_until 30 "app resolves a CNAME (www.wikipedia.org)" app_lookup www.wikipedia.org
@@ -341,6 +343,30 @@ if [ -n "$app_uid" ]; then
     wait_until 20 "unblocked: rdap.iana.org resolves for the app" app_lookup rdap.iana.org
 else
     bad "no app uid found to test with"
+fi
+
+say "Wi-Fi login app (its lookups go to the network's own DNS server, past Unbound)"
+login_uid="$(sh_dev "$MOD/bin/approute list login" | head -n 1)"
+login_lookup() { uid_lookup "$login_uid" "$1"; }
+login_rules() {
+    sh_dev "ip rule | head -n 5; ip route show table 533754; ip route show table local | grep 198.18
+        iptables -t mangle -vnL UNBOUND_LOGIN; iptables -t nat -vnL UNBOUND_LOGIN; iptables -t nat -vnL UNBOUND_DNS" | sed 's/^/     /'
+}
+if [ -n "$login_uid" ]; then
+    [ "$login_uid" -ge 10000 ] && ok "a rule for the login app (uid $login_uid)" || bad "the login app's rule is for uid $login_uid"
+    ctl block-add '*.icann.org' >/dev/null
+    # A name Unbound blocks: only the network's server gives its address.
+    wait_until 15 "blocked for other apps (www.icann.org)" unresolvable www.icann.org
+    wait_until 15 "the login app resolves it" login_lookup www.icann.org || login_rules
+    # Android now has that answer for every app, so a name nobody asked for.
+    wait_until 10 "still blocked for other apps (lookup.icann.org)" unresolvable lookup.icann.org
+    for t in mangle nat; do
+        n="$(sh_dev "iptables -t $t -vnxL UNBOUND_LOGIN" | awk '$1 ~ /^[0-9]+$/ { n += $1 } END { print n + 0 }')"
+        [ "$n" -gt 0 ] && ok "$t UNBOUND_LOGIN: $n packets" || { bad "$t UNBOUND_LOGIN matched nothing"; login_rules; }
+    done
+    ctl block-remove icann.org >/dev/null
+else
+    bad "no rule for the login app: $(sh_dev "pm list packages -U captiveportallogin; ls -ld /data/user_de/0/*captiveportallogin")"
 fi
 
 say "blocked lookups"
@@ -561,6 +587,7 @@ redirect_active && ok "the redirect stays while Unbound is down" || bad "redirec
 # A real name, which the network's DNS would answer if the lookup leaked,
 # and which no earlier stage looked up, so Android has no answer cached.
 wait_until 60 "lookups fail instead of going to the network" unresolvable www.openbsd.org
+[ -z "$login_uid" ] || wait_until 15 "the Wi-Fi login app reaches the network's DNS all the same" login_lookup www.freebsd.org || login_rules
 redirect_active && ok "the redirect is still there after the lookup" || bad "redirect removed after the lookup"
 n="$(fc_kept)"; [ "$n" = 1 ] && ok "the kept redirect is logged once for the outage" || bad "the kept redirect logged $n times for one outage"
 wait_until 10 "module list says DNS is blocked" desc_has "DNS is blocked until Unbound runs (falling back is off)"

@@ -561,8 +561,8 @@ redirect_settled() {
 # Unbound can run and still answer SERVFAIL to everything it has not
 # cached: on a network that lets DNS through to its own servers only (some
 # hotel, school and office Wi-Fi), one that blocks DNS-over-TLS, or with a
-# clock so wrong that DNSSEC and TLS fail. Android still calls the network
-# working, as its own checks are exempt from the redirect.
+# clock so wrong that DNSSEC and TLS fail. Android need not notice: its own
+# check asks Unbound too, which may still have the answer in its cache.
 #
 # While the redirect is on, the supervisor reads Unbound's counters every
 # UNBOUND_HEALTH seconds (60; one unbound-control call). When most lookups
@@ -1111,7 +1111,8 @@ fail_closed() {
 # rules that something else removed put back (the IPv4 jump on each pass,
 # everything on maintenance passes); IPv6 as NETWORK_FALLBACK says now. Then
 # the apps left out of the blocking, on maintenance passes (one installed
-# again has a new uid) and when one was chosen or taken back (ctl.sh app-add).
+# again has a new uid) and when one was chosen or taken back (ctl.sh app-add);
+# the Wi-Fi login app's rules on maintenance passes and after a repair.
 redirect_tick() {
     _scope=dns; [ "$_maint" = 1 ] && _scope=all
     _rt_a="$_maint"
@@ -1129,6 +1130,7 @@ redirect_tick() {
     if [ "$_rt_a" = 1 ] || [ -e "$RUN/apps.changed" ]; then
         rm -f "$RUN/apps.changed"           # before the list is read
         apps_sync
+        [ "$_rt_a" = 0 ] || login_sync
     fi
 }
 
@@ -1182,7 +1184,7 @@ daemon_main() {
     trap '' USR1
     trap 'trap "" TERM INT; exec sh "$MODDIR/ctl.sh" daemon-exit' TERM INT
     echo $$ > "$RUN/daemon.pid"
-    rm -f "$RUN/stop" "$RUN/wake" "$RUN/daemon.sleep" "$RUN/daemon.watch" "$RUN/apps.kernel" "$RUN/apps.old"
+    rm -f "$RUN/stop" "$RUN/wake" "$RUN/daemon.sleep" "$RUN/daemon.watch" "$RUN/apps.kernel" "$RUN/apps.old" "$RUN/login.failed"
     _in_daemon=1
     log "daemon: started ($(module_version), unbound $(unbound_version))"
     _ms_shown="Starting"; _ms_res=""

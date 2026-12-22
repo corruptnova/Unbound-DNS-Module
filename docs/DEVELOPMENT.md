@@ -20,7 +20,7 @@ What goes into the zip:
   user owns without following links, empties folders by file descriptor,
   and sends the health check's DNS probe;
 - **approute** (`src/approute.c`), a small helper that sets the routing
-  rules for "Apps without blocking".
+  rules for "Apps without blocking" and the Wi-Fi login app.
 
 Every source tarball must carry a good release signature from its project's
 key in `keys/` (see `keys/README.md`) and match the sha256 pinned in
@@ -118,9 +118,14 @@ redirect every UDP and TCP query to port 53 to Unbound on 127.0.0.1:5335
 (and [::1]:5335). Outgoing port 853 (DNS-over-TLS and QUIC) is rejected,
 for IPv6 also where the kernel has no IPv6 NAT (it is a filter-table rule),
 and Private DNS is turned off, so nothing quietly bypasses it. Exempt:
-Unbound itself, Android's network stack, the captive portal login app, and
-the single question `ipv4only.arpa` that Android asks to start 464XLAT on
-IPv6-only networks. The redirect exists only while Unbound answers. Rules
+Unbound itself, the single question `ipv4only.arpa` that Android asks to
+start 464XLAT on IPv6-only networks, and Android's Wi-Fi login app (below).
+The rules also let past the sockets that Android's network stack and the
+login app open themselves, by uid; their ordinary lookups are sent by
+Android's resolver, whose sockets that match does not see (below). So
+Android's check whether a network works asks Unbound: past it, Android could
+stay on a Wi-Fi on which Unbound cannot resolve instead of moving to mobile
+data. The redirect exists only while Unbound answers. Rules
 another app removes are put back: the IPv4 redirect at each pass, the rest
 at maintenance passes. A chain emptied with its jump left in place counts as
 removed, as it would let everything through (`_in_place` in `redirect.sh`,
@@ -185,6 +190,34 @@ them.
 
 `test_apps_kernel.sh` checks all this on a real kernel, in a network
 namespace, with sockets opened and handed over as netd does.
+
+**Wi-Fi login pages** (`lib/login.sh`, `src/approute.c`). Often only the
+Wi-Fi's own DNS server knows the page to sign in on, so the login app's
+lookups go past Unbound, to the server Android asks on the network it asks
+on; IPv4 servers only. As above, a routing rule per uid (priority 5336,
+table 533754) has them sent from an address of ours, 198.18.53.53. It has to
+be one that may leave the phone, so not from 127.0.0.0/8: `approute` makes
+it local with a route in the `local` table, and no interface shows it. Then:
+
+- mangle `UNBOUND_LOGIN`, from OUTPUT, sets mark bit 21 on what comes from
+  there and was opened by root (netd) or the login app, or has no socket any
+  more (a connection's last packets; without them the server keeps it open).
+  When a packet's mark changes the kernel routes it again, by the rest of
+  the mark, with which netd chose the network. Our rule does not match then,
+  as it goes by a port, which this second look does not have. netd leaves
+  bits 21 to 30 alone.
+- nat `UNBOUND_DNS` returns what has the address and the bit, before the
+  redirect. An app may use the address but cannot set a mark, so it ends at
+  Unbound; so does the login app when the marking rules are lost.
+- nat `UNBOUND_LOGIN`, from POSTROUTING, gives it the network's own address.
+
+They go in after the redirect, the routing rules last, and out before it, the
+routing rules first. `login_sync` looks at them on maintenance passes and
+after a repair, and `redirect_apply` rebuilds them. Where the kernel cannot do
+it the login app stays on Unbound, as every app: its page then loads once
+the network DNS fallback starts, or never with falling back off.
+`test_login_kernel.sh` (a real kernel, two networks chosen by mark, each with
+its own server) and `test_ctl_login.sh` (the supervisor) test it.
 
 **Backup and restore.** `lib/backup.sh`. One text file in Download (its
 format is in `docs/superpowers/specs/2026-12-22-backup-restore-design.md`).

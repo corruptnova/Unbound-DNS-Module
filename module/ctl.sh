@@ -27,6 +27,7 @@ UNBOUND_MODDIR="${UNBOUND_MODDIR:-$(cd "${0%/*}" && pwd)}"
 . "$LIB_DIR/lists.sh"
 . "$LIB_DIR/trust.sh"
 . "$LIB_DIR/apps.sh"
+. "$LIB_DIR/login.sh"
 . "$LIB_DIR/redirect.sh"
 . "$LIB_DIR/settings.sh"
 . "$LIB_DIR/daemon.sh"
@@ -674,6 +675,10 @@ cmd_diag() {
         echo "apps without blocking: $(grep -c . "$APPS") (uids: $(app_uids | tr '\n' ' '))"
         for _f in 4 6; do echo "their rules, IPv$_f: $("$BIN/approute" list "$_f" 2>&1 | tr '\n' ' ')"; done
     fi
+    echo "Wi-Fi login app (uids): $(login_app_uids | tr '\n' ' ')"
+    echo "its rules: $("$BIN/approute" list login 2>&1 | tr '\n' ' ')"
+    # Not null, 0 or -1: Android may open the page in the browser (login.sh).
+    echo "sign-in pages in the browser: $(device_config get captive_portal_login captive_portal_custom_tabs 2>/dev/null)"
     _sec "listening sockets (port $UB_PORT)"
     _hex="$(printf '%04X' "$UB_PORT")"
     for _f in /proc/net/udp /proc/net/udp6 /proc/net/tcp /proc/net/tcp6; do
@@ -686,6 +691,10 @@ cmd_diag() {
         "$_i" -w -t nat -L "$NAT_CHAIN" -v -n 2>&1
         echo "-- $_i filter $DOT_CHAIN"
         "$_i" -w -L "$DOT_CHAIN" -v -n 2>&1
+    done
+    for _t in mangle nat; do
+        echo "-- iptables $_t $LOGIN_CHAIN"
+        iptables -w -t "$_t" -L "$LOGIN_CHAIN" -v -n 2>&1
     done
     echo "-- ip6tables filter $V6_CHAIN"
     ip6tables -w -L "$V6_CHAIN" -v -n 2>&1

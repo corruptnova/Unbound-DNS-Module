@@ -32,7 +32,7 @@ X
 # --- none chosen: nothing changes ---------------------------------------------------
 UNBOUND_MAINT=600 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present || fail "apps: setup: redirect up"; passes
-grep -q '^approute' "$STUB_STATE/calls.log" && fail "apps: nothing even asked of the kernel without apps" || pass
+grep -q '^approute set [46]' "$STUB_STATE/calls.log" && fail "apps: no rule even tried without apps" || pass
 assert_contains "apps: none in settings" '"apps":0' "$(ctl settings)"
 _before="$(cat "$R4")"
 

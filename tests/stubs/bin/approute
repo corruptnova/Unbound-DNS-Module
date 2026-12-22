@@ -1,7 +1,8 @@
 #!/bin/sh
 # Test stand-in for approute (src/approute.c, tested on a real kernel in
-# test_apps_kernel.sh): keeps each family's uids in $STUB_STATE/approute.4 and
-# .6. $STUB_STATE/approute.old: a kernel that cannot do it.
+# test_apps_kernel.sh and test_login_kernel.sh): keeps each kind's uids in
+# $STUB_STATE/approute.4, .6 and .login. $STUB_STATE/approute.old: a kernel
+# that cannot do it.
 echo "approute $*" >> "$STUB_STATE/calls.log"
 f="$STUB_STATE/approute.${2:-}"
 case "$1" in
