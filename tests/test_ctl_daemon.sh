@@ -204,10 +204,18 @@ unset UNBOUND_NOTIFY_AFTER
 
 # --- daemon: kernel without IPv6 NAT ---------------------------------------------
 touch "$STUB_STATE/ip6tables.nonat"
+# The DNS-over-TLS block is a filter-table rule, which needs no NAT: IPv6
+# port 853 is blocked here all the same, or apps would get past Unbound.
+v6_dot_present() { grep -qx -- '-j UNBOUND_DOT' "$STUB_STATE/ip6tables/filter/OUTPUT" 2>/dev/null \
+    && grep -q -- '--dport 853 -j REJECT' "$STUB_STATE/ip6tables/filter/UNBOUND_DOT" 2>/dev/null; }
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present && pass || fail "ipv4 redirect without ipv6 nat"
 assert_contains "status ipv6 unsupported" '"ipv6":"unsupported"' "$(ctl status)"
+v6_dot_present && pass || fail "no ipv6 nat: IPv6 DNS-over-TLS blocked all the same"
+assert_eq "no ipv6 nat: packets without a socket let through the IPv6 DNS-over-TLS block" ok \
+    "$(socketless_ok "$STUB_STATE/ip6tables/filter/UNBOUND_DOT")"
 ctl stop >/dev/null
+v6_dot_present && fail "no ipv6 nat: Stop removes the IPv6 DNS-over-TLS block" || pass
 
 # With falling back off the IPv6 DNS is rejected instead. Maintenance passes
 # (every 2 s here) are where the IPv6 rules are checked and put back.
@@ -231,6 +239,10 @@ assert_eq "fail closed: NAT64 discovery exempt from the IPv6 reject, after the u
 assert_contains "diag: the IPv6 reject chain" "-- ip6tables filter UNBOUND_DNS6" "$(ctl diag)"
 rm -f "$STUB_STATE/ip6tables/filter/UNBOUND_DNS6"; : > "$STUB_STATE/ip6tables/filter/OUTPUT"   # another app flushed them
 wait_for 10 v6_block_present && pass || fail "fail closed: the IPv6 reject put back"
+wait_for 10 v6_dot_present && pass || fail "no ipv6 nat: the IPv6 DNS-over-TLS block put back"
+# Emptied, its jump left in place: refilled too.
+ip6tables -w -F UNBOUND_DNS6
+wait_for 10 v6_block_present && pass || fail "fail closed: the emptied IPv6 reject refilled"
 # While Unbound is down the reject stays, and is put back, as the redirect
 # is; so it is from the supervisor's start while Unbound cannot start.
 echo 1000 > "$STUB_STATE/start-fails"; kill "$(cat "$D/run/unbound.pid")"
@@ -248,6 +260,7 @@ wait_for 20 eval 'ctl status | grep -q "\"running\":true"' || fail "fail closed,
 ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
 wait_for 10 eval '! v6_block_present' && pass || fail "falling back on: IPv6 DNS not rejected"
 wait_for 10 eval 'ctl status | grep -q "\"ipv6\":\"unsupported\""' && pass || fail "falling back on: ipv6 unsupported again"
+v6_dot_present && pass || fail "falling back on: IPv6 DNS-over-TLS still blocked"
 # Without the string match the reject is built all the same, without the
 # NAT64 exemption.
 touch "$STUB_STATE/ip6tables.nostring"
@@ -271,7 +284,7 @@ ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
 wait_for 10 new_log_has "could not reject IPv6 DNS" || fail "v6 reject fails: logged"
 _m="$(calls_mark)"; sleep 7
 assert_eq "v6 reject fails: logged once over several passes" 1 "$(new_log_count 'could not reject IPv6 DNS')"
-[ "$(calls_after "$_m" | grep -c '^ip6tables .*-N')" -le 4 ] && pass || fail "v6 reject fails: not retried on every pass"
+[ "$(calls_after "$_m" | grep -c '^ip6tables .*-N UNBOUND_DNS6')" -le 4 ] && pass || fail "v6 reject fails: not retried on every pass"
 rm -f "$STUB_STATE/ip6tables.nofilter"
 wait_for 10 v6_block_present && pass || fail "v6 reject fails: built once the cause is gone"
 ctl settings-apply NETWORK_FALLBACK=1 >/dev/null

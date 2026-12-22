@@ -250,7 +250,12 @@ network_json() {
     _nw_check_v=""; [ -s "$NETCHECK" ] && [ "$_nw_check_net" = "$_nd_net" ] && _nw_check_v="$(_nc_get verdict)"
     # The one line: the first that applies.
     _nw_lv=ok
+    # Falling back off (fail_closed overwrites $_sv): the redirect stays while
+    # Unbound is down or starting, and lookups fail.
     if [ "$_nw_now" = down ]; then _nw_lv=bad; _nw_msg="Unbound is not running"
+        fail_closed && redirect_active && _nw_msg="DNS blocked: Unbound is not running"
+    elif [ -e "$RUN/blocklist.starting" ] && fail_closed && redirect_active; then
+        _nw_lv=warn; _nw_msg="DNS blocked: Unbound is starting"
     elif [ "$_nw_type" = "No network" ]; then _nw_lv=warn; _nw_msg="no network"
     elif [ "$_nw_captive" = 1 ]; then _nw_lv=warn; _nw_msg="sign in to this network"
     elif [ "$_nw_now" = held ]; then _nw_lv=bad; _nw_msg="not blocking: Unbound cannot resolve here"

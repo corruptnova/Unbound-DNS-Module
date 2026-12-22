@@ -54,6 +54,11 @@ function renderStatus(s) {
       text.textContent = s.daemon ? 'Starting… / not running' : 'Not running';
       $('status-sub').textContent = 'Apps use the network\'s DNS while Unbound is down.';
     }
+  } else if (s.starting && s.redirect_active && s.redirect_enabled && s.network_fallback === false) {
+    // Falling back is off: the redirect is there before Unbound answers.
+    dot.className = 'dot warn';
+    text.textContent = 'Starting';
+    $('status-sub').textContent = 'Unbound is starting. Falling back to the network\'s DNS is off, so lookups fail until it answers.';
   } else if (s.health_error && s.redirect_enabled) {
     // Still blocking through the network's DNS servers (amber), or not
     // blocking at all (red): held off, or DNS failing with falling back off.
@@ -110,6 +115,8 @@ function renderStatus(s) {
     w.push(['warn', 'Private DNS is on in Android settings, so DNS bypasses Unbound. Set it to Off.']);
   if (s.redirect_active && s.ipv6 === 'unsupported')
     w.push(['warn', 'This kernel cannot redirect IPv6 DNS, so IPv6 DNS servers are used directly.']);
+  if (s.redirect_active && s.ipv6 === 'blocked')
+    w.push(['warn', 'This kernel cannot redirect IPv6 DNS, and falling back to the network\'s DNS is off, so IPv6 DNS is blocked. Apps use IPv4 DNS servers; on an IPv6-only network, lookups fail.']);
   if (s.custom_refused)
     w.push(['warn', `Your custom.conf is not used: it sets ${s.custom_refused.split(' ').join(', ')}, which the module keeps to hold Unbound chrooted, unprivileged and on this phone only. Remove those lines in Settings → Advanced.`]);
   if (s.blocklist_error) w.push(['bad', s.blocklist_error]);

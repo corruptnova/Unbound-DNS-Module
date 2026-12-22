@@ -328,9 +328,10 @@ dot="$(sh_dev "cat /proc/net/tcp /proc/net/tcp6" | awk '$3 ~ /:0355$/ && $8 == 3
 # The kernel's last packets of a closed connection have no socket and pass
 # the port-853 block; else the server sends again and wakes the phone.
 for _f in iptables ip6tables; do
-    # Only where the module built it: no IPv6 NAT, no IPv6 DNS-over-TLS block.
-    if ! sh_dev "test -f /data/adb/unbound/run/dot.$_f"; then
-        echo "note: no $_f DNS-over-TLS block on this kernel; not checked"
+    # Built for both families, also without IPv6 NAT (as on this emulator):
+    # it is a filter-table rule.
+    if ! sh_dev "test -f /data/adb/unbound/run/dot.$_f && $_f -w -C OUTPUT -j UNBOUND_DOT && echo yes" | grep -q yes; then
+        bad "$_f: no DNS-over-TLS block"
         continue
     fi
     _s="$(sh_dev "$_f -w -S UNBOUND_DOT 2>&1")"

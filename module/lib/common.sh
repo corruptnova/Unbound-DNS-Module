@@ -5,6 +5,9 @@ MODDIR="${UNBOUND_MODDIR:-/data/adb/modules/unbound-dns}"
 DATA="${UNBOUND_DATA:-/data/adb/unbound}"
 APPDATA="${UNBOUND_APPDATA:-/data/data}"
 USERDATA="${UNBOUND_USERDATA:-/data/user}"      # every user's apps: USERDATA/N/PKG
+# Their device-encrypted folders, there before the first unlock (the names
+# above are encrypted until then): USERDE/N/PKG.
+USERDE="${UNBOUND_USERDE:-/data/user_de}"
 BIN="$MODDIR/bin"
 LIB_DIR="$MODDIR/lib"
 

@@ -44,6 +44,14 @@ assert_eq "other app's nat chain untouched" "-p udp --dport 53 -j RETURN" "$(cat
 assert_eq "other app's filter chain untouched" "-m owner --uid-owner 10099 -j DROP" "$(cat "$STUB_STATE/iptables/filter/fw_app")"
 grep -qx -- '-j fw_app' "$STUB_STATE/iptables/filter/OUTPUT" && pass || fail "other app's jump kept"
 grep -qx -- '-j FW_APP' "$STUB_STATE/iptables/nat/OUTPUT" && pass || fail "other app's nat jump kept"
+# A chain another app emptied, its jump left in place, lets DNS past
+# Unbound as a removed jump does: refilled at the next poll too.
+log_mark="$(wc -l < "$D/log/module.log")"
+iptables -w -t nat -F UNBOUND_DNS
+wait_for 4 grep -q -- '-j REDIRECT' "$STUB_STATE/iptables/nat/UNBOUND_DNS" && pass \
+    || fail "emptied nat chain refilled at the next poll"
+wait_for 4 new_log_has "redirect: put back our rules that were removed: iptables/UNBOUND_DNS" && pass \
+    || fail "emptied nat chain: refill logged"
 
 # The rest (IPv6, DoT block) only at maintenance.
 ip6tables -w -t nat -D OUTPUT -j UNBOUND_DNS
@@ -64,6 +72,14 @@ iptables -w -D OUTPUT -j UNBOUND_DOT
 wait_for 6 v6_jump_present && pass || fail "ipv6 jump restored at maintenance"
 wait_for 6 dot_jump_present && pass || fail "dot jump restored at maintenance"
 calls_since "$_m" | grep -q -- '^iptables .*-t nat -F UNBOUND_DNS' && fail "ipv4 nat rebuilt although intact" || pass
+# Emptied, their jumps left in place: refilled at maintenance.
+ip6tables -w -t nat -F UNBOUND_DNS; iptables -w -F UNBOUND_DOT; ip6tables -w -F UNBOUND_DOT
+wait_for 6 grep -q -- '-j REDIRECT' "$STUB_STATE/ip6tables/nat/UNBOUND_DNS" && pass \
+    || fail "emptied ipv6 nat chain refilled at maintenance"
+wait_for 6 grep -q -- '--dport 853 -j REJECT' "$STUB_STATE/iptables/filter/UNBOUND_DOT" && pass \
+    || fail "emptied ipv4 dot chain refilled at maintenance"
+wait_for 6 grep -q -- '--dport 853 -j REJECT' "$STUB_STATE/ip6tables/filter/UNBOUND_DOT" && pass \
+    || fail "emptied ipv6 dot chain refilled at maintenance"
 ctl stop >/dev/null
 wait_for 10 daemon_gone
 
@@ -74,6 +90,9 @@ wait_for 10 jump_present
 sleep 1
 iptables -w -t nat -D OUTPUT -j UNBOUND_DNS
 wait_for 4 jump_present && pass || fail "nat jump restored without iptables-save"
+iptables -w -t nat -F UNBOUND_DNS
+wait_for 4 grep -q -- '-j REDIRECT' "$STUB_STATE/iptables/nat/UNBOUND_DNS" && pass \
+    || fail "emptied nat chain refilled without iptables-save"
 assert_contains "status without iptables-save" '"redirect_active":true' "$(ctl status)"
 ctl stop >/dev/null
 wait_for 10 daemon_gone
@@ -152,6 +171,38 @@ rapply
 calls_after "$_m" | grep -q -- '-t nat -F UNBOUND_DNS$' && pass || fail "rebuild without a listing: flushed"
 assert_eq "rebuild without a listing: the new rules only" "$_want" "$(our_rules)"
 rm -f "$STUB_STATE/iptables.nolist"; rremove
+
+# --- the Wi-Fi login app: exempt before the first unlock, and followed -------------
+# At boot the supervisor starts before the phone is first unlocked, while the
+# names in /data/data and /data/user/N are still encrypted: the app's uid is
+# read from its device-encrypted folder (/data/user_de/N/PKG), there from
+# the start. A maintenance pass rebuilds our rules when the uids change
+# (another user added or removed, the app installed later), with no moment
+# in which a chain is empty.
+_lpkg=com.google.android.captiveportallogin
+mkdir -p "$TMP/userde/0/$_lpkg" "$TMP/locked"; chown 10123 "$TMP/userde/0/$_lpkg"
+UNBOUND_APPDATA="$TMP/locked" UNBOUND_USERDATA="$TMP/locked" UNBOUND_MAINT=2 \
+    sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present || fail "login app: setup: redirect up"
+assert_contains "login app exempt before the first unlock" "--uid-owner 10123 -j RETURN" \
+    "$(cat "$STUB_STATE/iptables/nat/UNBOUND_DNS")"
+log_mark="$(wc -l < "$D/log/module.log")"; _live="$(live_jumps)"; _m="$(calls_mark)"
+mkdir -p "$TMP/userde/11/$_lpkg"; chown 1110123 "$TMP/userde/11/$_lpkg"     # a user added
+# Logged once every rule is rebuilt.
+wait_for 10 new_log_has 'redirect: rebuilt, as the apps it lets past changed' && pass \
+    || fail "login app: rebuilt at a maintenance pass, and logged"
+for _c in iptables/nat/UNBOUND_DNS ip6tables/nat/UNBOUND_DNS iptables/filter/UNBOUND_DOT ip6tables/filter/UNBOUND_DOT; do
+    grep -q -- '--uid-owner 1110123 -j RETURN' "$STUB_STATE/$_c" && pass || fail "login app: a new user's copy exempt in $_c"
+done
+assert_eq "login app: no chain emptied while its jump was live" "" "$(flushed_live "$_m" "$_live")"
+# Once: the next maintenance passes leave the rules alone.
+sleep 1; _m="$(calls_mark)"; sleep 5
+calls_after "$_m" | grep -q -- '-A UNBOUND_DNS ' && fail "login app: rebuilt again although nothing changed" || pass
+rm -rf "$TMP/userde/11"                                                       # the user removed
+wait_for 10 eval '! grep -q 1110123 "$STUB_STATE/iptables/nat/UNBOUND_DNS"' && pass \
+    || fail "login app: a removed user's uid dropped at a maintenance pass"
+ctl stop >/dev/null; wait_for 10 daemon_gone
+rm -rf "$TMP/userde" "$TMP/locked"
 
 # --- hot install: the new version's supervisor takes over ------------------------
 dpid() { cat "$D/run/daemon.pid" 2>/dev/null; }

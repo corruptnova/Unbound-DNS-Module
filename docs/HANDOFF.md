@@ -32,8 +32,8 @@ works; this file is about where things stand.
 - **Branches:** on the remote, `claude/settings-lock-test-logs` (PR #32),
   `claude/minor-items` (PR #37) and `claude/affectionate-mccarthy-vhps8n`
   (PRs #34, #38 to #44) are fully merged;
-  `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33 and #35) holds item
-  56, in its own PR.
+  `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33, #35 and #45) holds
+  items 57 to 59, in PR #46.
 - No scheduled tasks are left running.
 
 ## What was done
@@ -456,6 +456,46 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     `ASH_STANDALONE=1`. `test_ctl_daemon.sh` starts a supervisor with the
     busybox and without the variable and checks that it switched (the
     variable in `/proc/PID/environ`); it fails without the change.
+57. **IPv6 DoT block without IPv6 NAT, and emptied chains** (picked by the
+    owner from a list of ideas, 2026-12-21). Where the kernel had no IPv6
+    NAT, `_v6_none` deleted every IPv6 chain, the DoT block too, and never
+    built it again, so apps could reach port 853 over IPv6 past Unbound
+    (the emulator, and item 52, showed it). The block is a filter-table
+    rule: it is now built there too, and put back like the others. And the
+    check for rules another app removed looked only at our jumps: a chain
+    emptied with its jump left in place (`iptables -F UNBOUND_DNS`) let
+    everything through until the next restart. `_in_place` also wants a
+    rule in the chain, from the same `iptables-save` read (no extra process
+    on a pass; with no `iptables-save`, `-S CHAIN`); the repair refills
+    such a chain without an empty moment. `test_ctl_lifecycle.sh` empties
+    each of our chains (with and without `iptables-save`) and
+    `test_ctl_daemon.sh` checks the IPv6 DoT block without IPv6 NAT (built,
+    put back, kept across a switch change, removed by Stop); each new check
+    fails without the change. The emulator now requires the IPv6 DoT block.
+58. **The Wi-Fi login app exempt after a reboot** (from the same list; in
+    PR #46 with item 57). Its uid was read from `/data/data/PKG` and
+    `/data/user/N/PKG`, once, when the redirect was set up. At boot the
+    supervisor starts before the first unlock, while those names are
+    encrypted (file-based encryption), so on a phone with a screen lock the
+    app was likely not exempt until the redirect was next rebuilt (with
+    fail closed, maybe days): a Wi-Fi login page could not load. The uid is
+    now read first from `/data/user_de/N/PKG` (device-encrypted, there from
+    boot), and a maintenance pass rebuilds the rules when the exempt uids
+    change (a user added or removed, the app installed later), against
+    `run/exempt.uids`; the rebuild is `redirect_apply` over the rules in
+    place (no empty moment), logged once. An app update keeps its uid.
+    `test_ctl_lifecycle.sh` starts a supervisor with only the
+    device-encrypted folder, adds and removes a user's copy, and checks
+    every chain, no empty moment and no second rebuild.
+59. **Fail-closed wording in the WebUI** (from the same list; in PR #46).
+    With falling back off: while Unbound starts, the status card says
+    "Starting" (amber; lookups fail until it answers), not "Protecting all
+    DNS": `ctl status` has `"starting"` (Unbound runs, `run/blocklist.starting`
+    is there). A notice says why the IPv6 tile reads "Blocked". The Network
+    card's folded line says "DNS blocked: Unbound is not running" or "...
+    is starting" (`netcheck.sh`). With falling back on, every text is as
+    before. The WebUI test runs a real slow start (`start-delay`) with
+    falling back off; each new check failed on the old code.
 
 ## What is left
 
@@ -570,11 +610,9 @@ as new:
   gap.
 - Fail closed on an IPv6-only network whose kernel has no IPv6 NAT: no DNS
   at all (the design accepted it); NAT64 discovery still passes.
-- Fail closed, texts: the WebUI says "Protecting all DNS" while Unbound
-  starts (lookups fail meanwhile), shows "Blocked" on the IPv6 tile with
-  no notice, and the Network card's folded line says "Unbound is not
-  running" while DNS is blocked. The "kept" log line comes after each
-  failed start's own "redirect: on" (still once per outage).
+- Fail closed, the log: the "kept" line comes after each failed start's
+  own "redirect: on" (still once per outage). The WebUI's texts were put
+  right in item 59.
 - A fail-closed takeover waits 10 s for the new supervisor's start-up
   cleanup, then removes `run/takeover`; on a phone slower than that, the
   cleanup would drop the kept redirect for a moment. A stale marker is

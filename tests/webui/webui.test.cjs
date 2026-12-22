@@ -321,12 +321,37 @@ function check(name, ok, detail = '') {
         check('fail closed: Network card says DNS is blocked', true);
         await page.click('#net-details summary');
         check('fail closed: IPv6 tile reads Blocked', /IPv6 DNS\s*Blocked/.test(await page.textContent('#stats')), await page.textContent('#stats'));
+        check('fail closed: a notice says why IPv6 DNS is blocked', (await page.textContent('#warnings')).includes('so IPv6 DNS is blocked'), await page.textContent('#warnings'));
+        check('fail closed: the Network card\'s line says DNS is blocked', await page.waitForFunction(
+          () => document.getElementById('net-line').textContent.endsWith('DNS blocked: Unbound is not running'), null, { timeout: 6000 },
+        ).then(() => true, () => false), await page.textContent('#net-line'));
+        // A start with falling back still off: the redirect is there before
+        // Unbound answers, so lookups fail meanwhile. Not "Protecting".
+        fs.rmSync(path.join(STATE, 'start-fails'), { force: true });
+        fs.writeFileSync(path.join(STATE, 'start-delay'), '10\n');
+        await run('sh /data/adb/modules/unbound-dns/ctl.sh restart');
+        check('fail closed: a start says so, not "Protecting all DNS"', await page.waitForFunction(
+          () => document.getElementById('status-text').textContent === 'Starting', null, { timeout: 8000 },
+        ).then(() => true, () => false), await page.textContent('#status-text'));
+        check('fail closed: a start: lookups fail until it answers', (await page.textContent('#status-sub')).includes('lookups fail until it answers'), await page.textContent('#status-sub'));
+        check('fail closed: a start: the Network card\'s line', await page.waitForFunction(
+          () => document.getElementById('net-line').textContent.endsWith('DNS blocked: Unbound is starting'), null, { timeout: 6000 },
+        ).then(() => true, () => false), await page.textContent('#net-line'));
+        await page.waitForFunction(() => document.getElementById('status-text').textContent === 'Protecting all DNS', null, { timeout: 30000 });
+        check('fail closed: protecting once Unbound answers', true);
+        fs.rmSync(path.join(STATE, 'start-delay'), { force: true });
         await run('sh /data/adb/modules/unbound-dns/ctl.sh settings-apply NETWORK_FALLBACK=1');
         fs.rmSync(path.join(STATE, 'start-fails'), { force: true });
         fs.rmSync(path.join(STATE, 'ip6tables.nonat'), { force: true });
+        // The page already says "Protecting all DNS": wait for the restarted
+        // Unbound itself (a new pid), then for the page.
+        const pidFile = path.join(env.UNBOUND_DATA, 'run/unbound.pid');
+        const readPid = () => { try { return fs.readFileSync(pidFile, 'utf8').trim(); } catch { return ''; } };
+        const pidBefore = readPid();
         await run('sh /data/adb/modules/unbound-dns/ctl.sh restart');
+        for (let t = 0; t < 400 && [ '', pidBefore ].includes(readPid()); t++) await new Promise((r) => setTimeout(r, 100));
         await page.waitForFunction(() => document.getElementById('status-text').textContent === 'Protecting all DNS', null, { timeout: 40000 });
-        check('fail closed: protecting again after restoring', true);
+        check('fail closed: protecting again after restoring', ![ '', pidBefore ].includes(readPid()), readPid());
 
         // Falling back on, Unbound down and its redirect still there (until
         // the supervisor's next pass, or left by a supervisor that died): the
