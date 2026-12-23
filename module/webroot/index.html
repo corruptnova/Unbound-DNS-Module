@@ -8,131 +8,405 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <!-- Every page is a section here; nav.js shows the one named after "#". -->
   <header class="top-bar">
-    <div class="title">
-      <h1>Unbound DNS</h1>
-      <span class="supporting" id="module-version"></span>
-    </div>
-    <a class="icon-btn" href="blocked.html" id="blocked-link" aria-label="Blocked lookups" title="Blocked lookups"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zM4 12c0-4.42 3.58-8 8-8 1.85 0 3.55.63 4.9 1.69L5.69 16.9C4.63 15.55 4 13.85 4 12zm8 8c-1.85 0-3.55-.63-4.9-1.69L18.31 7.1C19.37 8.45 20 10.15 20 12c0 4.42-3.58 8-8 8z"/></svg></a>
-    <a class="icon-btn" href="settings.html" id="settings-link" aria-label="Settings" title="Settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg></a>
+    <button type="button" class="icon-btn" id="back-link" aria-label="Back" title="Back" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg></button>
+    <h1 id="page-title" tabindex="-1">Unbound DNS</h1>
   </header>
 
   <main>
-    <section class="card" id="status-card" aria-labelledby="status-title">
-      <div class="row">
-        <h2 id="status-title" class="status-line">
-          <span class="dot" id="status-dot" aria-hidden="true"></span>
-          <span id="status-text">Loading…</span>
-        </h2>
-        <button type="button" class="btn" id="redirect-btn" disabled>…</button>
-      </div>
-      <p class="muted small" id="status-sub"></p>
-      <dl class="stats" id="stats"></dl>
-      <p class="muted small stats-since"><span id="stats-since"></span> <span id="stats-reset-slot"></span></p>
-      <div class="row gap wrap">
-        <button type="button" class="btn" id="cache-btn" disabled>Clear DNS cache</button>
-      </div>
+    <div id="apply-error" class="notice bad" role="alert" hidden></div>
+
+    <section class="page" data-page="home" data-title="Unbound DNS" hidden>
+      <section class="card" id="status-card" aria-label="Status">
+        <div class="row">
+          <h2 class="status-line"><span class="dot" id="status-dot" aria-hidden="true"></span><span id="status-text">Loading…</span></h2>
+          <label class="switch"><input type="checkbox" id="redirect-switch" aria-label="Send every app's DNS to Unbound" disabled><span></span></label>
+        </div>
+        <p class="small" id="status-sub"></p>
+        <div class="nums">
+          <a href="#activity/numbers"><b id="num-queries">—</b>lookups</a>
+          <a href="#activity"><b id="num-blocked">—</b>blocked</a>
+          <a href="#activity/numbers"><b id="num-cache">—</b>from cache</a>
+        </div>
+      </section>
       <div id="warnings"></div>
+      <section class="rows" aria-label="Network">
+        <a class="nav-row" href="#home/network" id="net-link"><span class="dot" id="net-dot" aria-hidden="true"></span><span class="grow"><span id="net-line">Network</span><span class="sub" id="net-asks"></span></span><svg class="icon next" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg></a>
+      </section>
+      <section id="recent" aria-labelledby="recent-title" hidden>
+        <h2 class="group" id="recent-title">Recently blocked</h2>
+        <div class="rows">
+          <ul class="items" id="recent-list"></ul>
+          <a class="action-row" href="#activity">See all</a>
+        </div>
+      </section>
     </section>
 
-    <section class="card" id="net-card" aria-labelledby="net-title">
-      <details id="net-details">
-        <summary><h2 id="net-title" class="status-line"><span class="dot" id="net-dot" aria-hidden="true"></span><span id="net-line">Network</span></h2></summary>
+    <section class="page" data-page="home/network" data-title="This network" hidden>
+      <section class="card" aria-label="Connection">
         <dl class="kv" id="net-kv"></dl>
         <div id="net-notes"></div>
-        <div class="net-check" id="net-check">
-          <div class="row">
-            <span class="item-title">Encrypted DNS check</span>
-            <button type="button" class="btn text" id="net-check-btn">Check now</button>
-          </div>
-          <p class="muted small">It tries your encrypted DNS servers, and also contacts 1.1.1.1 (Cloudflare) to read the time and check the phone's clock.</p>
+      </section>
+      <section id="net-check" aria-labelledby="net-check-title">
+        <h2 class="group" id="net-check-title">Encrypted DNS check</h2>
+        <div class="card">
           <ul class="checks" id="net-checks"></ul>
           <p class="small" id="net-verdict"></p>
-          <p class="muted small" id="net-check-when"></p>
           <div class="row gap wrap" id="net-fix" hidden><button type="button" class="btn" id="net-fix-btn">Turn on Hide server name</button></div>
+          <p class="muted small">It tries your encrypted DNS servers, and also contacts 1.1.1.1 (Cloudflare) to read the time and check the phone's clock.</p>
+          <div class="row">
+            <span class="muted small" id="net-check-when"></span>
+            <button type="button" class="btn text" id="net-check-btn">Check now</button>
+          </div>
         </div>
-        <div>
-          <span class="item-title">Recent</span>
-          <ul class="events muted small" id="net-events"></ul>
-        </div>
-      </details>
+      </section>
+      <section aria-labelledby="net-events-title">
+        <h2 class="group" id="net-events-title">Recent</h2>
+        <div class="card"><ul class="events small" id="net-events"></ul></div>
+      </section>
     </section>
 
-    <section class="card" aria-labelledby="lists-title">
-      <div class="row">
-        <h2 id="lists-title">Blocklists</h2>
-        <span class="pill" id="blocked-total">0 domains</span>
-      </div>
-      <ul class="items" id="sources"></ul>
-      <p class="muted small empty" id="sources-empty">No blocklists yet. Add one below. Apart from apps' own encrypted DNS servers, nothing is blocked until you add one.</p>
+    <section class="page loading" data-page="blocking" data-title="Blocking" hidden>
+      <section aria-labelledby="lists-title">
+        <h2 class="group" id="lists-title">Blocklists<span id="blocked-total"></span></h2>
+        <div class="rows">
+          <ul class="items" id="sources"></ul>
+          <p class="muted small pad" id="sources-empty" hidden>No blocklists yet. Add one below. Apart from apps' own encrypted DNS servers, nothing is blocked until you add one.</p>
+          <a class="action-row" href="#blocking/add" id="add-link"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>Add a list</a>
+          <div class="pad row wrap">
+            <select id="refresh" class="grow" aria-label="Update the lists">
+              <option value="6">Updates every 6 hours</option>
+              <option value="12">Updates every 12 hours</option>
+              <option value="24">Updates daily</option>
+              <option value="48">Updates every 2 days</option>
+              <option value="168">Updates weekly</option>
+            </select>
+            <button type="button" class="btn text" id="update-btn">Update now</button>
+            <p class="muted small" id="update-status"></p>
+          </div>
+        </div>
+      </section>
+      <section aria-labelledby="rules-title">
+        <h2 class="group" id="rules-title">Your own rules</h2>
+        <div class="rows">
+          <a class="nav-row" href="#blocking/always"><span class="grow">Always block<span class="sub" id="always-count">…</span></span><svg class="icon next" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg></a>
+          <a class="nav-row" href="#blocking/never"><span class="grow">Never block<span class="sub" id="never-count">…</span></span><svg class="icon next" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg></a>
+          <a class="nav-row" href="#blocking/apps"><span class="grow">Apps without blocking<span class="sub" id="apps-count">…</span></span><svg class="icon next" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg></a>
+        </div>
+      </section>
+      <section aria-labelledby="how-title">
+        <h2 class="group" id="how-title">How it blocks</h2>
+        <div class="rows">
+          <label class="toggle"><span class="grow">Stop apps using their own encrypted DNS<span class="sub"><span class="short">Browsers and apps use Unbound instead.</span><span class="long" hidden>Answers "no such domain" for known DNS-over-HTTPS servers, so browsers and apps use Unbound. Apps that reach such a server by its address still get past. Off: apps with their own encrypted DNS, such as Chrome's Secure DNS, skip Unbound and its blocking. Chrome set to a custom secure DNS provider stops loading pages until you turn that off there.</span></span></span>
+            <span class="switch"><input type="checkbox" name="BLOCK_DOH"><span></span></span></label>
+          <label class="field pad">Blocked names answer
+            <select name="BLOCK_ANSWER">
+              <option value="nxdomain">"Doesn't exist" (NXDOMAIN)</option>
+              <option value="null">0.0.0.0 and ::</option>
+            </select>
+          </label>
+        </div>
+      </section>
+    </section>
 
-      <form id="add-form" class="stack" autocomplete="off">
-        <label for="preset">Add a list</label>
-        <select id="preset"></select>
-        <div id="custom-fields" class="stack" hidden>
-          <input id="custom-url" type="url" inputmode="url" placeholder="https://example.com/list.txt" aria-label="List URL">
+    <section class="page" data-page="blocking/add" data-title="Add a list" hidden>
+      <section class="rows" aria-label="Lists"><ul class="items" id="presets"></ul></section>
+      <section aria-labelledby="custom-title">
+        <h2 class="group" id="custom-title">Another list</h2>
+        <form id="add-form" class="card" autocomplete="off">
+          <input id="custom-url" type="url" inputmode="url" placeholder="https://example.com/list.txt" aria-label="List URL" autocapitalize="off" spellcheck="false">
           <input id="custom-name" type="text" maxlength="48" placeholder="Name (optional)" aria-label="List name">
-        </div>
-        <p class="muted small" id="preset-note"></p>
-        <button type="submit" class="btn primary" id="add-btn">Add list</button>
-      </form>
-
-      <div class="row wrap gap">
-        <button type="button" class="btn" id="update-btn">Update now</button>
-        <label class="inline">Refresh
-          <select id="refresh">
-            <option value="6">every 6 hours</option>
-            <option value="12">every 12 hours</option>
-            <option value="24">daily</option>
-            <option value="48">every 2 days</option>
-            <option value="168">weekly</option>
-          </select>
-        </label>
-      </div>
-      <p class="muted small" id="update-status"></p>
+          <p class="muted small">Any https list in hosts, domain, adblock or dnsmasq format.</p>
+          <button type="submit" class="btn primary" id="add-btn">Add list</button>
+        </form>
+      </section>
     </section>
 
-    <section class="card" aria-labelledby="own-title">
-      <h2 id="own-title">My blocklist</h2>
-      <p class="muted small">Always blocked, including subdomains. <code>*.example.com</code> works too.</p>
-      <ul class="items" id="own"></ul>
+    <section class="page" data-page="blocking/always" data-title="Always block" hidden>
+      <p class="muted small intro">Always blocked, including subdomains. <code>*.example.com</code> works too.</p>
       <form id="own-form" class="row gap" autocomplete="off">
         <input id="own-input" type="text" inputmode="url" placeholder="ads.example.com" aria-label="Domain to block" autocapitalize="off" spellcheck="false">
-        <button type="submit" class="btn">Block</button>
+        <button type="submit" class="btn primary">Block</button>
       </form>
+      <section class="rows" aria-label="Always block">
+        <ul class="items" id="own"></ul>
+        <p class="muted small pad" id="own-empty">None yet.</p>
+      </section>
     </section>
 
-    <section class="card" aria-labelledby="allow-title">
-      <h2 id="allow-title">Allowlist</h2>
-      <p class="muted small">Never blocked, including their subdomains.</p>
-      <ul class="items" id="allow"></ul>
+    <section class="page" data-page="blocking/never" data-title="Never block" hidden>
+      <p class="muted small intro">Never blocked, including their subdomains.</p>
       <form id="allow-form" class="row gap" autocomplete="off">
         <input id="allow-input" type="text" inputmode="url" placeholder="example.com" aria-label="Domain to allow" autocapitalize="off" spellcheck="false">
-        <button type="submit" class="btn">Add</button>
+        <button type="submit" class="btn primary">Add</button>
       </form>
+      <section class="rows" aria-label="Never block">
+        <ul class="items" id="allow"></ul>
+        <p class="muted small pad" id="allow-empty">None yet.</p>
+      </section>
     </section>
 
-    <section class="card" aria-labelledby="log-title">
-      <details id="log-details">
-        <summary><h2 id="log-title">Log</h2></summary>
+    <section class="page" data-page="blocking/apps" data-title="Apps without blocking" hidden>
+      <div class="intro small muted"><span class="short">These apps skip your blocklists.</span><span class="long" hidden>These apps skip your blocklists and "Stop apps using their own encrypted DNS". Their lookups still go through Unbound, to the resolver you chose. Android shares answers between apps: for a while after one of these looks up a blocked name, other apps may reach it too.</span></div>
+      <p class="notice warn" id="apps-old" hidden>This may have no effect here: before Android 11, lookups don't show which app they come from.</p>
+      <p class="notice warn" id="apps-unsupported" hidden>This phone's Android kernel is too old to tell which app a lookup comes from (it needs version 4.17 or later), so no app can be left out.</p>
+      <input type="text" id="apps-search" placeholder="Search apps" aria-label="Search apps" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <section class="rows" aria-label="Apps">
+        <label class="toggle"><span class="grow">Show system apps</span>
+          <span class="switch"><input type="checkbox" id="apps-system"><span></span></span></label>
+        <ul class="items" id="apps-list"></ul>
+        <p id="apps-empty" class="muted small pad">Loading…</p>
+      </section>
+    </section>
+
+    <section class="page loading" data-page="activity" data-title="Activity" hidden>
+      <div class="segmented" role="tablist" aria-label="Activity">
+        <a class="seg" href="#activity" role="tab" aria-controls="part-blocked">Blocked</a>
+        <a class="seg" href="#activity/numbers" role="tab" aria-controls="part-numbers">Numbers</a>
+        <a class="seg" href="#activity/log" role="tab" aria-controls="part-log">Log</a>
+      </div>
+      <div class="part" id="part-blocked" data-part="activity" role="tabpanel">
+        <section class="rows" aria-label="Recording">
+          <label class="toggle"><span class="grow">Record blocked lookups<span class="sub"><span class="short">Keeps the blocked names on this phone until you clear them.</span><span class="long" hidden>Off by default. While on, every blocked lookup is written to the phone's storage: a little more wear and battery, and a record of the blocked names this phone looked up, kept until you clear it. It can't tell which app asked.</span></span></span>
+            <span class="switch"><input type="checkbox" id="blocked-switch"><span></span></span></label>
+        </section>
+        <section aria-label="Blocked names">
+          <div class="row" id="blocked-head" hidden>
+            <h2 class="group" id="blocked-summary"></h2>
+            <span id="blocked-clear-slot"></span>
+          </div>
+          <div class="rows">
+            <ul class="items" id="blocked-list"></ul>
+            <p id="blocked-empty" class="muted small pad" hidden></p>
+          </div>
+        </section>
+      </div>
+      <div class="part" id="part-numbers" data-part="activity/numbers" role="tabpanel" hidden>
+        <dl class="stats" id="stats"></dl>
+        <div class="row wrap">
+          <p class="muted small"><span id="stats-since"></span> <span id="stats-reset-slot"></span></p>
+          <button type="button" class="btn" id="cache-btn" disabled>Clear DNS cache</button>
+        </div>
+      </div>
+      <div class="part" id="part-log" data-part="activity/log" role="tabpanel" hidden>
         <div class="segmented" role="tablist" aria-label="Log source">
-          <button type="button" class="seg active" data-log="module" role="tab" aria-selected="true">Module</button>
+          <button type="button" class="seg" data-log="module" role="tab" aria-selected="true">Module</button>
           <button type="button" class="seg" data-log="unbound" role="tab" aria-selected="false">Unbound</button>
           <button type="button" class="seg" data-log="diag" role="tab" aria-selected="false">Diagnostics</button>
         </div>
+        <pre id="log" class="log" tabindex="0"></pre>
         <div class="log-actions">
           <button type="button" class="btn text" id="log-refresh">Refresh</button>
           <button type="button" class="btn text" id="log-copy">Copy</button>
         </div>
-        <pre id="log" class="log" tabindex="0"></pre>
-      </details>
+      </div>
     </section>
 
-    <p class="muted small footer">Settings and lists: <code>/data/adb/unbound</code></p>
+    <!-- What the Apply bar applies. -->
+    <form id="settings-form" class="loading" autocomplete="off">
+
+    <section class="page" data-page="settings" data-title="Settings" hidden>
+        <section class="rows" aria-label="Settings">
+          <a class="nav-row" href="#settings/dns"><svg class="icon lead" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 13H4c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h16c.55 0 1-.45 1-1v-6c0-.55-.45-1-1-1zM7 19c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zM20 3H4c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h16c.55 0 1-.45 1-1V4c0-.55-.45-1-1-1zM7 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z"/></svg><span class="grow">DNS servers<span class="sub" id="line-dns">…</span></span><svg class="icon next" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg></a>
+          <a class="nav-row" href="#settings/privacy"><svg class="icon lead" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8h-1V6A5 5 0 0 0 7 6v2H6a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h12a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2zM9 6a3 3 0 0 1 6 0v2H9V6z"/></svg><span class="grow">Privacy and security<span class="sub" id="line-privacy">…</span></span><svg class="icon next" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg></a>
+          <a class="nav-row" href="#settings/networks"><svg class="icon lead" viewBox="0 0 24 24" aria-hidden="true"><path d="M1 9l2 2c4.97-4.97 13.03-4.97 18 0l2-2C16.93 2.93 7.08 2.93 1 9zm8 8 3 3 3-3a4.24 4.24 0 0 0-6 0zm-4-4 2 2a7.07 7.07 0 0 1 10 0l2-2C15.14 9.14 8.87 9.14 5 13z"/></svg><span class="grow">Networks<span class="sub" id="line-networks">…</span></span><svg class="icon next" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg></a>
+          <a class="nav-row" href="#settings/cache"><svg class="icon lead" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 21h-1l1-7H7.5c-.58 0-.57-.32-.38-.66C8.48 10.94 10.42 7.54 13 3h1l-1 7h3.5c.49 0 .56.33.47.51C12.96 17.55 11 21 11 21z"/></svg><span class="grow">Cache and speed<span class="sub" id="line-cache">…</span></span><svg class="icon next" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg></a>
+          <label class="toggle"><svg class="icon lead" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22c1.1 0 2-.9 2-2h-4c0 1.1.89 2 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4a1.5 1.5 0 0 0-3 0v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"/></svg><span class="grow">Notify about lasting problems<span class="sub"><span class="short">When Unbound keeps failing or cannot resolve names.</span><span class="long" hidden>An Android notification (from the Shell app) when Unbound keeps failing to start, cannot resolve on a network for 10 minutes, cannot load the blocklist, or a list fails to download for a day. Android 10 and later.</span></span></span>
+            <span class="switch"><input type="checkbox" name="NOTIFY"><span></span></span></label>
+          <a class="nav-row" href="#settings/backup"><svg class="icon lead" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12v7H5v-7H3v7c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2v-7h-2zm-6 .67 2.59-2.58L17 11.5l-5 5-5-5 1.41-1.41L11 12.67V3h2z"/></svg><span class="grow">Backup<span class="sub" id="line-backup">Save or restore everything</span></span><svg class="icon next" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg></a>
+          <a class="nav-row" href="#settings/advanced"><svg class="icon lead" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.4 16.6 4.8 12l4.6-4.6L8 6l-6 6 6 6 1.4-1.4zm5.2 0 4.6-4.6-4.6-4.6L16 6l6 6-6 6-1.4-1.4z"/></svg><span class="grow">Advanced<span class="sub" id="line-advanced">custom.conf, log level, defaults</span></span><svg class="icon next" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg></a>
+          <a class="nav-row" href="#settings/about"><svg class="icon lead" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"/></svg><span class="grow">About<span class="sub" id="line-about">…</span></span><svg class="icon next" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg></a>
+        </section>
+    </section>
+
+    <section class="page" data-page="settings/dns" data-title="DNS servers" hidden>
+        <section class="rows" role="radiogroup" aria-label="DNS servers">
+          <label class="toggle"><input type="radio" name="RESOLVER" value="recursive">
+            <span class="grow">Recursive<span class="sub"><span class="short">No DNS company sees all your lookups.</span><span class="long" hidden>Unbound asks the root, TLD and authoritative servers itself. No DNS company sees all your lookups.</span></span></span></label>
+          <label class="toggle"><input type="radio" name="RESOLVER" value="cloudflare">
+            <span class="grow">Cloudflare<span class="sub">1.1.1.1 over DNS-over-TLS. No filtering.</span></span></label>
+          <label class="toggle"><input type="radio" name="RESOLVER" value="quad9">
+            <span class="grow">Quad9<span class="sub">9.9.9.9 over DNS-over-TLS. Blocks known malicious domains.</span></span></label>
+          <label class="toggle"><input type="radio" name="RESOLVER" value="controld">
+            <span class="grow">ControlD free<span class="sub">Unfiltered resolver (p0) over DNS-over-TLS.</span></span></label>
+          <label class="toggle"><input type="radio" name="RESOLVER" value="custom">
+            <span class="grow">Custom servers<span class="sub">Your own DNS-over-TLS servers.</span></span></label>
+        </section>
+        <section id="custom-servers" aria-labelledby="servers-title" hidden>
+          <h2 class="group" id="servers-title">Your servers</h2>
+          <div class="rows" id="servers-list">
+            <ul class="items" id="servers"></ul>
+            <button type="button" class="action-row" id="server-add"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>Add a server</button>
+          </div>
+          <div class="card" id="servers-text" hidden>
+            <label for="forwarders">One server per line: <code>address tls-name</code>, port optional (<code>address@853</code>)</label>
+            <textarea id="forwarders" rows="5" spellcheck="false" autocapitalize="off"
+              placeholder="9.9.9.9 dns.quad9.net&#10;2620:fe::fe dns.quad9.net"></textarea>
+          </div>
+          <button type="button" class="btn text" id="servers-mode">Edit as text</button>
+        </section>
+        <section class="rows" aria-label="Server name">
+          <label class="toggle"><span class="grow">Hide server name<span class="sub"><span class="short">For networks that block encrypted DNS.</span><span class="long" hidden>For networks that block encrypted DNS. When Unbound connects to the server, it normally says which one it wants by name (SNI), and some firewalls cut connections to known DNS servers by that name. With this on, the name isn't sent. The server's certificate is still checked, so it stays as secure. Works with Cloudflare and Quad9; ControlD and servers that need the name (NextDNS, for one) stop working.</span></span></span>
+            <span class="switch"><input type="checkbox" name="HIDE_SNI"><span></span></span></label>
+        </section>
+        <p class="muted small intro">With a forwarder, your network no longer sees your lookups, but that provider sees all of them. DNSSEC is still checked on the phone.</p>
+    </section>
+
+    <section class="page" data-page="settings/privacy" data-title="Privacy and security" hidden>
+        <section aria-labelledby="dnssec-title">
+          <h2 class="group" id="dnssec-title">DNSSEC</h2>
+          <div class="rows">
+            <label class="toggle"><span class="grow">Validate DNSSEC<span class="sub">Rejects forged answers for signed domains.</span></span>
+            <span class="switch"><input type="checkbox" name="DNSSEC"><span></span></span></label>
+            <p id="dnssec-off-warning" class="notice warn" hidden>With validation off, forged answers for signed domains are no longer caught.</p>
+            <label class="toggle"><span class="grow">Log failures but don't block<span class="sub">Permissive mode, for troubleshooting.</span></span>
+            <span class="switch"><input type="checkbox" name="DNSSEC_PERMISSIVE"><span></span></span></label>
+            <div class="pad stack">
+              <div><div class="item-title">Root trust anchor</div><div class="muted small" id="anchor-status">…</div></div>
+              <div class="row gap wrap">
+                <button type="button" class="btn" id="anchor-update">Update trust anchor</button>
+                <span id="anchor-reset-slot"></span>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section aria-labelledby="lookups-title">
+          <h2 class="group" id="lookups-title">Lookups</h2>
+          <div class="rows">
+            <label class="toggle"><span class="grow">Query-name minimisation<span class="sub">Each server only sees the part of the name it needs.</span></span>
+            <span class="switch"><input type="checkbox" name="QNAME_MIN"><span></span></span></label>
+            <label class="toggle"><span class="grow">DNS-rebinding protection<span class="sub"><span class="short">Drops private addresses in answers from the internet.</span><span class="long" hidden>Drops private and local addresses (such as 127.0.0.1) in public answers. Can break services that use them on purpose.</span></span></span>
+            <span class="switch"><input type="checkbox" name="REBIND_PROTECT"><span></span></span></label>
+          </div>
+        </section>
+    </section>
+
+    <section class="page" data-page="settings/networks" data-title="Networks" hidden>
+        <section class="rows" aria-label="Networks">
+          <label class="toggle"><span class="grow">Use IPv6 to reach DNS servers<span class="sub">Turn off if IPv6 on your network is broken.</span></span>
+            <span class="switch"><input type="checkbox" name="UPSTREAM_IPV6"><span></span></span></label>
+          <label class="toggle"><span class="grow">Ask the network for local names<span class="sub"><span class="short">For names like printer.lan or nas.home.arpa.</span><span class="long" hidden>Names like printer.lan or nas.home.arpa go to your Wi-Fi's own DNS server, as they would without this module. Only names that can't exist on the internet.</span></span></span>
+            <span class="switch"><input type="checkbox" name="LOCAL_NAMES"><span></span></span></label>
+          <label class="toggle"><span class="grow">Fall back to the network's DNS<span class="sub"><span class="short">When Unbound cannot resolve names on a network.</span><span class="long" hidden>When Unbound cannot resolve names on a network (one that allows only its own DNS servers, or with a wrong clock), it asks the network's DNS servers instead, still blocking but without DNSSEC. If those fail too, apps use the network's DNS without blocking. Off: DNS fails instead, also while Unbound is not running.</span></span></span>
+            <span class="switch"><input type="checkbox" name="NETWORK_FALLBACK"><span></span></span></label>
+        </section>
+    </section>
+
+    <section class="page" data-page="settings/cache" data-title="Cache and speed" hidden>
+        <section class="rows" aria-label="Cache">
+          <label class="field pad">Cache size
+            <select name="CACHE_SIZE">
+              <option value="small">Small (about 14 MB)</option>
+              <option value="medium">Medium (about 28 MB)</option>
+              <option value="large">Large (about 100 MB)</option>
+            </select>
+          </label>
+          <label class="toggle"><span class="grow">Keep the cache across restarts<span class="sub"><span class="short">Lookups are fast right after a reboot.</span><span class="long" hidden>Saved to the phone (root only) and loaded at start, so lookups after a reboot are fast.</span></span></span>
+            <span class="switch"><input type="checkbox" name="CACHE_KEEP"><span></span></span></label>
+          <label class="toggle"><span class="grow">Refresh popular names before they expire<span class="sub">Prefetch: faster answers, a little more traffic.</span></span>
+            <span class="switch"><input type="checkbox" name="PREFETCH"><span></span></span></label>
+          <label class="toggle"><span class="grow">Answer from expired cache on slow links<span class="sub">Serve stale (RFC 8767) when an answer takes over 1.8 s.</span></span>
+            <span class="switch"><input type="checkbox" name="SERVE_EXPIRED"><span></span></span></label>
+          <div class="row gap wrap pad">
+            <label class="field grow">Minimum cache time (s)
+              <input type="number" name="CACHE_MIN_TTL" min="0" max="3600" inputmode="numeric"></label>
+            <label class="field grow">Maximum cache time (s)
+              <input type="number" name="CACHE_MAX_TTL" min="60" max="604800" inputmode="numeric"></label>
+          </div>
+        </section>
+        <section class="rows" aria-label="Speed">
+          <label class="field pad">Threads
+            <select name="THREADS">
+              <option value="1">1 (right for most phones)</option>
+              <option value="2">2</option>
+              <option value="3">3</option>
+              <option value="4">4</option>
+            </select>
+          </label>
+        </section>
+    </section>
+
+    <section class="page" data-page="settings/backup" data-title="Backup" hidden>
+        <section class="card" id="backup-card" aria-label="Save">
+          <div class="small muted"><span class="short">One file with everything you set, in your Download folder.</span><span class="long" hidden>Saves your settings, servers, lists, allowlist, blocklist, apps without blocking and custom.conf to one file in the phone's Download folder: for a new phone, or before you remove the module, which deletes them. The file isn't encrypted. Apps that may read your files can read it, and it has your server names in it (a NextDNS ID, for example).</span></div>
+          <div class="row gap wrap"><button type="button" class="btn primary" id="backup-save">Save a backup</button></div>
+          <p class="notice warn" id="backup-skipped" hidden></p>
+        </section>
+        <section aria-labelledby="backups-title">
+          <h2 class="group" id="backups-title">In Download</h2>
+          <div class="rows">
+            <ul class="items" id="backups"></ul>
+            <p id="backups-empty" class="muted small pad">Loading…</p>
+          </div>
+        </section>
+    </section>
+
+    <section class="page" data-page="settings/advanced" data-title="Advanced" hidden>
+        <section class="rows" aria-label="Log">
+          <label class="field pad">Log level
+            <select name="LOG_LEVEL">
+              <option value="0">0: errors only</option>
+              <option value="1">1: operational (default)</option>
+              <option value="2">2: detailed</option>
+              <option value="3">3: per query (debugging; records names)</option>
+            </select>
+          </label>
+        </section>
+        <section aria-labelledby="custom-conf-title">
+          <h2 class="group" id="custom-conf-title">custom.conf</h2>
+          <div class="card">
+            <div class="small muted"><span class="short">Your own Unbound settings.</span><span class="long" hidden>Your own Unbound settings, read after all the others. If Unbound rejects them, the previous file comes back. Where Unbound runs stays the module's: <code>username</code>, <code>chroot</code>, <code>directory</code>, <code>pidfile</code>, <code>logfile</code>, <code>do-daemonize</code>, <code>port</code>, <code>interface</code>, <code>include</code> and <code>remote-control</code> are refused.</span></div>
+            <textarea id="custom-conf" rows="12" spellcheck="false" autocapitalize="off" aria-label="custom.conf"></textarea>
+            <div class="row gap wrap"><button type="button" class="btn" id="custom-save">Save custom.conf</button></div>
+          </div>
+        </section>
+        <section aria-labelledby="defaults-title">
+          <h2 class="group" id="defaults-title">Start over</h2>
+          <div class="card"><div class="row gap wrap"><span id="defaults-slot"></span></div></div>
+        </section>
+    </section>
+
+    <section class="page" data-page="settings/about" data-title="About" hidden>
+        <section class="card" aria-label="About"><dl class="kv">
+          <dt>Module</dt><dd id="module-version">—</dd>
+          <dt>Unbound</dt><dd id="unbound-version">—</dd>
+          <dt>Files</dt><dd><code>/data/adb/unbound</code></dd>
+        </dl></section>
+    </section>
+
+    </form>
   </main>
 
-  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <div class="bottom">
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <div class="apply-bar" id="apply-bar" hidden>
+      <span id="apply-summary" class="small"></span>
+      <button type="button" class="btn text" id="discard-btn">Discard</button>
+      <button type="button" class="btn primary" id="apply-btn">Apply</button>
+    </div>
+    <nav class="tabs" id="tabs" aria-label="Pages">
+      <a class="tab" href="#home" id="tab-home"><span class="tab-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg></span>Home</a>
+      <a class="tab" href="#blocking" id="tab-blocking"><span class="tab-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1 3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4z"/></svg></span>Blocking</a>
+      <a class="tab" href="#activity" id="tab-activity"><span class="tab-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z"/></svg></span>Activity</a>
+      <a class="tab" href="#settings" id="tab-settings"><span class="tab-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg></span>Settings</a>
+    </nav>
+  </div>
+
+  <div class="overlay" id="busy" hidden>
+    <div class="overlay-box" role="status" aria-live="polite">
+      <div class="spinner" aria-hidden="true"></div>
+      <div id="busy-text">Applying…</div>
+    </div>
+  </div>
+
   <script src="common.js"></script>
-  <script src="app.js"></script>
+  <script src="nav.js"></script>
+  <script src="home.js"></script>
+  <script src="blocking.js"></script>
+  <script src="apps.js"></script>
+  <script src="activity.js"></script>
+  <script src="settings.js"></script>
+  <script src="backup.js"></script>
 </body>
 </html>

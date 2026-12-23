@@ -1,8 +1,8 @@
 'use strict';
 
-// Shared by index.html and settings.html. Everything goes through the
-// module's control script. Arguments are always single-quoted for the shell;
-// ctl.sh validates them again.
+// Shared by every tab. Everything goes through the module's control script.
+// Arguments are always single-quoted for the shell; ctl.sh validates them
+// again.
 const CTL = 'sh /data/adb/modules/unbound-dns/ctl.sh';
 
 const $ = (id) => document.getElementById(id);
@@ -127,12 +127,13 @@ async function ctlResult(...args) {
 // Icons from Material Icons (Apache License 2.0,
 // https://github.com/google/material-design-icons), drawn inline.
 const ICONS = {
+  next: 'M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z',
   close: 'M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z',
 };
-function icon(name) {
+function icon(name, cls = '') {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('class', 'icon');
+  svg.setAttribute('class', `icon ${cls}`.trim());
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('aria-hidden', 'true');
   const p = document.createElementNS(ns, 'path');
@@ -207,3 +208,155 @@ function confirmButton(label, onConfirm, opts = {}) {
   });
   return b;
 }
+
+// "More" next to a short explanation swaps it for the full one.
+for (const long of document.querySelectorAll('.long')) {
+  const short = long.previousElementSibling;
+  const more = el('button', { type: 'button', class: 'more', 'aria-expanded': 'false' }, 'More');
+  more.addEventListener('click', (ev) => {
+    ev.preventDefault();
+    long.hidden = !long.hidden;
+    short.hidden = !long.hidden;
+    more.textContent = long.hidden ? 'More' : 'Less';
+    more.setAttribute('aria-expanded', String(!long.hidden));
+  });
+  long.after(' ', more);
+}
+
+// --- what the module says ----------------------------------------------------
+// Each read is a root command on the phone, so only what is on screen is
+// read. source() makes one reader:
+//   args   the ctl.sh command, which answers with JSON
+//   pages  (path) => true on the pages that show it: read when one opens
+//   every  read again that often (ms) while one is open
+//   once   (path) => true on pages that need it, but not anew each time
+// draw(fn) and fail(fn) say who shows it. One read at a time: a slow one (a
+// big blocklist loading) is not joined by the next; one asked for meanwhile
+// follows when it ends.
+const sources = [];
+let acting = 0; // actions under way or waiting: no polls meanwhile
+let acted = 0;  // actions done: an answer from before the last is out of date
+
+function source({ args, pages, every, once }) {
+  const draws = [];
+  const fails = [];
+  let running = null;
+  let again = false;
+  const read = async () => {
+    let v;
+    const then = acted;
+    try {
+      v = await ctlJson(...args);
+      if (acted !== then) { again = true; return true; }
+    } catch (e) {
+      for (const f of fails) f(e);
+      return false;
+    }
+    const before = s.value;
+    s.value = v;
+    for (const f of draws) f(v, before);
+    return true;
+  };
+  const s = {
+    value: null,
+    wanted: () => Nav.page !== null && pages(Nav.page),
+    draw(fn) { draws.push(fn); return s; },
+    fail(fn) { fails.push(fn); return s; },
+    // Resolves to whether the last read worked.
+    refresh() {
+      if (running) { again = true; return running; }
+      running = (async () => {
+        let ok;
+        do { again = false; ok = await read(); } while (again);
+        return ok;
+      })().finally(() => { running = null; });
+      return running;
+    },
+    poll() { if (!document.hidden && !acting && !running && s.wanted()) s.refresh(); },
+    opened(path) { if (pages(path) || (once && once(path) && s.value === null)) s.refresh(); },
+  };
+  if (every) {
+    setInterval(s.poll, every);
+    document.addEventListener('visibilitychange', s.poll);
+  }
+  sources.push(s);
+  return s;
+}
+
+const live = {
+  status: source({
+    args: ['status'], every: 3000,
+    pages: (p) => ['home', 'blocking', 'activity/numbers', 'settings/about'].includes(p),
+    once: (p) => p === 'home/network' || p === 'settings',
+  }),
+  network: source({ args: ['network'], every: 15000, pages: (p) => p === 'home' || p === 'home/network' }),
+  // On Home only while recording is on.
+  blocked: source({
+    args: ['blocked'], every: 5000,
+    pages: (p) => p === 'activity' || (p === 'home' && !!live.status.value && live.status.value.blocked_recording),
+  }),
+  lists: source({
+    args: ['lists'],
+    pages: (p) => p === 'activity' || (p.startsWith('blocking') && p !== 'blocking/apps'),
+  }),
+  settings: source({
+    args: ['settings'],
+    pages: (p) => p === 'blocking' || p === 'settings',
+    once: (p) => p.startsWith('settings/'),
+  }),
+};
+
+// act(FN, OKTEXT): run an action with the progress line, one after the other,
+// then read what is on screen anew (which also puts back a switch whose
+// change failed). Without OKTEXT, what FN resolves to is said. Resolves to
+// whether it worked.
+let lastAction = Promise.resolve();
+function act(fn, okText) {
+  acting++;
+  document.body.classList.add('busy');
+  const mine = lastAction.then(async () => {
+    try {
+      const said = await fn();
+      toast(okText || said);
+      return true;
+    } catch (e) {
+      toast(e.message, true);
+      return false;
+    }
+  });
+  lastAction = mine.then(() => {
+    acting--;
+    acted++;
+    if (acting) return;
+    document.body.classList.remove('busy');
+    for (const s of sources) if (s.wanted()) s.refresh();
+  });
+  return mine;
+}
+
+// setNow(KEY, VALUE): one setting at once, for the switches outside Settings.
+async function setNow(key, value) {
+  const r = await ctlResult('settings-apply', `${key}=${value}`);
+  if (!r.ok) throw new Error(r.error || 'Could not change the setting');
+  return r.applied ? 'Applied' : 'Saved; used when Unbound starts';
+}
+
+// Run a slow action behind a full-screen "busy" note; one at a time.
+let covered = false;
+async function cover(text, fn) {
+  if (covered) return undefined;
+  covered = true;
+  acting++;
+  $('busy-text').textContent = text;
+  $('busy').hidden = false;
+  try {
+    return await fn();
+  } finally {
+    $('busy').hidden = true;
+    covered = false;
+    acting--;
+  }
+}
+
+const count = (n, one, many = `${one}s`) => `${nf.format(n)} ${n === 1 ? one : many}`;
+const loadedNow = (page) => document.querySelector(`[data-page="${page}"]`).classList.remove('loading');
