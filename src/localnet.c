@@ -4,9 +4,10 @@
  * Since Android 17 its packet filter (a BPF program, netd.c) keeps programs
  * off local networks, the Wi-Fi's and a hotspot's, unless they are root, are
  * "system", or their user holds the permission ACCESS_LOCAL_NETWORK. Unbound
- * runs as a user of its own, which Android gives nothing: it could not ask
- * the router's DNS server, nor talk to a hotspot's device over TCP. Android
- * keeps who holds what in a table of the kernel's; this adds one user to it.
+ * runs as a user of its own, which Android gives nothing: it could not ask a
+ * DNS server there that the network does not announce, nor talk to a
+ * hotspot's device over TCP. Android keeps who holds what in a table of the
+ * kernel's; this adds one user to it.
  *
  *   localnet allow UID [TABLE]
  *       Give UID that permission. Prints "given" if it did not have it.

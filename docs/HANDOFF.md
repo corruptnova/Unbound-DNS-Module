@@ -652,9 +652,11 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     Found over adb: the phone runs Android 17 (SDK 37.2, kernel 6.12), not 16
     as noted before, and its packet filter keeps Unbound's user off local
     networks (`su 3003 -c "ping 192.168.1.1"`: "Operation not permitted"; as
-    root it answers). r6 has the same problem towards the home router. Fixed
-    with `localnet` and `lib/localnet.sh`; see "Local networks on Android 17"
-    in `docs/DEVELOPMENT.md`. CI has an Android 17 emulator since.
+    root it answers). Lookups to the DNS server the Wi-Fi announces are let
+    through all the same, so of r6 only a custom DNS server at home is
+    affected. Fixed with `localnet` and `lib/localnet.sh`; see "Local networks
+    on Android 17" in `docs/DEVELOPMENT.md`. CI has an Android 17 emulator
+    since.
 
 ## What is left
 ### Decided by the owner

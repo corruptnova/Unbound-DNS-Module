@@ -55,7 +55,7 @@ for _t in odd empty; do
     UNBOUND_MAINT=1 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
     wait_for 10 jump_present; passes; sleep 1; passes; sleep 1; passes
     _n=0; [ "$_t" = empty ] || _n=1
-    assert_eq "local networks: $_t table: logged" "$_n" "$(tail -n "+$((log_mark + 1))" "$D/log/module.log" | grep -c 'local networks: .*unreachable')"
+    assert_eq "local networks: $_t table: logged" "$_n" "$(tail -n "+$((log_mark + 1))" "$D/log/module.log" | grep -c 'local networks: .*may not reach them')"
     ctl stop >/dev/null; wait_for 10 daemon_gone
 done
 diag_says "local networks: diag, never filled" "unknown"

@@ -270,11 +270,13 @@ supervisor) test it.
 packet filter (`bpf/progs/netd.c`, `is_local_network_access_blocked`) lets a
 socket exchange packets with a local network, the Wi-Fi's or a hotspot's,
 only if its user is root or `system` or holds ACCESS_LOCAL_NETWORK. Android
-16 let every user below 10000 through. Unbound's user, 3003, holds nothing:
-without more, it can't ask the router's DNS server (local names, the
-fallback, a custom server at home), and hotspot devices' lookups over TCP
-hang. UDP ones work, as root opened that socket; a TCP connection belongs to
-whoever accepted it.
+16 let every user below 10000 through. The DNS servers a network announces
+stay open to everyone, on ports 53 and 853 (`addLocalDnsesToBpfMap` in
+ConnectivityService), so local names and the fallback work without it. But
+Unbound's user, 3003, holds nothing: without more, it can't ask a custom DNS
+server at home that the network doesn't announce, and hotspot devices'
+lookups over TCP hang. UDP ones work, as root opened that socket; a TCP
+connection belongs to whoever accepted it.
 
 - Who holds what is in a BPF table,
   `/sys/fs/bpf/netd_shared/map_netd_uid_permission_chunk_map`: blocks of 1152

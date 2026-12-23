@@ -9,7 +9,7 @@ user; the how and why belong in the commit message.
 - New WebUI with four tabs: Home, Blocking, Activity and Settings. Each setting has a short explanation, the full one is behind "More", and custom servers are a list.
 - New: "Allow" beside each blocked name in Activity stops it from being blocked.
 - New: "Filter hotspot devices" (on by default): devices on the phone's hotspot get your blocklists also when they have a DNS server of their own set. Their own encrypted DNS works; in r6, a device with Private DNS set to a known server could be without internet on the hotspot.
-- Fix: on Android 17, Unbound couldn't reach anything on a local network, as Android asks for a permission there now: names on your home network, a DNS server of your own at home, and the fallback to your Wi-Fi's DNS server failed. The module gives Unbound that permission while it runs.
+- Fix: on Android 17, Unbound couldn't use a custom DNS server on your home network, unless it is the one your Wi-Fi hands out: Android asks for a permission there now. The module gives Unbound that permission while it runs.
 - "Allowlist" and "My blocklist" are now called "Never block" and "Always block". "Stop apps using their own encrypted DNS" and what blocked names answer apply at once.
 
 ## v1.26.3-r6

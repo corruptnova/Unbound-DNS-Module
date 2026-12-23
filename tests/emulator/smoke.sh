@@ -316,22 +316,32 @@ if ! wait_quietly 60 ln_asking && ! android_wifi; then
     net_diag
 elif wait_until 60 "local names: asking the Wi-Fi's DNS server" ln_asking; then
     ln_line
-    # Really asked: by Unbound's user, which Android 17 keeps off local networks.
+    # Really asked, and by Unbound's user.
     ln_srv="$(ln_line | sed -n 's/^local names: asking \([0-9.]*\).*/\1/p')"
     user_reaches() {
         ln_out="$(sh_dev "su 3003 $any_bb timeout 8 $any_bb nslookup www.google.com $ln_srv 2>&1")"
         case "$ln_out" in *Name:*www.google.com*) ;; *) return 1 ;; esac
     }
-    # Taken away each time: a maintenance pass at that moment gives it back.
-    user_kept_off() { sh_dev "$MOD/bin/localnet remove 3003"; ! user_reaches; }
     wait_until 20 "Unbound's user reaches the network's own DNS server ($ln_srv)" user_reaches || { echo "     lookup: $ln_out"; lnp_diag; }
-    # The module gave it the permission; without it, Android keeps it off.
+    # Android 17 opens a network's own DNS servers to everyone, but nothing
+    # else there: for a custom one, Unbound's user needs the permission the
+    # module gave it. Seen by a ping, which fails at once without it.
     if lnp_has uid_permission_chunk; then
-        wait_until 40 "without Android's permission it does not" user_kept_off
-        echo "     lookup: $ln_out" | head -n 4
+        ln_other=10.0.2.2
+        user_pings() {
+            ln_out="$(sh_dev "su 3003 ping -c 1 -W 2 $ln_other 2>&1")"
+            case "$ln_out" in *"not permitted"*) return 1 ;; *"packets transmitted"*) ;; *) return 1 ;; esac
+        }
+        # Taken away each time: a maintenance pass at that moment gives it back.
+        user_kept_off() {
+            sh_dev "$MOD/bin/localnet remove 3003"; user_pings && return 1
+            case "$ln_out" in *"not permitted"*) ;; *) return 1 ;; esac
+        }
+        wait_until 20 "Unbound's user may reach others on that network ($ln_other)" user_pings || { echo "     ping: $ln_out"; lnp_diag; }
+        wait_until 40 "without Android's permission it may not" user_kept_off || echo "     ping: $ln_out"
         out="$(sh_dev "$MOD/bin/localnet allow 3003; $MOD/bin/localnet check 3003; echo rc=\$?" | tail -n 1)"
         [ "$out" = rc=0 ] && ok "the permission given to Unbound's user" || bad "localnet allow failed: $out"
-        wait_until 20 "and with it, it does again" user_reaches
+        wait_until 20 "and with it, it may again" user_pings || echo "     ping: $ln_out"
     elif [ "$api" -ge 37 ]; then
         bad "Android's table of permissions not found"
     fi

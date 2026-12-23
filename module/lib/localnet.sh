@@ -2,9 +2,10 @@
 # shellcheck shell=sh
 
 # Since Android 17 only root, "system" and users that hold a permission may
-# exchange packets with a local network, the Wi-Fi's or a hotspot's. Without
-# it Unbound's user cannot ask the router's DNS server (local names, the
-# fallback, a custom server at home), nor answer a hotspot's device over TCP.
+# exchange packets with a local network, the Wi-Fi's or a hotspot's; open to
+# all are only the DNS servers the network announces (ports 53 and 853). Without
+# it Unbound's user cannot ask another DNS server there (a custom one at home),
+# nor answer a hotspot's device over TCP.
 # bin/localnet gives it that permission, in the table Android's packet filter
 # reads. Android fills the table as it starts, which is after the supervisor
 # does, and again should its system process restart; a reboot forgets it all.
@@ -35,7 +36,7 @@ localnet_tick() {
     [ "$_lnet" = later ] || [ "$(getprop sys.boot_completed 2>/dev/null)" = 1 ] || return 0
     _lnet=later
     [ "$_lnc" != 4 ] && [ ! -e "$RUN/localnet.failed" ] || return 0
-    log "local networks: DNS servers there may be unreachable for Unbound: $(printf '%s' "$_lne" | head -n 1)"
+    log "local networks: Unbound may not reach them (a DNS server of your own there, hotspot lookups over TCP): $(printf '%s' "$_lne" | head -n 1)"
     true > "$RUN/localnet.failed"
 }
 
