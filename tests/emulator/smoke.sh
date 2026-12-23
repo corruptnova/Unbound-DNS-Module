@@ -369,6 +369,39 @@ if hs_apart && [ "$out" = made ]; then
         hs_out="$(hs_in "$hs_bb timeout 8 $hs_bb nslookup $3 $2")"
         case "$1/$hs_out" in blocked/*NXDOMAIN*) ;; answered/*NXDOMAIN*) return 1 ;; answered/*Name:*"$3"*) ;; *) return 1 ;; esac
     }
+    # The same over TCP, which no nslookup on the phone can: the question is
+    # sent as it is, and the answer read for its result (3: no such name).
+    # tcp_gets blocked|answered SERVER PORT NAME [phone]: by the device, or by
+    # the phone itself.
+    sh_dev "cat > /data/local/tmp/dnstcp <<'X'
+{ $hs_bb printf \"\$3\"; sleep 2; } | $hs_bb nc -w 5 \$1 \$2 | $hs_bb xxd -p | tr -d '\\n'
+X"
+    tcp_query() {
+        local IFS=. l name=""
+        for l in $1; do name+="$(printf '\\%03o' "${#l}")$l"; done
+        printf '\\000\\%03o\\022\\064\\001\\000\\000\\001\\000\\000\\000\\000\\000\\000%s\\000\\000\\001\\000\\001' $((${#1} + 18)) "$name"
+    }
+    tcp_ask() {
+        local cmd
+        cmd="$hs_bb timeout 8 $hs_bb sh /data/local/tmp/dnstcp $1 $2 '$(tcp_query "$3")'"
+        if [ "${4:-}" = phone ]; then sh_dev "$cmd"; else hs_in "$cmd"; fi
+    }
+    tcp_gets() {
+        hs_out="$(tcp_ask "$2" "$3" "$4" "${5:-}")"
+        case "$1/${hs_out:11:1}/${hs_out:16:4}" in blocked/3/*) ;; answered/0/0000 | answered/0/) return 1 ;; answered/0/*) ;; *) return 1 ;; esac
+    }
+    # tcp_trace SERVER NAME: a lookup over TCP on its way.
+    tcp_trace() {
+        local uc="$MOD/bin/unbound-control -c /data/adb/unbound/control.conf"
+        sh_dev "$uc verbosity 5; iptables -w -Z; iptables -w -t mangle -Z
+            command -v tcpdump && { $hs_bb timeout 6 tcpdump -i any -nn -v 'tcp port 53 or tcp port 5339' > /data/local/tmp/hs.cap 2>&1 & sleep 1; }
+            $hs_bb nsenter -t $hs_pid -n $hs_bb timeout 8 $hs_bb sh /data/local/tmp/dnstcp $1 53 '$(tcp_query "$2")' & sleep 1
+            grep -hE ':14DB ' /proc/net/tcp; grep -E 'tcp.*dport=(53|5339) ' /proc/net/nf_conntrack; wait
+            cat /data/local/tmp/hs.cap; $uc verbosity 1; $uc stats_noreset | grep -i tcp" | sed 's/^/     in flight: /'
+        sh_dev "tail -n 60 /data/adb/unbound/log/unbound.log" | sed 's/^/     log: /'
+        sh_dev "iptables-save -c -t filter; iptables-save -c -t mangle" | grep -v '\[0:0\]' | sed 's/^/     /'
+        sh_dev "ip rule; for u in 0 3003; do ip route get 192.168.77.17 from 127.0.0.1 uid \$u; done; p=\$(cat /data/adb/unbound/run/unbound.pid); grep -E 'Uid|Seccomp' /proc/\$p/status; ls -l /proc/\$p/fd | tail -n 40; cat /proc/\$p/attr/current; uname -r; getenforce; logcat -d | grep -iE 'avc.*unbound|netd' | tail -n 20; dmesg | grep -i avc | tail" | sed 's/^/     /'
+    }
     hs_rules() { case "$(ctl diag)" in *"hotspot: on, rules for hs0"*) ;; *) return 1 ;; esac; }
     hs_norules() {
         hs_saved="$(sh_dev "iptables-save")"
@@ -381,6 +414,12 @@ if hs_apart && [ "$out" = made ]; then
     wait_until 20 "its device, asking 8.8.8.8: a blocked name is blocked" hs_gets blocked 8.8.8.8 hotspot.example.com
     wait_until 20 "its device, asking the phone: blocked" hs_gets blocked 192.168.77.1 hotspot.example.com
     wait_until 20 "its device: a DNS-over-HTTPS server's name resolves (dns.google)" hs_gets answered 8.8.8.8 dns.google
+    wait_until 20 "over TCP, the phone itself, asking Unbound: answered" tcp_gets answered 127.0.0.1 5335 www.example.com phone
+    wait_until 20 "over TCP, the phone itself, asking 8.8.8.8: blocked" tcp_gets blocked 8.8.8.8 53 hotspot.example.com phone
+    for hs_s in 8.8.8.8 192.168.77.1; do
+        wait_until 20 "over TCP, its device, asking $hs_s: a blocked name is blocked" tcp_gets blocked "$hs_s" 53 hotspot.example.com || tcp_trace "$hs_s" hotspot.example.com
+        wait_until 20 "over TCP, its device, asking $hs_s: another name resolves" tcp_gets answered "$hs_s" 53 www.example.com
+    done
     [ "$FAILS" = 0 ] || { echo "$hs_out"; ctl diag | sed -n '/hotspot/,/networks and/p'; sh_dev "ip rule; iptables -w -t nat -vnL PREROUTING; iptables -w -t mangle -vnL PREROUTING"; }
     ctl settings-apply HOTSPOT=0 >/dev/null
     wait_until 15 "turned off: no rule left" hs_norules

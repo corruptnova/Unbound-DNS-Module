@@ -104,7 +104,8 @@ X
 on_net "$TMP/unbound" -c "$TMP/net.conf" > "$TMP/net.out" 2>&1 & pids="$pids $!"
 
 # --- the module's Unbound, with its own unbound.conf and runtime.conf ------------------------
-sed -e "s|/data/adb/unbound|$T|g" -e 's|^\( *username:\).*|\1 ""|' -e 's|^\( *chroot:\).*|\1 ""|' \
+# It gives up root for a user of its own, as on a phone.
+sed -e "s|/data/adb/unbound|$T|g" -e 's|^\( *username:\).*|\1 "nobody"|' -e 's|^\( *chroot:\).*|\1 ""|' \
     "$REPO_DIR/module/conf/unbound.conf" > "$T/unbound.conf"
 sed "s|/data/adb/unbound|$T|g" "$REPO_DIR/module/conf/control.conf" > "$T/control.conf"
 : > "$T/custom.conf"
@@ -114,6 +115,7 @@ sed "s|/data/adb/unbound|$T|g" "$REPO_DIR/module/conf/control.conf" > "$T/contro
 } > "$T/options.conf"
 printf 'server:\n    local-zone: "ads.example.com." always_nxdomain\n' > "$T/blocklist.conf"
 write_runtime_conf
+chmod 755 "$TMP"; chmod -R a+rX "$T"; chown -R nobody "$T"
 "$TMP/unbound" -dd -c "$T/unbound.conf" > "$TMP/unbound.out" 2>&1 & pids="$pids $!"
 
 hotspot_up
