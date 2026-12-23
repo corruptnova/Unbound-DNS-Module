@@ -1136,7 +1136,7 @@ fail_closed() {
 # again has a new uid) and when one was chosen or taken back (ctl.sh app-add);
 # the Wi-Fi login app's rules on maintenance passes and after a repair.
 # redirect_apply sees to both itself. Where it fails, nothing of ours is left:
-# so does a repair that fails, by way of it.
+# so does a repair that fails, by way of it. Last, hotspot devices' rules.
 redirect_tick() {
     _scope=dns; [ "$_maint" = 1 ] && _scope=all
     _rt_a="$_maint"; _rt_l="$_applied"
@@ -1145,6 +1145,9 @@ redirect_tick() {
     elif [ "$_maint" = 1 ] && exempt_changed; then
         # shellcheck disable=SC2154  # _eu is set by exempt_changed (redirect.sh)
         redirect_apply "redirect: rebuilt, as the apps it lets past changed (uids $_eu)" || _applied=0
+        _rt_a=0
+    elif hotspot_flipped; then
+        redirect_apply "redirect: rebuilt, as the setting for hotspot devices changed" || _applied=0
         _rt_a=0
     elif redirect_missing "$_scope"; then
         if redirect_repair; then _rt_a=1    # IPv6 may be without it now
@@ -1158,6 +1161,7 @@ redirect_tick() {
         apps_sync
         [ "$_rt_a" = 0 ] || login_sync
     fi
+    hotspot_sync
 }
 
 # redirect_drop: no redirect while Unbound is not running (falling back on,
@@ -1169,12 +1173,20 @@ redirect_drop() {
     else log "redirect: off (turned off by user)"; fi
 }
 
-# watch_start: run inotifyd (busybox or toybox) on the module folder; it
-# sleeps in the kernel until a file is created ("n") or renamed into it ("y").
-# The mask starts with a spare "n" because toybox 0.8.9 skips the first
-# letter after ":".
+# watch_start [module]: run inotifyd (busybox or toybox) on the module folder;
+# it sleeps in the kernel until a file is created ("n") or renamed into it
+# ("y"). And on ip_forward, which Android writes ("c") as a hotspot starts or
+# ends (hotspot.sh), unless told "module": one that cannot watch it ends.
+# The masks start with a spare letter because toybox 0.8.9 skips the first
+# one after ":".
 watch_start() {
-    inotifyd "$LIB_DIR/notify.sh" "$MODDIR:nny" >/dev/null 2>&1 &
+    _watch_fw=0
+    if [ "${1:-}" != module ]; then
+        _watch_fw=1
+        inotifyd "$LIB_DIR/notify.sh" "$MODDIR:nny" "$SYSNET/ipv4/ip_forward:cc" >/dev/null 2>&1 &
+    else
+        inotifyd "$LIB_DIR/notify.sh" "$MODDIR:nny" >/dev/null 2>&1 &
+    fi
     _watch=$!
     echo "$_watch" > "$RUN/daemon.watch"        # for daemon_exit_cmd
 }
@@ -1210,7 +1222,7 @@ daemon_main() {
     trap '' USR1
     trap 'trap "" TERM INT; exec sh "$MODDIR/ctl.sh" daemon-exit' TERM INT
     echo $$ > "$RUN/daemon.pid"
-    rm -f "$RUN/stop" "$RUN/wake" "$RUN/daemon.sleep" "$RUN/daemon.watch" "$RUN/apps.kernel" "$RUN/apps.old" "$RUN/apps.failed" "$RUN/login.failed" "$RUN/linklocal.failed"
+    rm -f "$RUN/stop" "$RUN/wake" "$RUN/daemon.sleep" "$RUN/daemon.watch" "$RUN/apps.kernel" "$RUN/apps.old" "$RUN/apps.failed" "$RUN/login.failed" "$RUN/linklocal.failed" "$RUN/hotspot.failed" "$RUN/hotspot.notc"
     _in_daemon=1
     log "daemon: started ($(module_version), unbound $(unbound_version))"
     _ms_shown="Starting"; _ms_res=""
@@ -1329,7 +1341,7 @@ daemon_main() {
         fi
         # No redirect, no app's rule: an app would be without any DNS. For one
         # that could not be removed with it (builtins only if there is none).
-        [ "$_applied" = 1 ] || { apps_clear; login_clear; linklocal_clear; }
+        [ "$_applied" = 1 ] || { hotspot_clear; apps_clear; login_clear; linklocal_clear; }
         # The redirect is as this pass's setting wants: ctl.sh redirect may answer.
         [ -e "$RUN/redirect.seen" ] && rm -f "$RUN/redirect.seen"
 
@@ -1360,8 +1372,12 @@ daemon_main() {
         if [ -n "$_watch" ] && ! proc_alive "$_watch"; then
             wait "$_watch" 2>/dev/null
             _watch=""; rm -f "$RUN/daemon.watch"
-            [ "$_poll" -gt 10 ] && _poll=10
-            log "daemon: inotifyd not available; checking for disable every $_poll s"
+            if [ "$_watch_fw" = 1 ]; then
+                watch_start module          # perhaps it was ip_forward
+            else
+                [ "$_poll" -gt 10 ] && _poll=10
+                log "daemon: inotifyd not available; checking for disable every $_poll s"
+            fi
         fi
 
         # Sleep until the next poll, a retry is due or a wake comes (Unbound's
@@ -1369,6 +1385,8 @@ daemon_main() {
         # this pass (a long health look, say): that wake would be lost.
         [ -f "$RUN/wake" ] && continue
         _wait="$_poll"
+        # A hotspot just appeared: Android sets it up in steps.
+        [ "$_applied" = 1 ] && [ "${_hot_soon:-0}" -gt 0 ] && [ "$_wait" -gt 2 ] && _wait=2
         if ! child_alive; then
             uptime_now
             _wait=$((_next_try - _now))

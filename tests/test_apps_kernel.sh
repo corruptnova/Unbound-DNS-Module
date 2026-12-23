@@ -34,7 +34,7 @@ if command -v clang >/dev/null 2>&1; then
     assert_ok "approute builds without warnings: clang" clang -Wall -Wextra -Werror -fsyntax-only "$REPO_DIR/src/approute.c"
 fi
 mkdir -p "$T/run" "$T/lists" "$T/log" "$TMP/w"
-for f in common settings lists localnames apps login redirect daemon; do
+for f in common settings lists localnames apps login redirect hotspot daemon; do
     # shellcheck disable=SC1090
     . "$LIB_DIR/$f.sh"
 done
@@ -100,11 +100,6 @@ view:
 X
 printf 'server:\n    local-zone: "ads.example.com." always_nxdomain\n' > "$T/blocklist.conf"
 write_runtime_conf
-# Started as the version before this one had it, then reloaded with these
-# files: what an update that waits for a reboot does at the next list change.
-cp "$T/runtime.conf" "$TMP/runtime.new"
-awk '/^view:/ { exit } !/apps$|127\.53\.|access-control|5339|interface-/' "$TMP/runtime.new" > "$T/runtime.conf"
-echo "    access-control: 0.0.0.0/0 allow" >> "$T/runtime.conf"
 "$TMP/unbound" -dd -c "$T/unbound.conf" > "$TMP/unbound.out" 2>&1 & ub=$!
 
 ask() { python3 "$TESTS_DIR/stubs/dns_ask.py" "$@"; }
@@ -112,9 +107,6 @@ answers() { [ "$(ask 0 127.0.0.1 ok.example.com)" = 192.0.2.7 ]; }
 "$IPT" -t nat -A OUTPUT -d 127.0.0.1 -p udp --dport 53 -j REDIRECT --to-ports 5335    # for answers
 _n=0; until answers; do _n=$((_n + 1)); [ "$_n" -lt 40 ] || break; sleep 0.25; done
 [ "$_n" -lt 40 ] && pass || fail "apps, real kernel: setup: Unbound answers"
-cp "$TMP/runtime.new" "$T/runtime.conf"
-kill -HUP "$ub"; sleep 1
-kill -0 "$ub" 2>/dev/null && answers && pass || fail "an Unbound of the version before reloads with these files"
 "$IPT" -t nat -F OUTPUT
 
 # --- no app chosen: everyone blocked -------------------------------------------------

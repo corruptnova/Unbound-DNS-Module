@@ -15,13 +15,10 @@ works; this file is about where things stand.
   request, nothing to `main` and no release of it until they say so. To
   watch on the phone: Back in the root manager, the keyboard, and the bar
   next to the gesture bar.
-- **Next: hotspot filtering** (asked for 2026-12-23): the design,
-  `docs/superpowers/specs/2026-12-23-hotspot-design.md`, waits for the
-  owner's yes; nothing is built. Decided so far: a switch "Filter hotspot
-  devices", on by default, on the Blocking tab; every ordinary DNS lookup of
-  a hotspot device goes to Unbound; only hotspot devices can reach it; a
-  device with its own encrypted DNS is let through ("Yeah, let it through").
-  What Android does is under "Hotspot" below.
+- **Hotspot filtering is built** (2026-12-23, item 67, same branch) and not
+  yet tried on a real hotspot: the owner gets it in the same test zip as the
+  tabs. To try: a device on the hotspot looks up a blocked name (as set, and
+  at 8.8.8.8), its own Private DNS, and `ctl.sh diag`'s "hotspot" part.
 - **Tried on the owner's phone** (2026-12-23, PR #51's build, Pixel 10 with
   FinaSU): "It all works". They had been asked to try a hot install over
   their version, Chrome and Firefox with item 60, apps without blocking on
@@ -637,8 +634,19 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     machine and had 3. The waits of that section are 10 s now; a module that
     misses the new network still fails them (tried).
 
-## What is left
+67. **Hotspot devices** (asked for 2026-12-23; design
+    `docs/superpowers/specs/2026-12-23-hotspot-design.md`, plan of the same
+    date). The owner chose "through Unbound" over Android's dnsmasq in the
+    middle ("Hotspot's are generally passworded and aren't open to untrusted
+    devices") and lets the devices' own encrypted DNS through ("Yeah, let it
+    through"), which r6 did not. See "Hotspot devices" in
+    `docs/DEVELOPMENT.md`. `test_hotspot_kernel.sh` passed on kernels 6.8,
+    5.4 and 4.15 in virtual machines, with IPv6. Found on the way and fixed:
+    an update that waits for a reboot replaced the files the running Unbound
+    reads; its next list update would have ended it, now that they name a
+    port it has not opened (`setup_data` leaves them, `_sd_new`).
 
+## What is left
 ### Decided by the owner
 
 - **Repository description and topics** are set on GitHub (description:
@@ -676,27 +684,21 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
   the manager's own part (the old folder moved aside, its timing) is only
   tried on the owner's phone.
 
-### Hotspot: what Android does
+### Hotspot: known only from Android's sources
 
-From reading Android's sources (2026-12-23); **not tried on a real hotspot**.
+Not tried on a real hotspot yet (item 67):
 
-- netd starts dnsmasq as uid 1052 (`dns_tether`), listening on the tether
-  interfaces' own addresses; DHCP and router advertisements give clients the
-  phone's address as their DNS server. dnsmasq's own lookups leave from the
-  phone, so the redirect already takes them to Unbound: devices that ask the
-  phone should already get the blocklists. An `fe80::` upstream may time out.
-- Devices with a DNS server of their own (8.8.8.8) get past. Idea: nat
-  PREROUTING on the tether interfaces, port 53 REDIRECT to the phone's own
-  dnsmasq, so Unbound opens no port on the hotspot.
-- The interfaces: `ip rule`'s tethering priority (21000; 18000 on Android 11)
-  with `iif`, or the rules in `tetherctrl_FORWARD`.
-- Android's BPF offload forwards IPv6 in tc ingress (priority 2; IPv4 3)
-  before netfilter, but for TCP SYN/FIN/RST and non-global addresses, so a
-  client's own IPv6 DNS server needs a tc rule before it.
-- **r6:** with "Stop apps using their own encrypted DNS" on, the listed names
-  don't exist for hotspot devices either, so one with Private DNS set to such
-  a name probably has no internet there. The owner was told and did not ask
-  to hold r6; "let it through" means the hotspot work must fix this.
+- The tethering rules' priorities, table 97, dnsmasq's uid 1052 (Android 10
+  or 11 on; before, it may run as another user, and then its lookups go to
+  5335 like any app's: filtered, but known encrypted DNS servers don't exist
+  for devices that ask the phone).
+- The fast path in tc at priority 2, and that Android adds IPv4 flows only
+  once they were forwarded. Phones that forward in hardware the same way
+  should behave alike; one that doesn't lets a device's own server past.
+- "Block connections without VPN": whether Android then drops lookups that
+  come in for Unbound.
+- Installing r6 or older over this by hot install while a hotspot runs, with
+  falling back off, may leave the rules until the next reboot.
 
 ### Open, not looked into further
 
@@ -1073,7 +1075,8 @@ passed, the emulator included.
   `daemon_main` in `module/lib/daemon.sh`). Unbound runs in the foreground
   under a keeper subshell of it (which wakes it when Unbound ends),
   chrooted in `/data/adb/unbound`, as uid 3003, on
-  `127.0.0.1@5335`; iptables redirects port 53 to it (`module/lib/redirect.sh`).
+  `127.0.0.1@5335`; iptables redirects port 53 to it (`module/lib/redirect.sh`),
+  and hotspot devices to port 5339 (`module/lib/hotspot.sh`).
 - State lives in `/data/adb/unbound/run/`: `bypass` (redirect held off),
   `health.error`, `recheck`, `netdns` ("PID ADDR..." while in the network
   DNS fallback), `reloaded`, `test-unbound.pid`, `test-unbound.log`,

@@ -100,6 +100,8 @@
         <div class="rows">
           <label class="toggle"><span class="grow">Stop apps using their own encrypted DNS<span class="sub"><span class="short">Browsers and apps use Unbound instead.</span><span class="long" hidden>Answers "no such domain" for known DNS-over-HTTPS servers, so browsers and apps use Unbound. Apps that reach such a server by its address still get past. Off: apps with their own encrypted DNS, such as Chrome's Secure DNS, skip Unbound and its blocking. Chrome set to a custom secure DNS provider stops loading pages until you turn that off there.</span></span></span>
             <span class="switch"><input type="checkbox" name="BLOCK_DOH"><span></span></span></label>
+          <label class="toggle"><span class="grow">Filter hotspot devices<span class="sub"><span class="short">Devices on your hotspot get your blocklists too.</span><span class="long" hidden>Devices on your hotspot get your blocklists too, also when they have a DNS server of their own set, but not when they use encrypted DNS of their own. Off: they use the network's DNS, as without this module.</span></span></span>
+            <span class="switch"><input type="checkbox" name="HOTSPOT"><span></span></span></label>
           <label class="field pad">Blocked names answer
             <select name="BLOCK_ANSWER">
               <option value="nxdomain">"Doesn't exist" (NXDOMAIN)</option>
@@ -168,7 +170,7 @@
       </div>
       <div class="part" id="part-blocked" data-part="activity" role="tabpanel">
         <section class="rows" aria-label="Recording">
-          <label class="toggle"><span class="grow">Record blocked lookups<span class="sub"><span class="short">Keeps the blocked names on this phone until you clear them.</span><span class="long" hidden>Off by default. While on, every blocked lookup is written to the phone's storage: a little more wear and battery, and a record of the blocked names this phone looked up, kept until you clear it. It can't tell which app asked.</span></span></span>
+          <label class="toggle"><span class="grow">Record blocked lookups<span class="sub"><span class="short">Keeps the blocked names on this phone until you clear them.</span><span class="long" hidden>Off by default. While on, every blocked lookup is written to the phone's storage: a little more wear and battery, and a record of the blocked names this phone and devices on its hotspot looked up, kept until you clear it. It can't tell which app or device asked.</span></span></span>
             <span class="switch"><input type="checkbox" id="blocked-switch"><span></span></span></label>
         </section>
         <section aria-label="Blocked names">

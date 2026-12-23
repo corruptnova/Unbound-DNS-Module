@@ -29,6 +29,7 @@ UNBOUND_MODDIR="${UNBOUND_MODDIR:-$(cd "${0%/*}" && pwd)}"
 . "$LIB_DIR/apps.sh"
 . "$LIB_DIR/login.sh"
 . "$LIB_DIR/redirect.sh"
+. "$LIB_DIR/hotspot.sh"
 . "$LIB_DIR/settings.sh"
 . "$LIB_DIR/daemon.sh"
 . "$LIB_DIR/fallback.sh"
@@ -408,7 +409,8 @@ _do_settings_apply() {
     esac
     # Only read by the supervisor and this script, or set on the running
     # Unbound with unbound-control (LOG_BLOCKED; LOCAL_NAMES, by the
-    # supervisor, woken for it): saved without a reload. NETWORK_FALLBACK
+    # supervisor, woken for it): saved without a reload. HOTSPOT is firewall
+    # rules, the supervisor's too. NETWORK_FALLBACK
     # too, which Unbound's configuration does not use: the supervisor,
     # woken, makes the redirect follow it at once, also while Unbound is down.
     _sup_only=1; _lb=0; _wake=0; _nf=0
@@ -416,7 +418,7 @@ _do_settings_apply() {
         case "${_kv%%=*}" in
             NOTIFY|CACHE_KEEP) ;;
             LOG_BLOCKED) _lb=1 ;;
-            LOCAL_NAMES) _wake=1 ;;
+            LOCAL_NAMES|HOTSPOT) _wake=1 ;;
             NETWORK_FALLBACK) _wake=1; _nf=1 ;;
             *) _sup_only=0 ;;
         esac
@@ -669,10 +671,10 @@ cmd_diag() {
     echo "its rules: $("$BIN/approute" list login 2>&1 | tr '\n' ' ')"
     # Not null, 0 or -1: Android may open the page in the browser (login.sh).
     echo "sign-in pages in the browser: $(device_config get captive_portal_login captive_portal_custom_tabs 2>/dev/null)"
-    _sec "listening sockets (port $UB_PORT)"
-    _hex="$(printf '%04X' "$UB_PORT")"
+    _sec "listening sockets (ports $UB_PORT and $HOT_PORT)"
+    _hex="$(printf '(%04X|%04X)' "$UB_PORT" "$HOT_PORT")"
     for _f in /proc/net/udp /proc/net/udp6 /proc/net/tcp /proc/net/tcp6; do
-        grep -i ":$_hex " "$_f" 2>/dev/null | awk -v f="${_f##*/}" '{print f, $2, "uid", $8}'
+        grep -iE ":$_hex " "$_f" 2>/dev/null | awk -v f="${_f##*/}" '{print f, $2, "uid", $8}'
     done
     _sec "redirect rules (packet counters)"
     for _i in iptables ip6tables; do
@@ -686,9 +688,20 @@ cmd_diag() {
         echo "-- iptables $_t $LOGIN_CHAIN"
         iptables -w -t "$_t" -L "$LOGIN_CHAIN" -v -n 2>&1
     done
+    for _t in "iptables mangle" "iptables nat" "ip6tables nat"; do
+        echo "-- $_t $HOT_CHAIN"
+        "${_t% *}" -w -t "${_t#* }" -L "$HOT_CHAIN" -v -n 2>&1
+    done
     echo "-- ip6tables filter $V6_CHAIN"
     ip6tables -w -L "$V6_CHAIN" -v -n 2>&1
     echo "::1 answers on (for link-local DNS servers): $(awk '$1 ~ /^0+1$/ && $2 == "80" { printf "%s ", $10 }' /proc/net/ipv6_route 2>/dev/null)"
+    _sec "hotspot"
+    hotspot_info
+    for _f in -4 -6; do _hot_ip "$_f" rule show | grep -E "^($HOT_PREF|21000|18000):" | sed "s/^/$_f /"; done
+    for _i in $(head -n 1 "$RUN/hotspot" 2>/dev/null); do
+        read -r _hl 2>/dev/null < "$SYSNET/ipv4/conf/$_i/route_localnet"; echo "$_i: route_localnet $_hl"
+        _hot_tc filter show dev "$_i" ingress | head -n 12
+    done
     _sec "networks and their DNS servers"
     dumpsys connectivity 2>/dev/null | grep -oE 'ni\{[A-Z_]+[^}]*\}|InterfaceName: [^ ]+|DnsAddresses: \[[^]]*\]|PrivateDnsServerName: [^ ]+|UsePrivateDns: [a-z]+' | head -n 40
     echo "private_dns_mode: $(settings get global private_dns_mode 2>/dev/null)"

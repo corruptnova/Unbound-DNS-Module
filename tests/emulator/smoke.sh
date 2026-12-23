@@ -347,6 +347,51 @@ wait_until 15 "own block applies (example.org)" unresolvable example.org
 ctl block-remove example.org >/dev/null
 wait_until 20 "removing it unblocks" resolves example.org
 
+say "hotspot devices (one behind the phone, asking 8.8.8.8 and the phone)"
+# Android's own tethering needs hardware the emulator lacks: a network of its
+# own at the end of a cable stands for the device, and what Android would set
+# (routing rule, route, forwarding) is set by hand. No IPv6 NAT here: IPv4
+# only; the rest: test_hotspot_kernel.sh.
+hs_bb=/data/adb/ksu/bin/busybox
+sh_dev "nohup $hs_bb unshare -n sleep 900 >/dev/null 2>&1 & echo \$! > /data/local/tmp/hs.pid"
+hs_pid="$(sh_dev "cat /data/local/tmp/hs.pid")"
+hs_in() { sh_dev "$hs_bb nsenter -t $hs_pid -n $* 2>&1"; }
+hs_apart() { [ -n "$hs_pid" ] && [ "$(sh_dev "readlink /proc/$hs_pid/ns/net")" != "$(sh_dev "readlink /proc/1/ns/net")" ]; }
+wait_quietly 10 hs_apart
+out="$(sh_dev "ip link add hs0 type veth peer name hs1 2>&1 && ip link set hs1 netns $hs_pid 2>&1 && echo made")"
+if hs_apart && [ "$out" = made ]; then
+    hs_in ip addr add 192.168.77.17/24 dev hs1; hs_in ip link set hs1 up; hs_in ip route add default via 192.168.77.1
+    ctl block-add hotspot.example.com >/dev/null
+    # hs_ask SERVER NAME: what the device gets: "blocked", "answered" or nothing.
+    hs_ask() {
+        hs_out="$(hs_in "$hs_bb timeout 8 $hs_bb nslookup $2 $1")"
+        case "$hs_out" in *NXDOMAIN*) echo blocked ;; *Name:*"$2"*) echo answered ;; esac
+    }
+    hs_gets() { [ "$(hs_ask "$2" "$3")" = "$1" ]; }
+    hs_rules() { ctl diag | grep -q '^hotspot: on, rules for hs0'; }
+    hs_norules() { ! sh_dev "iptables-save" | grep -q HOTSPOT; }
+    hs_norules && ok "no hotspot: no rule" || bad "hotspot rules without a hotspot"
+    sh_dev "ip addr add 192.168.77.1/24 dev hs0; ip link set hs0 up; ip route add 192.168.77.0/24 dev hs0 table 97; ip rule add pref 21000 iif hs0 lookup 97; echo 1 > /proc/sys/net/ipv4/ip_forward"
+    wait_until 15 "a hotspot appears: its rules are there well before the next poll" hs_rules
+    wait_until 20 "its device resolves www.example.com" hs_gets answered 8.8.8.8 www.example.com
+    wait_until 20 "its device, asking 8.8.8.8: a blocked name is blocked" hs_gets blocked 8.8.8.8 hotspot.example.com
+    wait_until 20 "its device, asking the phone: blocked" hs_gets blocked 192.168.77.1 hotspot.example.com
+    wait_until 20 "its device: a DNS-over-HTTPS server's name resolves (dns.google)" hs_gets answered 8.8.8.8 dns.google
+    [ "$FAILS" = 0 ] || { echo "$hs_out"; ctl diag | sed -n '/hotspot/,/networks and/p'; sh_dev "ip rule; iptables -w -t nat -vnL PREROUTING; iptables -w -t mangle -vnL PREROUTING"; }
+    ctl settings-apply HOTSPOT=0 >/dev/null
+    wait_until 15 "turned off: no rule left" hs_norules
+    ctl settings-apply HOTSPOT=1 >/dev/null
+    wait_until 15 "and on again" hs_rules
+    sh_dev "ip rule del pref 21000; echo 0 > /proc/sys/net/ipv4/ip_forward"
+    wait_until 15 "the hotspot is over: no rule left" hs_norules
+    [ "$(sh_dev "cat /proc/sys/net/ipv4/conf/hs0/route_localnet")" = 0 ] && ok "route_localnet off again" || bad "route_localnet still on"
+    sh_dev "ip link del hs0; ip route flush 192.168.77.0/24 table 97" >/dev/null 2>&1
+    ctl block-remove hotspot.example.com >/dev/null
+else
+    bad "hotspot: no device could be set up: $out, pid '$hs_pid'"
+fi
+[ -z "$hs_pid" ] || sh_dev "kill $hs_pid"
+
 say "apps without blocking (one app's lookups skip the lists, told apart by the kernel)"
 if [ -n "$app_uid" ]; then
     # app_lookup leaves curl's exit code in $rc; 6 = could not resolve.

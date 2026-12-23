@@ -160,26 +160,25 @@ unanswered). So:
 - Apps without blocking and the Wi-Fi login app: their lookups could not be
   told from others' (they come from the same address), so they fail at once
   (rules to `fe80::/10`, port 53, for each of their uids, only while IPv6 is
-  redirected), and Android asks the next server. A port of Unbound's own with their view would not do: a reload
-  with an `interface-view` for a port that is not open yet ends Unbound, and
-  an `access-control` that matches, as ours does, goes before it.
+  redirected), and Android asks the next server.
 - A socket that is not connected (`sendto`) still gets no answer from there.
   Android's resolver connects its sockets.
 
 **Apps' own encrypted DNS.** DNS-over-HTTPS runs on port 443 like any web
 traffic, so it is caught by the server's name: with `BLOCK_DOH=1` (the
-default) `doh_zones` in `settings.sh` writes an `always_nxdomain` zone into
-`options.conf` for each name in `conf/doh.list` (and all under it),
-whatever "blocked names answer" says: Firefox turns its default DoH off only
+default) `doh_zones` in `settings.sh` writes an `always_nxdomain` zone for
+each name in `conf/doh.list` (and all under it) into `options.conf`, in the
+view `phone`, which only port 5335 has (hotspot devices, below, keep their
+encrypted DNS), whatever "blocked names answer" says: Firefox turns its default DoH off only
 on "no such domain" for `use-application-dns.net`. Browsers in automatic
 mode then fall back to the phone's DNS. `options.conf` is rewritten at
 every start and settings change, so an update has the zones at its first
 start and the switch is an ordinary settings reload; the blocklist count
 stays the lists'. The allowlist wins: a listed name it covers is left out,
-a name it allows under a listed one gets a `transparent` zone, and an
-allowlist change rewrites `options.conf` before its reload. A name a list
-blocks too loads with a warning ("duplicate local-zone"), the list's line,
-read later, winning. Apps that reach a server by its address still get
+a name it allows under a listed one gets a `transparent` zone. The view
+answers before the lists do, so a name you block under such an allowed one is
+in it as well, and a change to either list rewrites `options.conf` before its
+reload. Apps that reach a server by its address still get
 past (names only, the owner's choice).
 
 **Apps without blocking** (`lib/apps.sh`, `src/approute.c`). Android's
@@ -226,6 +225,43 @@ them.
 
 `test_apps_kernel.sh` checks all this on a real kernel, in a network
 namespace, with sockets opened and handed over as netd does.
+
+**Hotspot devices** (`lib/hotspot.sh`; `HOTSPOT=1`, the default). Android
+tells these devices to ask the phone, where its own DNS server (dnsmasq, uid
+1052) forwards to the network's: lookups from the phone, which the redirect
+takes. For devices with a DNS server of their own, and so that all of them
+get the same answers, port 53 of what comes in by the hotspot's interfaces
+goes to Unbound itself, on a second port, 5339. It has the lists, but not the
+view `phone`, so these devices' own encrypted DNS works. dnsmasq's lookups are redirected to 5339 too, so a device
+that comes before the rules, or a kernel without them, is still filtered.
+
+- The interfaces: those with a routing rule of Android's for tethering
+  (`iif`, priority 21000; 18000 up to Android 11), while
+  `/proc/sys/net/ipv4/ip_forward` is 1. inotifyd watches that file, which
+  Android writes as a hotspot starts and ends, and wakes the supervisor;
+  after a change it looks again every 2 s, five times.
+- Unbound listens on loopback only. IPv4: nat PREROUTING sends the lookup to
+  127.0.0.1:5339, and the interface gets `route_localnet`, without which the
+  kernel drops it. That would let a device talk to everything on the phone's
+  127.0.0.1, so mangle PREROUTING first drops what it sends to or from
+  127.0.0.0/8 itself; no mangle table, no IPv4 rules. IPv6: to [::1]:5339,
+  by the interface's `local ::1` route (`redirect_linklocal`, above).
+- Unbound's answers leave from 127.0.0.1 and ::1, and a VPN on the phone
+  takes what the phone's own sockets send. A routing rule (priority 5339)
+  sends what comes from these addresses to table 97, Android's for the
+  hotspot's networks.
+- Android forwards IPv6 in tc, before the firewall (priority 2). A tc rule of
+  priority 1 has port 53 leave that path. IPv4 needs none: Android adds an
+  IPv4 flow only once it was forwarded, and these are not.
+- All of it goes before the redirect goes, and `route_localnet` back to 0
+  where we set it. With `HOTSPOT=0` dnsmasq is let past instead.
+- Unbound's ports refuse nobody by address (`interface-action`, an
+  `access-control` for loopback only): what reaches them came through these
+  rules. An `access-control` for everyone would go before the port's view.
+
+`test_hotspot_kernel.sh` (a real kernel: a device in a network of its own,
+Android's routing rules, a VPN, the fast path) and `test_ctl_hotspot.sh` (the
+supervisor) test it.
 
 **Wi-Fi login pages** (`lib/login.sh`, `src/approute.c`). Often only the
 Wi-Fi's own DNS server knows the page to sign in on, so the login app's

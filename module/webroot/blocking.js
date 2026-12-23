@@ -154,18 +154,21 @@
     act(() => ctl('set', 'refresh_hours', hours), 'Refresh interval saved');
   });
 
-  // --- the two settings here: applied at once ----------------------------------------------
+  // --- the settings here: applied at once --------------------------------------------------
 
   const doh = document.querySelector('[name="BLOCK_DOH"]');
+  const hotspot = document.querySelector('[name="HOTSPOT"]');
   const answer = document.querySelector('[name="BLOCK_ANSWER"]');
   live.settings.draw((v) => {
     loadedNow('blocking');
     if (!acting) {
       doh.checked = v.settings.BLOCK_DOH === '1';
+      hotspot.checked = v.settings.HOTSPOT === '1';
       answer.value = v.settings.BLOCK_ANSWER;
     }
     $('apps-count').textContent = `${v.apps ? count(v.apps, 'app') : 'None'} · For apps that break when something is blocked.`;
   });
   doh.addEventListener('change', () => { const v = doh.checked ? 1 : 0; act(() => setNow('BLOCK_DOH', v)); });
+  hotspot.addEventListener('change', () => { const v = hotspot.checked ? 1 : 0; act(() => setNow('HOTSPOT', v)); });
   answer.addEventListener('change', () => { const v = answer.value; act(() => setNow('BLOCK_ANSWER', v)); });
 })();

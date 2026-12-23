@@ -1,0 +1,237 @@
+#!/bin/sh
+# Hotspot devices' lookups on a real kernel: the module's own rules, the real
+# iptables, ip, tc and approute, a real Unbound, and a device behind the phone
+# in a network of its own, with Android's routing rules (RouteController.cpp).
+. "${TESTS_DIR:-$(dirname "$0")}/lib.sh"
+
+# By path: busybox in standalone mode puts its own ip and unshare first.
+tool() { for _d in /usr/sbin /sbin /usr/bin /bin /usr/local/bin; do [ -x "$_d/$1" ] && { echo "$_d/$1"; return; }; done; }
+IPT="$(tool iptables)"; IP="$(tool ip)"; TCB="$(tool tc)"; UNSHARE="$(tool unshare)"; NSENTER="$(tool nsenter)"; UNBOUND="$(tool unbound)"
+CC="${CC:-$(command -v cc || command -v gcc || command -v clang)}"
+if [ -z "$IPT" ] || [ -z "$IP" ] || [ -z "$TCB" ] || [ -z "$UNSHARE" ] || [ -z "$NSENTER" ] || [ -z "$UNBOUND" ] || [ "$(id -u)" != 0 ] \
+        || [ -z "$CC" ] || ! command -v python3 >/dev/null 2>&1 || ! command -v dig >/dev/null 2>&1 || ! "$UNSHARE" -n true 2>/dev/null; then
+    [ "${CI:-}" != true ] || fail "hotspot, real kernel: cannot run here (iptables '$IPT', ip '$IP', tc '$TCB', unshare '$UNSHARE', nsenter '$NSENTER', unbound '$UNBOUND', compiler '$CC')"
+    echo "test_hotspot_kernel.sh: skipped (needs root, iptables, ip, tc, unshare, nsenter, unbound, dig, python3, a C compiler)"
+    [ "$FAILS" = 0 ]; exit
+fi
+if [ -z "${IN_NETNS:-}" ]; then
+    export TESTS_DIR IN_NETNS=1
+    # shellcheck disable=SC2086
+    "$UNSHARE" -n ${SHELL_CMD:-sh} "$0"; exit
+fi
+
+cp "$UNBOUND" "$TMP/unbound"                # AppArmor confines it by path
+T="$TMP/data"
+export UNBOUND_MODDIR="$TMP/module" UNBOUND_DATA="$T" UNBOUND_USERDE="$TMP/none" UNBOUND_APPDATA="$TMP/none" UNBOUND_USERDATA="$TMP/none"
+export UNBOUND_IP="$IP" UNBOUND_TC="$TCB"
+cp -R "$REPO_DIR/module" "$TMP/module"; mkdir -p "$TMP/module/bin" "$T/run" "$T/lists" "$T/log" "$TMP/w"
+assert_ok "approute builds" "$CC" -O2 -o "$TMP/module/bin/approute" "$REPO_DIR/src/approute.c"
+for f in common settings lists localnames apps login redirect hotspot daemon; do
+    # shellcheck disable=SC1090
+    . "$LIB_DIR/$f.sh"
+done
+fail_context() {
+    "$IP" rule show; "$IPT" -t nat -S PREROUTING; "$IPT" -t nat -S UNBOUND_HOTSPOT; "$IPT" -t mangle -S UNBOUND_HOTSPOT
+    cat "$T/run/hotspot"; tail -n 5 "$T/log/module.log" "$TMP"/*.out
+}
+pids=""
+trap 'kill $pids 2>/dev/null; wait; rm -rf "$TMP"' EXIT
+
+# --- the phone, a device on its hotspot, and the internet -------------------------------
+V6=0; [ -e /proc/net/if_inet6 ] && V6=1
+if [ "$V6" = 0 ]; then
+    [ "${CI:-}" != true ] || fail "hotspot, real kernel: no IPv6 here"
+    echo "note: test_hotspot_kernel.sh: no IPv6 here; its IPv6 part is left out"
+fi
+"$UNSHARE" -n /bin/sleep 600 & dev=$!; "$UNSHARE" -n /bin/sleep 600 & net=$!; pids="$dev $net"
+mine="$(readlink /proc/self/ns/net)"
+for _p in $dev $net; do
+    _n=0; until [ "$(readlink "/proc/$_p/ns/net")" != "$mine" ] || [ "$_n" -ge 50 ]; do sleep 0.1; _n=$((_n + 1)); done
+done
+on_dev() { "$NSENTER" -t "$dev" -n "$@"; }
+on_net() { "$NSENTER" -t "$net" -n "$@"; }
+S4=8.8.8.8; S6=2001:4860:4860::8888; P4=192.168.43.1; P6=2001:db8:43::1
+hotspot_up() {
+    "$IP" link add wlan1 type veth peer name eth0 netns "$dev" && "$IP" link set wlan1 up && on_dev "$IP" link set eth0 up
+    "$IP" addr add "$P4/24" dev wlan1; "$IP" route add 192.168.43.0/24 dev wlan1 table 97
+    on_dev "$IP" addr add 192.168.43.17/24 dev eth0; on_dev "$IP" route add default via "$P4"
+    "$IP" rule add pref 21000 iif wlan1 lookup 1010
+    if [ "$V6" = 1 ]; then
+        "$IP" -6 addr add "$P6/64" dev wlan1 nodad; "$IP" -6 route add 2001:db8:43::/64 dev wlan1 table 97
+        on_dev "$IP" -6 addr add 2001:db8:43::17/64 dev eth0 nodad; on_dev "$IP" -6 route add default via "$P6"
+        "$IP" -6 rule add pref 21000 iif wlan1 lookup 1010
+        echo 1 > /proc/sys/net/ipv6/conf/all/forwarding
+    fi
+    echo 1 > /proc/sys/net/ipv4/ip_forward
+}
+{
+    for _w in "" on_dev on_net; do $_w "$IP" link set lo up; done
+    "$IP" link add wlan0 type veth peer name eth0 netns "$net"
+    "$IP" link set wlan0 up; on_net "$IP" link set eth0 up
+    "$IP" addr add 10.0.0.2/24 dev wlan0; on_net "$IP" addr add 10.0.0.1/24 dev eth0; on_net "$IP" addr add "$S4/32" dev lo
+    for _f in -4 -6; do
+        [ "$_f$V6" = -60 ] && continue
+        "$IP" $_f rule add pref 20000 lookup 97; "$IP" $_f rule add pref 29000 lookup 1010
+    done
+    "$IP" route add default via 10.0.0.1 dev wlan0 table 1010
+    "$IPT" -t nat -A POSTROUTING -o wlan0 -j MASQUERADE
+    if [ "$V6" = 1 ]; then
+        "$IP" -6 addr add 2001:db8::2/64 dev wlan0 nodad; on_net "$IP" -6 addr add 2001:db8::1/64 dev eth0 nodad
+        on_net "$IP" -6 addr add "$S6/128" dev lo nodad; on_net "$IP" -6 route add 2001:db8:43::/64 via 2001:db8::2
+        "$IP" -6 route add default via 2001:db8::1 dev wlan0 table 1010
+    fi
+} || fail "hotspot, real kernel: setup: the network"
+
+# The internet's DNS server knows every name; also on port 853 (as an encrypted
+# one would be reached) and 5399 (for the module's Unbound).
+{
+    echo "server:"
+    for _p in 53 853 5399; do echo "    interface: $S4@$_p"; [ "$V6" = 0 ] || echo "    interface: $S6@$_p"; done
+    cat <<X
+    access-control: 0.0.0.0/0 allow
+    access-control: ::/0 allow
+    directory: "$TMP/w"
+    chroot: ""
+    username: ""
+    pidfile: ""
+    use-syslog: no
+    do-daemonize: no
+    local-data: "shop.ads.example.com. A 192.0.2.9"
+    local-data: "dns.google. A 192.0.2.10"
+    local-data: "ok.example.com. A 192.0.2.7"
+X
+} > "$TMP/net.conf"
+on_net "$TMP/unbound" -c "$TMP/net.conf" > "$TMP/net.out" 2>&1 & pids="$pids $!"
+
+# --- the module's Unbound, with its own unbound.conf and runtime.conf ------------------------
+sed -e "s|/data/adb/unbound|$T|g" -e 's|^\( *username:\).*|\1 ""|' -e 's|^\( *chroot:\).*|\1 ""|' \
+    "$REPO_DIR/module/conf/unbound.conf" > "$T/unbound.conf"
+sed "s|/data/adb/unbound|$T|g" "$REPO_DIR/module/conf/control.conf" > "$T/control.conf"
+: > "$T/custom.conf"
+{
+    printf 'server:\n    module-config: "iterator"\nforward-zone:\n    name: "."\n    forward-addr: %s@5399\n' "$S4"
+    printf 'view:\n    name: "phone"\n    view-first: yes\n'; doh_zones | sed 's/^/    /'
+} > "$T/options.conf"
+printf 'server:\n    local-zone: "ads.example.com." always_nxdomain\n' > "$T/blocklist.conf"
+write_runtime_conf
+"$TMP/unbound" -dd -c "$T/unbound.conf" > "$TMP/unbound.out" 2>&1 & pids="$pids $!"
+
+hotspot_up
+if [ "$V6" = 1 ]; then python3 "$TESTS_DIR/stubs/dns_forward.py" 1052 "$S4" "$P4" "$P6" > "$TMP/dnsmasq.out" 2>&1 &
+else python3 "$TESTS_DIR/stubs/dns_forward.py" 1052 "$S4" "$P4" > "$TMP/dnsmasq.out" 2>&1 & fi
+pids="$pids $!"
+
+# ask WHERE SERVER NAME [dig options]: the address, or what went wrong.
+ask() {
+    _aw="$1"; _as="$2"; _an="$3"; shift 3
+    _ao="$($_aw dig +time=2 +tries=1 "@$_as" "$_an" A "$@" 2>&1)"
+    case "$_ao" in
+        *"status: NOERROR"*) printf '%s\n' "$_ao" | awk '$4 == "A" { print $5; exit }' ;;
+        *"status: "*) printf '%s\n' "$_ao" | sed -n 's/.*status: \([A-Z]*\).*/\1/p' ;;
+        *) echo "no answer" ;;
+    esac
+}
+BAD=shop.ads.example.com; OK=ok.example.com; DOH=dns.google
+_n=0; until [ "$(ask "" 127.0.0.1 $OK -p 5335)" = 192.0.2.7 ] && [ "$(ask on_dev "$P4" $OK)" = 192.0.2.7 ]; do _n=$((_n + 1)); [ "$_n" -lt 20 ] || break; sleep 0.25; done
+[ "$_n" -lt 20 ] && pass || fail "hotspot, real kernel: setup: Unbound and the device's lookups answer"
+servers="$P4 $S4"
+if [ "$V6" = 1 ]; then
+    LL="$("$IP" -6 -o addr show dev wlan1 scope link | awk '{ sub(/\/.*/, "", $4); print $4; exit }')"
+    servers="$P4 $S4 $P6 $S6 $LL%eth0"
+fi
+# all_answer LABEL: whatever server the device asks, it is Unbound that answers.
+all_answer() {
+    for _s in $servers; do
+        for _t in "" +tcp; do
+            [ "$(ask on_dev "$_s" $BAD $_t)/$(ask on_dev "$_s" $OK $_t)/$(ask on_dev "$_s" $DOH $_t)" = NXDOMAIN/192.0.2.7/192.0.2.10 ] && pass \
+                || fail "$1: asking $_s $_t: blocked name $(ask on_dev "$_s" $BAD $_t), other name $(ask on_dev "$_s" $OK $_t), encrypted server's name $(ask on_dev "$_s" $DOH $_t)"
+        done
+    done
+}
+
+# --- without the module; with its redirect alone ------------------------------------------------
+assert_eq "without the module: nothing blocked" "192.0.2.9 192.0.2.9" "$(ask on_dev "$P4" $BAD) $(ask on_dev "$S4" $BAD)"
+rules0="$("$IP" rule show)"
+_maint=1; redirect_apply && pass || fail "redirect up"
+assert_eq "asking the phone, before the hotspot's own rules: blocked" NXDOMAIN "$(ask on_dev "$P4" $BAD)"
+assert_eq "asking the phone, before them: its encrypted DNS server's name resolves" 192.0.2.10 "$(ask on_dev "$P4" $DOH)"
+assert_eq "the phone's own apps: that name refused" NXDOMAIN "$(ask "" "$S4" $DOH)"
+
+# --- with them -------------------------------------------------------------------------------------
+_n=0; until [ "$V6" = 0 ] || [ -n "$(_hot_v6 wlan1)" ] || [ "$_n" -ge 20 ]; do redirect_linklocal; sleep 0.3; _n=$((_n + 1)); done
+hotspot_sync
+all_answer "hotspot"
+assert_eq "its encrypted DNS (port 853) let through" 192.0.2.9 "$(ask on_dev "$S4" $BAD -p 853 +tcp)"
+assert_eq "the phone's own apps as before" "NXDOMAIN NXDOMAIN 192.0.2.7" "$(ask "" "$S4" $BAD) $(ask "" "$S4" $DOH) $(ask "" "$S4" $OK)"
+assert_eq "the diagnostics name the interface" "hotspot: on, rules for wlan1; IPv6: $([ "$V6" = 1 ] && echo wlan1 || echo none)" "$(hotspot_info)"
+
+# --- nobody else gets in ----------------------------------------------------------------------------
+for _p in 53 5335 5339; do
+    assert_eq "from the network the phone is on: port $_p closed" "no answer" "$(ask on_net 10.0.0.2 $OK -p $_p)"
+    [ "$V6" = 0 ] || assert_eq "over IPv6: port $_p closed" "no answer" "$(ask on_net 2001:db8::2 $OK -p $_p)"
+done
+assert_eq "a device: the phone's port 5335 closed" "no answer" "$(ask on_dev "$P4" $OK -p 5335)"
+# A device that sends to the phone's 127.0.0.1 itself. 5335 stands for any
+# service on the phone's loopback.
+on_dev "$IP" addr del 127.0.0.1/8 dev lo; on_dev "$IP" link set lo down
+on_dev sh -c 'echo 1 > /proc/sys/net/ipv4/conf/all/route_localnet'
+on_dev "$IP" route add 127.0.0.1/32 via "$P4" dev eth0 src 192.168.43.17
+assert_eq "a device: the phone's loopback closed" "no answer" "$(ask on_dev 127.0.0.1 $OK -p 5335)"
+"$IPT" -t mangle -D PREROUTING -j UNBOUND_HOTSPOT
+assert_eq "(it is our rule that closes it)" 192.0.2.7 "$(ask on_dev 127.0.0.1 $OK -p 5335)"
+hotspot_sync
+assert_eq "the rule put back: closed again" "no answer" "$(ask on_dev 127.0.0.1 $OK -p 5335)"
+on_dev "$IP" route del 127.0.0.1/32; on_dev "$IP" link set lo up
+
+# --- a VPN on the phone: its rule takes what any app sends, Unbound's answers too -----------------
+"$IP" link add tun0 type dummy 2>/dev/null || "$IP" link add tun0 type veth peer name tun0far
+"$IP" link set tun0 up; "$IP" addr add 10.9.0.2/32 dev tun0; "$IP" route add default dev tun0 table 1050
+"$IP" rule add pref 13000 iif lo uidrange 0-99999 lookup 1050
+"$IP" rule add pref 12999 to "$S4" ipproto tcp dport 5399 lookup 1010 2>/dev/null    # Unbound's own way out
+"$IP" rule add pref 12998 to "$S4" ipproto udp dport 5399 lookup 1010 2>/dev/null || "$IP" rule add pref 12998 to "$S4" lookup 1010
+if [ "$V6" = 1 ]; then
+    "$IP" -6 addr add fd09::2/128 dev tun0 nodad; "$IP" -6 route add default dev tun0 table 1050
+    "$IP" -6 rule add pref 13000 iif lo uidrange 0-99999 lookup 1050
+fi
+all_answer "a VPN on the phone"
+"$IP" rule del pref 5339
+assert_eq "(it is our rule that brings the answers back)" "no answer" "$(ask on_dev "$S4" $OK)"
+hotspot_sync
+assert_eq "the rule put back: answered again" 192.0.2.7 "$(ask on_dev "$S4" $OK)"
+for _p in 12998 12999 13000; do "$IP" rule del pref $_p; done 2>/dev/null; [ "$V6" = 0 ] || "$IP" -6 rule del pref 13000
+
+# --- Android's fast path for IPv6: past the firewall -------------------------------------------------
+if [ "$V6" = 1 ] && "$TCB" qdisc add dev wlan1 clsact 2>/dev/null \
+        && "$TCB" filter add dev wlan1 ingress prio 2 protocol ipv6 u32 match ip6 dst "$S6/128" action mirred egress redirect dev wlan0 2>/dev/null; then
+    assert_eq "(the fast path takes the lookup past the firewall)" "no answer" "$(ask on_dev "$S6" $BAD)"
+    hotspot_sync
+    assert_eq "the fast path: a device's own IPv6 server: Unbound answers" NXDOMAIN "$(ask on_dev "$S6" $BAD)"
+    hotspot_sync; assert_eq "the fast path: our rule there once" 1 "$("$TCB" filter show dev wlan1 ingress | grep -c 'pref 1 u32.*fh .*flowid')"
+elif [ "$V6" = 1 ]; then
+    echo "note: test_hotspot_kernel.sh: this kernel has no clsact or u32; the fast path is left out"
+fi
+
+# --- turned off in the settings; on again ---------------------------------------------------------------
+echo "HOTSPOT=0" > "$SETTINGS"; hotspot_flipped && pass || fail "off: noticed"
+redirect_apply; hotspot_sync
+assert_eq "off: devices use the network's DNS" "192.0.2.9 192.0.2.9" "$(ask on_dev "$P4" $BAD) $(ask on_dev "$S4" $BAD)"
+assert_eq "off: the phone's own apps still filtered" NXDOMAIN "$(ask "" "$S4" $BAD)"
+rm -f "$SETTINGS"; redirect_apply; hotspot_sync; all_answer "on again"
+
+# --- the hotspot over, and a new one -------------------------------------------------------------------------
+"$IP" rule del pref 21000; [ "$V6" = 0 ] || "$IP" -6 rule del pref 21000
+hotspot_sync
+assert_eq "over: route_localnet off again" 0 "$(cat /proc/sys/net/ipv4/conf/wlan1/route_localnet)"
+"$IPT" -t nat -S | grep -q HOTSPOT && fail "over: no rule left" || pass
+"$IP" link del wlan1; hotspot_up
+_n=0; until [ "$V6" = 0 ] || [ -n "$(_hot_v6 wlan1)" ] || [ "$_n" -ge 20 ]; do redirect_linklocal; sleep 0.3; _n=$((_n + 1)); done
+hotspot_sync
+servers="$S4"; [ "$V6" = 0 ] || servers="$S4 $S6"
+all_answer "a new hotspot"
+
+# --- Unbound held off or the module stopped: the network's DNS, nothing of ours left ------------------------------
+redirect_remove
+assert_eq "without the redirect: devices use the network's DNS" 192.0.2.9 "$(ask on_dev "$S4" $BAD)"
+assert_eq "without the redirect: no routing rule of ours" "$rules0" "$("$IP" rule show)"
+{ "$IPT" -t nat -S; "$IPT" -t mangle -S; } | grep -q UNBOUND && fail "without the redirect: no firewall rule of ours" || pass
+done_testing

@@ -36,7 +36,7 @@ require('./harness.cjs')(async (t) => {
 
   // --- blocked ----------------------------------------------------------------
   check('blocked: blurb', (await t.text('#part-blocked')).includes(
-    "Off by default. While on, every blocked lookup is written to the phone's storage: a little more wear and battery, and a record of the blocked names this phone looked up, kept until you clear it. It can't tell which app asked."));
+    "Off by default. While on, every blocked lookup is written to the phone's storage: a little more wear and battery, and a record of the blocked names this phone and devices on its hotspot looked up, kept until you clear it. It can't tell which app or device asked."));
   check('blocked: off message', await t.is('#blocked-empty', 'Recording is off.'), await t.text('#blocked-empty'));
   check('blocked: switch off at first', !(await page.isChecked('#blocked-switch')));
   await t.shot('blocked-off');

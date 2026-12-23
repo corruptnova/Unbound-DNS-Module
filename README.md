@@ -14,6 +14,9 @@ release is published whenever Unbound or one of its libraries updates.
   Browsers and apps with their own encrypted DNS (DNS-over-HTTPS), such as
   Chrome's, are made to use Unbound too: known DNS-over-HTTPS servers don't
   exist for them.
+- **Devices on your hotspot** get your blocklists too, also those with a DNS
+  server of their own set (8.8.8.8). Encrypted DNS of their own is let
+  through. One switch turns this off.
 - **Blocklists:** lists in hosts, domain, adblock, dnsmasq or Unbound format,
   plus domains you always or never block. A blocked domain includes its
   subdomains, and your own entries always win.
@@ -72,7 +75,7 @@ need a WebUI host app such as KsuWebUI or MMRL.
   - "Always block" and "Never block", for your own domains. "Never block"
     wins over the lists and over "Always block" for the same name.
   - "Apps without blocking", "Stop apps using their own encrypted DNS" (on),
-    and what blocked names answer ("no such domain" or 0.0.0.0).
+    "Filter hotspot devices" (on), and what blocked names answer ("no such domain" or 0.0.0.0).
 - **Activity:** record which names are blocked and how often, and allow one
   with a tap; statistics and Clear DNS cache; the logs with a diagnostics
   report.
@@ -157,6 +160,11 @@ paste the report into a bug report.
   part of Android can't be chosen; a resolver that blocks by itself (Quad9,
   NextDNS) still does. On a network whose only DNS server has a link-local
   IPv6 address (`fe80::...`), these apps can't look anything up.
+- **Hotspot devices** are filtered while the redirect is on, on a Wi-Fi, USB
+  or Bluetooth hotspot. What still gets past: encrypted DNS of their own (a
+  phone's Private DNS, a browser's secure DNS), a VPN on the device, and, on
+  kernels that can't redirect IPv6 DNS, an IPv6 DNS server set on the device.
+  "Apps without blocking" is about the phone's own apps only.
 - **A Wi-Fi's login page shares answers too,** as on any Android phone: what
   that Wi-Fi's DNS server told the login app stays in the same cache, so other
   apps can get those few names' answers from it, until they run out or you

@@ -30,7 +30,7 @@ export UNBOUND_MODDIR="$TMP/module" UNBOUND_DATA="$T" UNBOUND_USERDE="$TMP/userd
 cp -R "$REPO_DIR/module" "$TMP/module"; mkdir -p "$TMP/module/bin" "$T/run" "$T/lists" "$T/log" "$TMP/w"
 AR="$TMP/module/bin/approute"
 "$CC" -O2 -o "$AR" "$REPO_DIR/src/approute.c" || fail "login, real kernel: setup: approute builds"
-for f in common settings apps login redirect; do
+for f in common settings apps login redirect hotspot; do
     # shellcheck disable=SC1090
     . "$LIB_DIR/$f.sh"
 done

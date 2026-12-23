@@ -123,6 +123,19 @@ require('./harness.cjs')(async (t) => {
   await t.clearToast();
   await page.click(`${doh} .switch`);
   check('apps\' own encrypted DNS: back on', await t.toast('Applied') && !t.file('settings.conf').includes('BLOCK_DOH=') && options().includes('local-zone: "dns.google." always_nxdomain'));
+  // Hotspot devices: firewall rules, so nothing of Unbound's changes.
+  const hot = 'label.toggle:has(input[name=HOTSPOT])';
+  check('hotspot: switch on by default', await page.isChecked('input[name=HOTSPOT]'));
+  check('hotspot: labelled', (await t.text(hot)).includes('Filter hotspot devices'));
+  check('hotspot: says what still gets past', (await t.text(hot)).includes('encrypted DNS'));
+  const before = options();
+  await t.clearToast();
+  await page.click(`${hot} .switch`);
+  check('hotspot: turned off', await t.toast('Applied') && t.file('settings.conf').includes('HOTSPOT=0'), await t.text('#toast'));
+  await t.clearToast();
+  await page.click(`${hot} .switch`);
+  check('hotspot: back on', await t.toast('Applied') && !t.file('settings.conf').includes('HOTSPOT='));
+  check('hotspot: Unbound\'s options unchanged', options() === before);
   await t.clearToast();
   await page.selectOption('[name=BLOCK_ANSWER]', 'null');
   check('blocked names answer: applied', await t.toast('Applied') && t.file('settings.conf').includes('BLOCK_ANSWER=null') && t.file('blocklist.conf').includes('always_null') && !t.file('blocklist.conf').includes('always_nxdomain'), t.file('settings.conf'));
