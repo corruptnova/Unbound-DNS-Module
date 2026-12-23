@@ -119,6 +119,8 @@ mkdir -p "$TMP/userde/0/com.bank.app" "$TMP/userde/10/com.bank.app" "$TMP/userde
 chown $BANK "$TMP/userde/0/com.bank.app"; chown $BANK2 "$TMP/userde/10/com.bank.app"; chown $OTHER "$TMP/userde/0/com.other.app"
 "$IP" rule add pref 5337 from 192.0.2.77 lookup main                  # someone else's, same number
 rules0="$("$IP" rule show)"; [ "$V6" = 1 ] && rules60="$("$IP" -6 rule show)"
+local6() { "$IP" -6 route show table local | grep '^local ::1 '; }
+[ "$V6" = 1 ] && local60="$(local6)"
 redirect_apply && pass || fail "redirect up"
 assert_eq "none chosen: blocked" NXDOMAIN "$(ask $BANK $S4 $BLOCKED)"
 assert_eq "none chosen: other names resolve" 192.0.2.7 "$(ask $BANK $S4 ok.example.com)"
@@ -142,7 +144,8 @@ wait $_cp
 assert_eq "check: several at once: always yes" "" "$(sort "$TMP/checks" | uniq -c)"
 assert_eq "check: leaves nothing" "$rules0" "$("$IP" rule show)"
 assert_ok "set: none for IPv6, whether or not this kernel has it" "$AR" set 6
-for _b in "" set "set 5" "set 4 999" "set 4 x" "set 4 -1" "set 4 4294967295" "list" "list 4 1" "bogus 4"; do
+for _b in "" set "set 5" "set 4 999" "set 4 x" "set 4 -1" "set 4 4294967295" "list" "list 4 1" "bogus 4" \
+        linklocal "linklocal yes" "linklocal on 1" "set linklocal" "list linklocal"; do
     # shellcheck disable=SC2086
     "$AR" $_b >/dev/null 2>&1; assert_eq "approute '$_b': refused" 126 $?
 done
@@ -171,6 +174,75 @@ for s in $servers; do
     assert_not_contains "$s: ipv4only.arpa: answered" ERR "$(ask $BANK $s ipv4only.arpa)"
 done
 
+# --- a DNS server with a link-local address ----------------------------------------------
+# Its address names the interface, and connecting to it ties the socket to that.
+if [ "$V6" = 1 ]; then
+    mac() { "$IP" link show dev "$1" | sed -n 's|.*link/ether \([^ ]*\).*|\1|p'; }
+    "$IP" link add net1 type veth peer name far1; "$IP" link set far1 up; "$IP" link set net1 up
+    # The router is there: what goes out to it is seen on the wire.
+    for _a in 2001:db8::1 fe80::1; do "$IP" -6 neigh replace $_a lladdr "$(mac far0)" dev net0 nud permanent; done
+    _n=0; while [ "$("$IP" -6 addr show scope link | grep -c 'inet6 fe80.*link *$')" -lt 4 ] && [ "$_n" -lt 40 ]; do _n=$((_n + 1)); sleep 0.25; done
+    L0=fe80::1%net0; L1=fe80::1%net1
+    # watch, watched: the questions seen on the wire in between.
+    watch() { python3 "$TESTS_DIR/stubs/wire.py" watch far0 60 > "$TMP/wire" 2>&1 & _w=$!; until [ -s "$TMP/wire" ]; do sleep 0.1; done; }
+    watched() { sleep 0.3; kill "$_w"; wait "$_w" 2>/dev/null; sed 1d "$TMP/wire" | sort | uniq -c; }
+    redirect_linklocal
+    watch
+    for how in "" tcp own; do
+        # shellcheck disable=SC2086
+        {
+            assert_eq "link-local server ${how:-udp}: a name" 192.0.2.7 "$(ask $OTHER $L0 ok.example.com $how)"
+            assert_eq "link-local server ${how:-udp}: a blocked name" NXDOMAIN "$(ask $OTHER $L0 $BLOCKED $how)"
+        }
+    done
+    assert_eq "link-local server on another interface" "192.0.2.7 NXDOMAIN" "$(ask $OTHER $L1 ok.example.com) $(ask $OTHER $L1 $BLOCKED)"
+    assert_eq "link-local server: as Android marks it" 192.0.2.7 "$(ask $OTHER $L0 ok.example.com mark=0x30064)"
+    # It would get the lists' answer there: the network's next server is asked.
+    for how in "" own; do
+        # shellcheck disable=SC2086
+        assert_contains "link-local server ${how:-udp}: fails at once for the chosen app" unreachable "$(ask $BANK $L0 $BLOCKED $how)"
+    done
+    assert_eq "link-local server: the chosen app's next one" 192.0.2.9 "$(ask $BANK $S6 $BLOCKED)"
+    # The Wi-Fi login app is to get the Wi-Fi's own answers, from its IPv4 server.
+    LOGIN=10300; "$AR" set login6 $LOGIN
+    assert_contains "link-local server: fails at once for the login app" unreachable "$(ask $LOGIN $L0 ok.example.com)"
+    assert_eq "link-local server: not for others then" "192.0.2.7 $BANK $BANK2" "$(ask $OTHER $L0 ok.example.com) $("$AR" list 6 | tr '\n' ' ' | sed 's/ $//')"
+    "$AR" set login6
+    assert_eq "link-local server: no login app any more" 192.0.2.7 "$(ask $LOGIN $L0 ok.example.com)"
+    assert_contains "link-local server: the chosen app still" unreachable "$(ask $BANK $L0 $BLOCKED)"
+    assert_eq "::1 as ever" "192.0.2.7 local ::1 from :: dev lo" "$(ask $OTHER ::1 ok.example.com) $("$IP" -6 route get ::1 | cut -d ' ' -f 1-6)"
+    assert_eq "link-local server: nothing went out to the router" "" "$(watched)"
+    # The interface went and came back, as at every new Wi-Fi: until the next
+    # pass, a lookup fails at once and stays on the phone.
+    "$IP" link set net1 down; "$IP" link set net1 up; "$IP" -6 route del local ::1 dev net0 table local
+    watch
+    assert_contains "link-local server, before the next pass: fails at once" unreachable "$(ask $OTHER $L0 ok.example.com)"
+    assert_eq "link-local server, before the next pass: nothing went out" "" "$(watched)"
+    _n=0; until "$IP" -6 addr show dev net1 | grep -q 'inet6 fe80.*link *$' || [ "$_n" -ge 40 ]; do _n=$((_n + 1)); sleep 0.25; done
+    redirect_linklocal
+    assert_eq "link-local server, after it: works again" "192.0.2.7 192.0.2.7" "$(ask $OTHER $L0 ok.example.com) $(ask $OTHER $L1 ok.example.com)"
+    ours6() { "$IP" -6 rule show | grep -vxF "$rules60"; local6; }
+    _o="$(ours6)"; redirect_linklocal
+    assert_eq "link-local server: said twice, set once" "$_o" "$(ours6)"
+    # Nobody on the Wi-Fi reaches what listens on the phone's ::1.
+    python3 -c 'import socket
+s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM); s.bind(("::", 5999))
+while True:
+    q, a = s.recvfrom(999); s.sendto(q[:2] + b"\x81" + q[3:] + socket.inet_aton("192.0.2.1"), a)' & far="$far $!"
+    sleep 0.5
+    wire_ask() { python3 "$TESTS_DIR/stubs/wire.py" ask far0 "$(mac net0)" "$@"; }
+    assert_eq "from the Wi-Fi: the phone's own address answers (the test works)" 192.0.2.1 "$(wire_ask 2001:db8::2 5999 2001:db8::1)"
+    for _f in 2001:db8::1 fe80::1 ::1; do
+        assert_eq "from the Wi-Fi, $_f: ::1 does not" "no answer / no answer" "$(wire_ask ::1 5999 $_f) / $(wire_ask ::1 5335 $_f)"
+    done
+    # lo with such an address of its own keeps its ::1.
+    "$IP" -6 addr add fe80::5/64 dev lo
+    redirect_linklocal; redirect_remove
+    assert_eq "redirect off: only our IPv6 rules gone" "$rules60" "$("$IP" -6 rule show)"
+    assert_eq "redirect off: ::1 is where it was" "$local60" "$(local6)"
+    "$IP" -6 addr del fe80::5/64 dev lo
+fi
+
 # --- taken back, and the redirect off --------------------------------------------------
 : > "$T/lists/apps.list"
 redirect_apply
@@ -187,8 +259,12 @@ assert_eq "redirect off: only our rules gone" "$rules0" "$("$IP" rule show)"
 redirect_apply; mv "$AR" "$AR.away"; UNBOUND_IP="$IP" redirect_remove
 assert_eq "approute gone, redirect off: only our rules gone" "$rules0" "$("$IP" rule show)"
 [ "$V6" = 0 ] || assert_eq "approute gone, redirect off: the same for IPv6" "$rules60" "$("$IP" -6 rule show)"
-mv "$AR.away" "$AR"; "$AR" set 4; "$AR" set 6
+if [ "$V6" = 1 ]; then
+    mv "$AR.away" "$AR"; "$AR" set login6 $OTHER; mv "$AR" "$AR.away"; UNBOUND_IP="$IP" approute_none login6
+    assert_eq "approute gone: the login app's IPv6 rule too" "$rules60" "$("$IP" -6 rule show)"
+fi
+mv "$AR.away" "$AR"; "$AR" set 4; "$AR" set 6; "$AR" linklocal off
 assert_eq "redirect off: and our routes" "" "$("$IP" route show table 533753 2>/dev/null)"
-[ "$V6" = 0 ] || assert_eq "redirect off: the same for IPv6" "$rules60" "$("$IP" -6 rule show)"
+[ "$V6" = 0 ] || assert_eq "redirect off: the same for IPv6" "$rules60$NL$local60" "$("$IP" -6 rule show)$NL$(local6)"
 
 done_testing

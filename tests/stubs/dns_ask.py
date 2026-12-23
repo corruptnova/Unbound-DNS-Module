@@ -3,7 +3,8 @@ ask SERVER, port 53, for NAME's address, as the app with that uid. As on
 Android 11 and later, root opens the socket and then hands it to the app
 (netd's fchown): the kernel's record of who opened it still says root. own: the app opened it
 itself. mark: the mark netd gives it, which chooses the network. from: the
-address it is bound to. Prints the address, or the answer's code, or ERR."""
+address it is bound to. SERVER may be a link-local one (fe80::1%wlan0).
+Prints the address, or the answer's code, or ERR."""
 import os
 import socket
 import struct
@@ -22,6 +23,10 @@ else:
     os.fchown(s.fileno(), uid, -1)
 if "mark" in opt:
     s.setsockopt(socket.SOL_SOCKET, 36, int(opt["mark"], 0))    # SO_MARK
+# The tuple says which interface: Python does not take it from the address.
+to = (server.split("%")[0], 53)
+if "%" in server:
+    to += (0, socket.if_nametoindex(server.split("%")[1]))
 if "from" in opt:
     s.bind((opt["from"], 0))
 if "own" in how:
@@ -31,10 +36,10 @@ q = struct.pack(">HHHHHH", 0x1234, 0x100, 1, 0, 0, 0)
 q += b"".join(bytes([len(x)]) + x.encode() for x in name.split(".")) + b"\0" + struct.pack(">HH", 1, 1)
 try:
     if "unconnected" in how:
-        s.sendto(q, (server, 53))
+        s.sendto(q, to)
         r = s.recvfrom(4096)[0]
     else:
-        s.connect((server, 53))
+        s.connect(to)
         s.sendall((struct.pack(">H", len(q)) if tcp else b"") + q)
         r = s.recv(2) if tcp else s.recv(4096)
         if tcp:

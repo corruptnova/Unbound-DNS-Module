@@ -136,6 +136,31 @@ at boot the supervisor starts before the first unlock, while the names in
 rebuilds the rules when the exempt uids change (`exempt_changed`, against
 `run/exempt.uids`).
 
+**DNS servers with a link-local IPv6 address** (`redirect_linklocal`,
+`approute linklocal`). Some routers announce themselves as `fe80::1`.
+Connecting to such an address ties the socket to the interface (`%wlan0`).
+The redirect turns the destination into `::1`; the kernel then looks for the
+route again, and for `::1` takes only one through that same interface: not the
+one on `lo`, but the default route, out to the router (unencrypted, and
+unanswered). So:
+
+- Each interface with a link-local address gets a second `local ::1` route
+  (table `local`). Unbound sees the lookup come from the interface's own
+  address, and its answer finds the way back. The kernel drops what comes from
+  the network for `::1`, so nothing on the phone becomes reachable by this.
+- The route goes when the interface does, at each new Wi-Fi, and comes back on
+  the next pass (30 s). In between, a rule (priority 5338, "to `::1`:
+  unreachable") has such a lookup fail at once: it stays on the phone, and
+  Android asks the network's next server.
+- Apps without blocking and the Wi-Fi login app: their lookups could not be
+  told from others' (they come from the same address), so they fail at once
+  (rules to `fe80::/10`, port 53, for each of their uids, only while IPv6 is
+  redirected), and Android asks the next server. A port of Unbound's own with their view would not do: a reload
+  with an `interface-view` for a port that is not open yet ends Unbound, and
+  an `access-control` that matches, as ours does, goes before it.
+- A socket that is not connected (`sendto`) still gets no answer from there.
+  Android's resolver connects its sockets.
+
 **Apps' own encrypted DNS.** DNS-over-HTTPS runs on port 443 like any web
 traffic, so it is caught by the server's name: with `BLOCK_DOH=1` (the
 default) `doh_zones` in `settings.sh` writes an `always_nxdomain` zone into

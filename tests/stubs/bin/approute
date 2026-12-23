@@ -1,15 +1,19 @@
 #!/bin/sh
 # Test stand-in for approute (src/approute.c, tested on a real kernel in
 # test_apps_kernel.sh and test_login_kernel.sh): keeps each kind's uids in
-# $STUB_STATE/approute.4, .6 and .login. $STUB_STATE/approute.old: a kernel
-# that cannot do it. approute.fail: "set" fails and changes nothing. As on a
+# $STUB_STATE/approute.4, .6, .login and .login6; approute.linklocal is there while
+# "linklocal" is on. $STUB_STATE/approute.old: a kernel
+# that cannot do it. approute.fail: "set" and "linklocal" fail and change nothing. As on a
 # real kernel, there is no IPv6 rule without ::1 on this phone.
 echo "approute $*" >> "$STUB_STATE/calls.log"
-f="$STUB_STATE/approute.${2:-}"
+f="$STUB_STATE/approute.${2:-}"; [ "$1" != linklocal ] || f="$STUB_STATE/approute.linklocal"
 case "$1" in
+    set|linklocal) [ ! -e "$STUB_STATE/approute.fail" ] || { echo "approute: send: a test" >&2; exit 1; } ;;
+esac
+case "$1" in
+    linklocal) if [ "$2" = on ]; then : > "$f"; else rm -f "$f"; fi ;;
     check) [ ! -e "$STUB_STATE/approute.old" ] ;;
     set)
-        [ ! -e "$STUB_STATE/approute.fail" ] || { echo "approute: send: a test" >&2; exit 1; }
         if [ "$2" = 6 ] && [ $# -gt 2 ] && ! grep -q '^0*1 .* lo$' "${UNBOUND_IF_INET6:-/proc/net/if_inet6}"; then
             echo "approute: route: Permission denied" >&2; exit 1
         fi

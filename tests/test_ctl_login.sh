@@ -4,7 +4,7 @@
 . "${TESTS_DIR:-$(dirname "$0")}/ctl_lib.sh"
 ctl_fixture
 
-AL="$STUB_STATE/approute.login"
+AL="$STUB_STATE/approute.login"; AL6="${AL}6"
 MARKS="$STUB_STATE/iptables/mangle/UNBOUND_LOGIN"; MASQ="$STUB_STATE/iptables/nat/UNBOUND_LOGIN"
 OUT="$STUB_STATE/iptables/mangle/OUTPUT"; POST="$STUB_STATE/iptables/nat/POSTROUTING"
 SRC='-s 203.0.113.53'; BIT='0x200000/0x200000'
@@ -18,7 +18,7 @@ whole() {
             echo "$SRC -m owner ! --socket-exists -j MARK --set-xmark $BIT")" ]
 }
 nothing() {
-    [ ! -e "$AL" ] && [ ! -e "$MARKS" ] && [ ! -e "$MASQ" ] && ! grep -qs UNBOUND_LOGIN "$OUT" "$POST"
+    [ ! -e "$AL" ] && [ ! -e "$AL6" ] && [ ! -e "$MARKS" ] && [ ! -e "$MASQ" ] && ! grep -qs UNBOUND_LOGIN "$OUT" "$POST"
 }
 show() { echo "uids: $(uids)"; head -n 9 "$OUT" "$POST" "$MARKS" "$MASQ" 2>&1; }
 # in_order MARK PATTERN...: since MARK, calls matching these came in this order.
@@ -44,6 +44,7 @@ awk -v want="$SRC -m mark --mark $BIT -j RETURN" '$0 == want { r = NR } /REDIREC
     "$STUB_STATE/iptables/nat/UNBOUND_DNS" && pass || fail "login: let past the redirect: $(cat "$STUB_STATE/iptables/nat/UNBOUND_DNS")"
 calls_after "$_m" | grep '^ip6tables' | grep -q 'LOGIN\|203\.0\.113' && fail "login: IPv6 left alone" || pass
 assert_eq "login: the routing rules set once in the first pass" 1 "$(calls_after "$_m" | grep -c '^approute set login 1010099$')"
+assert_eq "login: not sent to a link-local IPv6 server, as Unbound would answer" 1010099 "$(cat "$AL6" 2>/dev/null)"
 _dg="$(ctl diag)"
 assert_contains "login: in the diagnostics" "its rules: 1010099" "$_dg"
 assert_contains "login: with the rules' counters" "iptables mangle UNBOUND_LOGIN" "$_dg"
@@ -74,6 +75,13 @@ wait_for 10 whole 1010099 && pass || fail "login: a removed user's gone: $(show)
 calls_after "$_m" | grep -q -- '-F UNBOUND_LOGIN' && fail "login: a chain emptied while in use" || pass
 ctl stop >/dev/null; wait_for 10 daemon_gone
 
+# --- IPv6 DNS that is not redirected: the login app reaches such a server by itself ---------
+: > "$STUB_STATE/ip6tables.nonat"
+UNBOUND_MAINT=600 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present; passes
+whole 1010099 && [ ! -e "$AL6" ] && pass || fail "login: no IPv6 NAT: link-local servers left alone: $(show)"
+ctl stop >/dev/null; wait_for 10 daemon_gone; rm -f "$STUB_STATE/ip6tables.nonat"
+
 # --- kernels that cannot do it: on Unbound, as every app ------------------------------------
 : > "$STUB_STATE/iptables.nomangle"; log_mark="$(wc -l < "$D/log/module.log")"
 UNBOUND_MAINT=2 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
@@ -93,7 +101,7 @@ ctl stop >/dev/null; wait_for 10 daemon_gone; rm -f "$STUB_STATE/approute.old"
 mv "$TMP/userdata/10/com.android.captiveportallogin" "$TMP/gone"; _m="$(calls_mark)"
 UNBOUND_MAINT=600 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present; passes
-nothing && ! calls_after "$_m" | grep -q '^approute' && pass || fail "login: no login app: nothing even asked of the kernel: $(show)"
+nothing && ! calls_after "$_m" | grep '^approute' | grep -qv '^approute linklocal' && pass || fail "login: no login app: nothing even asked of the kernel: $(show)"
 ctl stop >/dev/null; wait_for 10 daemon_gone
 
 done_testing

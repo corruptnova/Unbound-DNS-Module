@@ -70,6 +70,14 @@ net_diag() {
 # for www.wikipedia.org, so accept any name followed by an address.
 resolves() { sh_dev "ping -c 1 -W 2 $1 2>&1; true" | grep -qE '^PING [^ ]+ \([0-9a-fA-F.:]+\)'; }
 unresolvable() { sh_dev "ping -c 1 -W 2 $1 2>&1; true" | grep -qiE "unknown host|no address|name or service"; }
+# why_unresolved NAME: what Unbound knows of NAME: the servers it would ask and
+# how they answered so far, what it is working on, and its counters.
+why_unresolved() {
+    sh_dev "ping -c 1 -W 2 $1 2>&1
+        for c in 'lookup $1' dump_requestlist stats_noreset; do
+            echo \"--- unbound-control \$c\"; $MOD/bin/unbound-control -c /data/adb/unbound/control.conf \$c 2>&1
+        done" | grep -vE '^(histogram|thread[0-9]+|time|mem|num\.query\.(type|class|opcode|flags|edns)|key|msg|rrset|infra)\.' || true
+}
 # A function, as wait_until cannot run `ctl` inside `sh -c`.
 blocked_has() { ctl blocked | grep -q "\"name\":\"$1\""; }
 status_has() { ctl status | grep -q "$1"; }
@@ -231,6 +239,26 @@ android_wifi() {
     esac
     return 1
 }
+# android_mobile: Android itself says mobile data is connected.
+android_mobile() {
+    case "$(sh_dev "dumpsys connectivity" | grep -o 'ni{MOBILE[^}]*}')" in *" CONNECTED "*) return 0 ;; esac
+    return 1
+}
+# need_mobile: with Wi-Fi off, mobile data is the only network left. A few
+# boots come up without it, eth0 never up: then no lookup can work, whatever
+# the module does. Airplane mode on and off restarts the emulated modem; if
+# that does not help either, the failure says so.
+need_mobile() {
+    wait_quietly 30 android_mobile && return 0
+    echo "note: this emulator came up without mobile data; restarting its modem"
+    sh_dev "svc data enable; cmd connectivity airplane-mode enable; sleep 5; cmd connectivity airplane-mode disable; svc wifi enable" || true
+    if wait_until 60 "the emulator has mobile data, after a restart of its modem" android_mobile; then
+        wait_until 60 "local names: asking the Wi-Fi's DNS server again" ln_asking
+        return 0
+    fi
+    sh_dev "ip addr show eth0; settings get global mobile_data; getprop | grep -iE 'gsm|ril\.'; dumpsys telephony.registry | grep -E 'mServiceState|mDataConnectionState' | cut -c1-300; logcat -d -b radio | tail -n 40" || true
+    return 1
+}
 # Some boots come up on the emulated mobile network with Wi-Fi not yet
 # connected; that is the runner, not the module. Turn Wi-Fi on and give it a
 # minute. Still not on Wi-Fi by Android's own account then: skip this stage
@@ -243,11 +271,12 @@ if ! wait_quietly 60 ln_asking && ! android_wifi; then
     net_diag
 elif wait_until 60 "local names: asking the Wi-Fi's DNS server" ln_asking; then
     ln_line
+    mobile=1; need_mobile || mobile=0
     sh_dev "svc wifi disable"
     wait_until 60 "local names: off once Wi-Fi is off" ln_off
     ln_line
     status_has '"running":true' && ok "Unbound still running with Wi-Fi off" || bad "Unbound not running with Wi-Fi off: $(ctl status)"
-    wait_until 30 "ordinary lookups still resolve with Wi-Fi off" resolves www.google.com
+    [ "$mobile" = 0 ] || wait_until 30 "ordinary lookups still resolve with Wi-Fi off" resolves www.google.com
     sh_dev "svc wifi enable"
     wait_until 60 "local names: asking again once Wi-Fi is back" ln_asking
     ln_line
@@ -258,6 +287,24 @@ else
     net_diag
 fi
 sh_dev "svc wifi enable" || true
+
+say "DNS servers with a link-local IPv6 address: ::1 from an interface"
+# Without IPv6 NAT (this emulator) no lookup is redirected to ::1; what the
+# redirect relies on is checked by itself (lookups: test_apps_kernel.sh).
+ll_if="$(sh_dev "cat /proc/net/if_inet6" | awk '$4 == "20" && $6 ~ /^(wlan|eth)/ { print $6; exit }')"
+ll_way() { sh_dev "ip -6 route get ::1 oif $ll_if 2>&1" | head -n 1; }
+if [ -n "$ll_if" ]; then
+    echo "     $ll_if, as Android has it: $(ll_way)"
+    out="$(sh_dev "$MOD/bin/approute linklocal on 2>&1; echo rc=\$?")"
+    [ "$out" = "rc=0" ] && ok "approute linklocal on" || bad "approute linklocal on: $out"
+    case "$(ll_way)" in "local ::1 "*) ok "::1 is the phone itself from $ll_if" ;; *) bad "::1 from $ll_if: $(ll_way)" ;; esac
+    sh_dev "ip -6 route del local ::1 dev $ll_if table local"
+    case "$(ll_way)" in *unreachable*) ok "without the route, nothing for ::1 leaves the phone" ;; *) bad "::1 from $ll_if without the route: $(ll_way)" ;; esac
+    out="$(sh_dev "$MOD/bin/approute linklocal on; $MOD/bin/approute linklocal off 2>&1; echo rc=\$?; ip -6 rule | grep 5338; ip -6 route show table local | grep '::1 dev $ll_if'")"
+    [ "$out" = "rc=0" ] && ok "approute linklocal off: nothing left" || bad "approute linklocal off: $out"
+else
+    echo "note: no Wi-Fi or Ethernet interface with a link-local address here; skipped"
+fi
 
 say "blocklist download over TLS on the device"
 ctl list-add https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts "StevenBlack" >/dev/null
@@ -597,8 +644,16 @@ wait_until 10 "module list says DNS is blocked" desc_has "DNS is blocked until U
 sh_dev "sed -i '/this-is-not-an-option/d' /data/adb/unbound/custom.conf"
 ctl restart >/dev/null
 wait_until 60 "Unbound runs again" fc_up
-# Another name looked up nowhere before, so the answer is Unbound's.
-wait_until 30 "resolves through Unbound again" resolves www.netbsd.org
+# Another name looked up nowhere before, so the answer is Unbound's. It has to
+# come from the domain's own servers: if it does not, what Unbound knows of
+# them is printed, and a second such name (in .org too) decides.
+fc_name=www.netbsd.org
+if ! wait_quietly 30 resolves "$fc_name"; then
+    echo "note: $fc_name does not resolve; what Unbound knows of it:"
+    why_unresolved "$fc_name"
+    fc_name=www.postgresql.org
+fi
+wait_until 30 "resolves through Unbound again ($fc_name)" resolves "$fc_name"
 redirect_active && ok "the redirect is on" || bad "redirect gone after Unbound came back"
 out="$(ctl settings-apply NETWORK_FALLBACK=1)"
 echo "$out" | grep -q '"applied":true' && ok "falling back on again" || bad "falling back on again: $out"

@@ -15,6 +15,7 @@ works; this file is about where things stand.
   and Firefox with item 60; apps without blocking over IPv6 (T-Mobile), and
   whether FinaSU gives the page names and icons (61); a backup and a restore
   (62); a real Wi-Fi login page (63); a hot install over r5.
+  If there is a router that gives an `fe80::` DNS server: item 65.
 - **Wake-ups (item 52):** the owner added the new rule by hand before r5
   to measure the radio wake-ups; with r5 the module makes it. Before the
   fix, BetterBatteryStats put Unbound at about 23% of the phone's radio
@@ -37,8 +38,8 @@ works; this file is about where things stand.
   `claude/minor-items` (PR #37) and `claude/affectionate-mccarthy-vhps8n`
   (PRs #34, #38 to #44), `claude/doh-block` (PR #47),
   `claude/app-exemptions` (PR #48) and `claude/wifi-login` (PR #49) are fully
-  merged; `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33, #35, #45 and
-  #46) holds item 64, in PR #50.
+  merged; `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33, #35, #45,
+  #46 and #50) holds item 65, in PR #51.
 - No scheduled tasks are left running.
 
 ## What was done
@@ -581,6 +582,32 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     in the documents now: other apps get the login app's answers from
     Android's cache. Not changed: `approute list` during a change may show a
     rule twice or not at all, as the kernel does not say when that happened.
+65. **DNS servers with a link-local IPv6 address** (PR #51; found in item
+    64's review, there since the redirect has done IPv6). Lookups to
+    `fe80::1%wlan0` went out to the router, addressed to `::1` and
+    unencrypted, and timed out. See the section of that name in
+    `docs/DEVELOPMENT.md` for the cause, the fix, and what was tried and
+    dropped. Tests: `test_apps_kernel.sh` (needs IPv6, so CI, or a virtual
+    machine: passed on Linux 6.8, 5.4 and, but for the apps without blocking,
+    which it cannot do, 4.15), also from the Wi-Fi's side and on the wire;
+    `test_ctl_lifecycle.sh`; the emulator has no IPv6 NAT, so there only the
+    route and the rule. **Not tried on a phone with such a router yet.** An
+    idea from it, not built: refusing the login app all IPv6 DNS, not only
+    link-local, would have Android ask the Wi-Fi's IPv4 server where it gives
+    both (item 63, (a)).
+    The PR's first emulator run failed for another reason: that boot had no
+    mobile data (`eth0` never up), so with Wi-Fi off there was no network and
+    "ordinary lookups still resolve with Wi-Fi off" could not pass. The 15
+    runs before it all had it. The stage now makes sure of it first, restarts
+    the emulated modem if need be (airplane mode on and off; tried only
+    against a stub, as no boot has needed it since), and otherwise fails with
+    that reason and the radio's log. The second run failed elsewhere: after
+    fail closed, `www.netbsd.org` did not resolve for 30 s (3 to 7 s in the 16
+    runs before, the last of them with the same module code). **Why is not
+    known**: the log said nothing of it. Unbound asks that domain's own
+    servers, so they may not have answered. The check now prints what Unbound
+    knows of them (`why_unresolved`) and lets a second name decide; look there
+    if the note "does not resolve" turns up again.
 
 ## What is left
 
@@ -618,13 +645,6 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
   tried on the owner's phone.
 
 ### Open, not looked into further
-
-- **DNS servers with a link-local IPv6 address** (`fe80::1%wlan0`), which
-  some routers announce: with the redirect on, every app's lookup sent to one
-  times out. Found in item 64's review on Linux 6.8, the same with the code
-  before items 61 and 63. Such a socket is bound to the Wi-Fi interface, so
-  the lookup redirected to `::1` most likely finds no way there. Android then
-  tries the network's other servers, if it has any. Not tried on a phone.
 
 - DNS-over-TLS with no CA bundle fails closed: checked 2026-12-13 with
   Unbound 1.19.2 against a self-signed server, which it refused with and
@@ -722,6 +742,9 @@ as new:
 - Wi-Fi login pages: what the Wi-Fi's server told the login app, other apps
   on that Wi-Fi get from Android's cache until it runs out, as without the
   module.
+- DNS servers with a link-local IPv6 address: for up to a pass (30 s) after
+  the phone joins a Wi-Fi, lookups to one fail at once. Apps without blocking
+  cannot use them at all, so they have no DNS where there is no other.
 - A fail-closed takeover waits 10 s for the new supervisor's start-up
   cleanup, then removes `run/takeover`; on a phone slower than that, the
   cleanup would drop the kept redirect for a moment. A stale marker is
