@@ -15,10 +15,12 @@ works; this file is about where things stand.
   request, nothing to `main` and no release of it until they say so. To
   watch on the phone: Back in the root manager, the keyboard, and the bar
   next to the gesture bar.
-- **Hotspot filtering is built** (2026-12-23, item 67, same branch) and not
-  yet tried on a real hotspot: the owner gets it in the same test zip as the
-  tabs. To try: a device on the hotspot looks up a blocked name (as set, and
-  at 8.8.8.8), its own Private DNS, and `ctl.sh diag`'s "hotspot" part.
+- **Hotspot filtering is built** (2026-12-23, item 67, same branch), in the
+  same test zip as the tabs. On the owner's Pixel 10, a PC on the hotspot that
+  asks 8.8.8.8 for a blocked name now gets NXDOMAIN; with r6 it got the real
+  addresses. Not heard yet: an IPv6 DNS server set on the device (Android's
+  fast path), a device with Private DNS, the hotspot off and on again. No
+  pull request until the owner says so.
 - **Tried on the owner's phone** (2026-12-23, PR #51's build, Pixel 10 with
   FinaSU): "It all works". They had been asked to try a hot install over
   their version, Chrome and Firefox with item 60, apps without blocking on
@@ -686,9 +688,11 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 
 ### Hotspot: known only from Android's sources
 
-Not tried on a real hotspot yet (item 67):
+One lookup over IPv4 is confirmed on a real hotspot (Pixel 10, Android 16,
+2026-12-23; item 67), so the tethering rule's priority holds there. Not
+confirmed on a phone:
 
-- The tethering rules' priorities, table 97, dnsmasq's uid 1052 (Android 10
+- The priority on older versions, table 97 with a VPN, dnsmasq's uid 1052 (Android 10
   or 11 on; before, it may run as another user, and then its lookups go to
   5335 like any app's: filtered, but known encrypted DNS servers don't exist
   for devices that ask the phone).
