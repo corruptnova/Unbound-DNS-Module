@@ -60,6 +60,18 @@ require('./harness.cjs')(async (t) => {
   await page.reload(); await go('reload: stays', 'settings/cache');
   await t.open('settings/cache'); await go('opened at a page', 'settings/cache');
   await page.goBack(); await go('opened at a page: Back to its tab', 'settings');
+  // Two taps before the first has got to its place: Back still goes to Home.
+  const quickly = (...ids) => page.evaluate((x) => { for (const i of x) document.getElementById(i).click(); }, ids);
+  const back = async (want) => { await page.goBack(); return t.until((w) => Nav.page === w, want, 5000); };
+  await t.tab('settings'); await page.click('.page a[href="#settings/dns"]');
+  await quickly('tab-home', 'tab-blocking');
+  check('two quick taps: the second counts', await t.until(() => Nav.page === 'blocking'), await at());
+  check('two quick taps: Back goes to Home', await back('home'), await at());
+  await t.tab('settings'); await page.click('.page a[href="#settings/dns"]');
+  await quickly('tab-activity', 'tab-home');
+  check('two quick taps, the second Home', await t.until(() => Nav.page === 'home'), await at());
+  check('two quick taps: Home is at the bottom', (await page.evaluate(() => (history.state && history.state.depth) || 0)) === 0, await at());
+
   await t.open('no/such'); check('an unknown page is Home', (await at()).endsWith(' home'));
 
   // The keyboard: the bar goes while a field is typed in, and comes back.

@@ -52,7 +52,7 @@ Gone: `app.js`, `blocked.html`, `blocked.js`, `apps.html`, `settings.html`.
 - History is `[home]`, `[home, tab]` or `[home, tab, page]`; `history.state.depth` is 0 to 2. Another tab from depth 2: `history.go(-1)`, then replace.
 - `source({ args, every, pages })` → `{ value, refresh(), draw(fn(value, before)), fail(fn(error)) }`; `pages` is a test on the path. One read at a time; one asked for meanwhile follows it.
 - `act(fn, okText)` runs one action with the progress line, then refreshes what is on screen. `busy(text, fn)` does it behind the overlay.
-- `Settings.applyNow(kv)` applies one key at once and takes only that key over into what counts as saved.
+- `setNow(key, value)` in `common.js` applies one key at once; when the settings are read anew, `fill()` in `settings.js` keeps every field with a change of its own.
 - `allowState(name, allow, block)` → `'own'`, `'parent'` or `''`.
 
 ## Tasks

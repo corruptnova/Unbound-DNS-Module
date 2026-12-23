@@ -7,10 +7,20 @@ works; this file is about where things stand.
 
 ## Where things stand
 
-- **v1.26.3-r6** is prepared (2026-12-23: `MODULE_REVISION=6` and its
-  `CHANGELOG.md` section): items 57 to 65 (PRs #45 to #51). The owner decides
-  when it goes out. Once the bump is on `main`, the daily check publishes it
-  even with no new upstream version.
+- **main** has the release commit of **v1.26.3-r6** (`2961d63`), released
+  2026-12-23: items 57 to 65 (PRs #45 to #51).
+- **The WebUI with tabs waits for the owner** (2026-12-23, item 66, on
+  `claude/unbound-dns-kernelsu-module-0d5kfl`). They approved the design "as
+  a test. I want to actually use it before changing anything": no pull
+  request, nothing to `main` and no release of it until they say so. To
+  watch on the phone: Back in the root manager, the keyboard, and the bar
+  next to the gesture bar.
+- **Next: hotspot filtering** (asked for 2026-12-23; needs its own design
+  document and the owner's yes). Decided so far: a switch "Filter hotspot
+  devices", on by default, on the Blocking tab; every ordinary DNS lookup of
+  a hotspot device goes to Unbound; only hotspot devices can reach it; a
+  device with its own encrypted DNS is let through ("Yeah, let it through").
+  What Android does is under "Hotspot" below.
 - **Tried on the owner's phone** (2026-12-23, PR #51's build, Pixel 10 with
   FinaSU): "It all works". They had been asked to try a hot install over
   their version, Chrome and Firefox with item 60, apps without blocking on
@@ -25,9 +35,10 @@ works; this file is about where things stand.
   day. With the rule (2026-12-17): one radio wake-up in a couple of hours.
 - **Hot install** works on the owner's phone with r4 (2026-12-16): the
   update went in without a reboot and the supervisor is idle (item 50).
-- The latest published release is **v1.26.3-r5** (2026-12-17, the
-  `release` workflow, run 50048414080): the wake-ups from closed
-  DNS-over-TLS connections (item 52). Before that: **v1.26.3-r4**
+- The latest published release is **v1.26.3-r6** (2026-12-23, the
+  `release` workflow, run 51264702982). Before that: **v1.26.3-r5**
+  (2026-12-17, run 50048414080: the wake-ups from closed DNS-over-TLS
+  connections, item 52), **v1.26.3-r4**
   (2026-12-15, run 49640010271: the supervisor after a hot install, item
   50, fail closed, hot install itself, settings under a lock, the
   localhost ranges in rebind protection, local names off after a reload,
@@ -41,7 +52,7 @@ works; this file is about where things stand.
   (PRs #34, #38 to #44), `claude/doh-block` (PR #47),
   `claude/app-exemptions` (PR #48) and `claude/wifi-login` (PR #49) are fully
   merged; `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33, #35, #45,
-  #46, #50 and #51) holds the preparation of r6.
+  #46, #50 and #51) is merged up to r6 and holds item 66.
 - No scheduled tasks are left running.
 
 ## What was done
@@ -610,6 +621,16 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     servers, so they may not have answered. The check now prints what Unbound
     knows of them (`why_unresolved`) and lets a second name decide; look there
     if the note "does not resolve" turns up again.
+66. **The WebUI with tabs** (asked for 2026-12-23: "way too cluttered and
+    disjointed"; design `docs/superpowers/specs/2026-12-23-webui-tabs-design.md`,
+    plan of the same date). One page with Home, Blocking, Activity and
+    Settings in a floating bar, each with pages of its own, instead of
+    `index.html`, `settings.html`, `apps.html` and `blocked.html`. New in it:
+    Allow beside a blocked name, custom servers as a list, and what is under
+    Blocking applies at once. `ctl.sh` is unchanged. Found by its tests and
+    fixed: a status read from before an action, answered after it, put the
+    switch back for a moment. The test is split into parts that run side by
+    side (`tests/webui/part-*.cjs`). See "WebUI" in `docs/DEVELOPMENT.md`.
 
 ## What is left
 
@@ -632,6 +653,10 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
   that workflow); one SLSA provenance attestation covers both, signed by
   `release.yml` on `refs/heads/main`, with the files' own digests. The
   publish job verifies both before it publishes (since r3).
+- r6's (2026-12-23) too: zip and `update.json` attested for `2961d63` by the
+  release workflow on `main`; a changed file is refused; the zip's files are
+  those of that commit; `releases/latest` names v1.26.3-r6 (versionCode
+  1260306).
 - r5's (2026-12-17) too. Its `update.json` names v1.26.3-r5 (versionCode
   1260305) and its zip; the zip's `lib/redirect.sh` has the rule of item
   52. In this cloud environment `gh release download` is refused (it uses
@@ -645,6 +670,28 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
   checks the supervisor that takes over (item 50), but has no KernelSU:
   the manager's own part (the old folder moved aside, its timing) is only
   tried on the owner's phone.
+
+### Hotspot: what Android does
+
+From reading Android's sources (2026-12-23); **not tried on a real hotspot**.
+
+- netd starts dnsmasq as uid 1052 (`dns_tether`), listening on the tether
+  interfaces' own addresses; DHCP and router advertisements give clients the
+  phone's address as their DNS server. dnsmasq's own lookups leave from the
+  phone, so the redirect already takes them to Unbound: devices that ask the
+  phone should already get the blocklists. An `fe80::` upstream may time out.
+- Devices with a DNS server of their own (8.8.8.8) get past. Idea: nat
+  PREROUTING on the tether interfaces, port 53 REDIRECT to the phone's own
+  dnsmasq, so Unbound opens no port on the hotspot.
+- The interfaces: `ip rule`'s tethering priority (21000; 18000 on Android 11)
+  with `iif`, or the rules in `tetherctrl_FORWARD`.
+- Android's BPF offload forwards IPv6 in tc ingress (priority 2; IPv4 3)
+  before netfilter, but for TCP SYN/FIN/RST and non-global addresses, so a
+  client's own IPv6 DNS server needs a tc rule before it.
+- **r6:** with "Stop apps using their own encrypted DNS" on, the listed names
+  don't exist for hotspot devices either, so one with Private DNS set to such
+  a name probably has no internet there. The owner was told and did not ask
+  to hold r6; "let it through" means the hotspot work must fix this.
 
 ### Open, not looked into further
 
@@ -902,7 +949,8 @@ From the session's suggestion lists; none is in the code yet:
   subdomains covered by a blocked parent. Per-list "adds N unique domains"
   was offered and declined.
 - "Show what's blocked" is built as the Blocked lookups page (r17). Its
-  Allow button was left out at the owner's word.
+  Allow button was left out then at the owner's word; the design they
+  approved for the tabs has one (item 66).
 
 ## How to work here
 

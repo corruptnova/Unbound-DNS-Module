@@ -34,6 +34,7 @@ sh tests/run.sh test_ctl_cache.sh            # only the files named
 sh tests/run.sh --except test_ctl.sh         # all but the files named
 sh tests/run.sh -j 4                         # 4 files at once (CI runs one at a time)
 node tests/webui/webui.test.cjs  # the WebUI, in Chromium (Playwright)
+node tests/webui/part-home.cjs light         # one part of it, light or dark
 ```
 
 - `tests/test_ctl*.sh` (about 20 minutes in all; the files can run at the
@@ -49,6 +50,10 @@ node tests/webui/webui.test.cjs  # the WebUI, in Chromium (Playwright)
   `test_ctl_daemon.sh` runs the supervisor under busybox ash, as on the
   phone; `UNBOUND_TEST_BUSYBOX` names another busybox for it (a busybox
   1.38 build, say).
+- `tests/webui/part-*.cjs` click through the pages against the real `ctl.sh`
+  and those fakes, each in both colour schemes with a phone and a browser of
+  its own (`harness.cjs`); `webui.test.cjs` runs them side by side, and
+  `--screenshots DIR` keeps a picture of every page.
 - `tests/test_unbound_live.sh` runs the shipped config with the build
   host's real Unbound (CI's is older than the bundled one).
 - `tests/test_cacheage.sh` checks the cache ageing on Unbound's dump format.
@@ -349,8 +354,23 @@ To check a network by hand, as root (exit 35 means the name was cut off):
 --connect-to dns.quad9.net:853:9.9.9.9:853 https://dns.quad9.net:853/`,
 then the same with `example.com` as the name.
 
-**Network card.** `ctl.sh network` gives the WebUI's Network card
-everything as JSON, including its one collapsed line (`summary`), from
+**WebUI.** One page, `module/webroot/index.html`: every tab and every page of
+one is a `section` in it, and `nav.js` shows the one named after `#`
+(`settings/dns`). The history holds Home, a tab and a page of it at most, so
+Back goes up, not through every tab looked at. Each tab has a script of its
+own in a function scope (`file://` loads no ES modules, and there is no build
+step). In `common.js`, `live` has one reader per kind of state (`status`,
+`network`, `blocked`, `lists`, `settings`): each is a root command, so it
+says on which pages it is needed and how often, and is read only there, one
+at a time; the tabs draw from it (`live.status.draw(fn)`). `act()` runs what
+applies at once, in turn, and reads anew afterwards. Settings with an Apply
+button are one form over several pages (`settings.js`); when the settings are
+read anew, only fields without a change of their own follow. A new setting
+needs one control with its key as `name`: under `#settings-form`, with the
+key in `KEYS`, or elsewhere with `setNow()` (a test counts them).
+
+**Network page.** `ctl.sh network` gives the WebUI's Home and "This network"
+everything as JSON, including the one line on Home (`summary`), from
 `dumpsys connectivity` (`netdns_read` also reads the default network's
 transports and capabilities), run/netdns and run/bypass, module.log and
 the last check. `ctl.sh netcheck` (`lib/netcheck.sh`) checks the
@@ -361,7 +381,7 @@ when that fails or Hide server name is on, without it. With no bundle the
 name is still sent but no certificate checked (`ca=0`, `"certs":false`,
 said in the verdict's text). Plus the phone's clock against the Date header of
 https://1.1.1.1/. It writes run/netcheck with the network id, and the
-card ignores a check from another network. The supervisor starts it in
+page ignores a check from another network. The supervisor starts it in
 the background whenever the "cannot resolve" message changes with an
 encrypted resolver. Tests: `tests/test_netcheck.sh` (fake curl answers
 per host from `$STUB_STATE/tls/HOST`).

@@ -4,6 +4,12 @@ Notes for module revisions. Releases list the bundled versions on top of
 these notes. Keep each entry to a line or two about what changed for the
 user; the how and why belong in the commit message.
 
+## Unreleased
+
+- New WebUI with four tabs: Home, Blocking, Activity and Settings. Each setting has a short explanation, the full one is behind "More", and custom servers are a list.
+- New: "Allow" beside each blocked name in Activity stops it from being blocked.
+- "Allowlist" and "My blocklist" are now called "Never block" and "Always block". "Stop apps using their own encrypted DNS" and what blocked names answer apply at once.
+
 ## v1.26.3-r6
 
 - New: "Backup" in Settings saves your settings, servers, lists, allowlist, blocklist, apps without blocking and custom.conf to a file in Download, and restores them from it.

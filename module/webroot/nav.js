@@ -50,6 +50,11 @@ const Nav = (() => {
   function go(p) {
     if (wanted !== null) { wanted = p; return; }
     if (p === page) { scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    place(p);
+  }
+
+  // Show P at its own level of the history, going back to it first if need be.
+  function place(p) {
     const to = level(p);
     const now = depth();
     if (to < now) { wanted = p; history.go(to - now); return; }
@@ -61,8 +66,9 @@ const Nav = (() => {
   addEventListener('popstate', () => {
     const p = wanted;
     wanted = null;
-    if (p !== null) history.replaceState({ depth: depth() }, '', `#${p}`);
-    show(here(), p === null);
+    // It may be another page than the one Back was for (a quick second tap).
+    if (p !== null) place(p);
+    else show(here(), true);
   });
 
   // The arrow goes where Back does; to the tab where there is nothing to go
