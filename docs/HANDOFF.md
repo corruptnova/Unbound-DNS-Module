@@ -1,16 +1,20 @@
 # Handoff: state of the work, and what is left
 
-Updated 2026-12-17 for the next agent working on this repository. It covers
-the working sessions of 2026-12-02 to 2026-12-17. Read the README for what
+Updated 2026-12-22 for the next agent working on this repository. It covers
+the working sessions of 2026-12-02 to 2026-12-22. Read the README for what
 the module does and `docs/DEVELOPMENT.md` for how it is built and how it
 works; this file is about where things stand.
 
 ## Where things stand
 
-- **main** has the release commit of **v1.26.3-r5** (PR #42,
-  `MODULE_REVISION=5`). r5 is released; `CHANGELOG.md` has no
-  `## Unreleased` section until the next change for users. No release is
-  planned; the owner decides when.
+- **main** has, since the release of **v1.26.3-r5** (PR #42,
+  `MODULE_REVISION=5`), the unreleased items 57 to 63 (PRs #45 to #49); see
+  `## Unreleased` in `CHANGELOG.md`. The owner decides when to release, but
+  the daily check publishes `main` by itself when Unbound, OpenSSL, expat or
+  curl has a new version. **To try on a real phone before a release:** Chrome
+  and Firefox with item 60; apps without blocking over IPv6 (T-Mobile), and
+  whether FinaSU gives the page names and icons (61); a backup and a restore
+  (62); a real Wi-Fi login page (63); a hot install over r5.
 - **Wake-ups (item 52):** the owner added the new rule by hand before r5
   to measure the radio wake-ups; with r5 the module makes it. Before the
   fix, BetterBatteryStats put Unbound at about 23% of the phone's radio
@@ -31,9 +35,10 @@ works; this file is about where things stand.
   Unbound 1.26.2 -> 1.26.3, curl 8.23.0 -> 8.24.0).
 - **Branches:** on the remote, `claude/settings-lock-test-logs` (PR #32),
   `claude/minor-items` (PR #37) and `claude/affectionate-mccarthy-vhps8n`
-  (PRs #34, #38 to #44) are fully merged;
-  `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33, #35 and #45) holds
-  items 57 to 59, in PR #46.
+  (PRs #34, #38 to #44), `claude/doh-block` (PR #47),
+  `claude/app-exemptions` (PR #48) and `claude/wifi-login` (PR #49) are fully
+  merged; `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33, #35, #45 and
+  #46) holds item 64, in PR #50.
 - No scheduled tasks are left running.
 
 ## What was done
@@ -559,6 +564,23 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     own wish): the lookups are the browser's then and go to Unbound. "Use
     classic view" in the tab's menu goes back to the login app. The
     diagnostics show the flag. The design says what covering it would take.
+64. **Review of items 61 and 63** (PR #50; a fresh reviewer, on real kernels;
+    nothing critical). Fixed, each with a test that failed before: (a) an
+    app's routing rule could outlive the redirect (a repair that failed, then
+    the redirect turned off; `approute` failing or gone), which leaves that app
+    without any DNS: see "A rule without the redirect" in
+    `docs/DEVELOPMENT.md`; (b) with the IPv6 jump removed by something else,
+    chosen apps waited up to 5 minutes for it; (c) with IPv6 off by sysctl,
+    the page said a choice was not in use yet, and the log got a line per
+    maintenance pass; (d) with the storage full, `app-add` emptied the list
+    and said yes, as did `allow-add` and `block-add`, r5's too (`line_edit`); (e) `approute check` could say no when two ran at once;
+    (f) the login rule leaves out what has the mark bit, and its address is
+    now 203.0.113.53, as VPN apps with made-up addresses use 198.18.0.0/15;
+    (g) `: > FILE` ends an ash or dash that cannot open FILE, the supervisor
+    included: `true > FILE` everywhere, and a test looks for new ones. Said
+    in the documents now: other apps get the login app's answers from
+    Android's cache. Not changed: `approute list` during a change may show a
+    rule twice or not at all, as the kernel does not say when that happened.
 
 ## What is left
 
@@ -596,6 +618,13 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
   tried on the owner's phone.
 
 ### Open, not looked into further
+
+- **DNS servers with a link-local IPv6 address** (`fe80::1%wlan0`), which
+  some routers announce: with the redirect on, every app's lookup sent to one
+  times out. Found in item 64's review on Linux 6.8, the same with the code
+  before items 61 and 63. Such a socket is bound to the Wi-Fi interface, so
+  the lookup redirected to `::1` most likely finds no way there. Android then
+  tries the network's other servers, if it has any. Not tried on a phone.
 
 - DNS-over-TLS with no CA bundle fails closed: checked 2026-12-13 with
   Unbound 1.19.2 against a self-signed server, which it refused with and
@@ -690,6 +719,9 @@ as new:
   Android send all lookups under one uid (`enforceDnsUid`) shows no effect.
   Apps sharing a uid are left out together. Off Wi-Fi, these apps' lookups
   of `home.arpa` and private reverse names go to the resolver.
+- Wi-Fi login pages: what the Wi-Fi's server told the login app, other apps
+  on that Wi-Fi get from Android's cache until it runs out, as without the
+  module.
 - A fail-closed takeover waits 10 s for the new supervisor's start-up
   cleanup, then removes `run/takeover`; on a phone slower than that, the
   cleanup would drop the kept redirect for a moment. A stale marker is

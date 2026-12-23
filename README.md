@@ -103,8 +103,8 @@ such as Unbound failing to start, DNS failing on a network for 10 minutes,
 a blocklist that didn't load, or a list failing to download for a day.
 Settings can turn them off.
 
-**Action button:** turns the redirect off and on, for example to sign in to
-hotel Wi-Fi.
+**Action button:** turns the redirect off and on, for example when a hotel
+Wi-Fi's login page doesn't load.
 
 **Command line** (as root; `sh /data/adb/modules/unbound-dns/ctl.sh help`
 lists everything):
@@ -149,6 +149,10 @@ paste the report into a bug report.
   kernel 4.17 or later; apps that run as
   part of Android can't be chosen; a resolver that blocks by itself (Quad9,
   NextDNS) still does.
+- **A Wi-Fi's login page shares answers too,** as on any Android phone: what
+  that Wi-Fi's DNS server told the login app stays in the same cache, so other
+  apps can get those few names' answers from it, until they run out or you
+  leave that Wi-Fi.
 - **Certificates you turn off in Android's settings** are not trusted for list
   downloads or for DNS-over-TLS either. With DNS-over-TLS, Unbound restarts
   once to pick the change up. While it restarts, the phone uses the

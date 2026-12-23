@@ -131,11 +131,17 @@ for how in "" tcp own "own tcp" unconnected; do
         assert_eq "${how:-udp}: and on mobile data" $OURS "$(ask $OTHER $ON_CELL $how)"
     }
 done
+# Marked, a lookup is routed again. Our rule must not take that second look
+# too, or it stays on the phone: it does not match what has the bit, whatever
+# else of the socket (uid, port) a kernel puts into that look.
+way() { "$IP" route get 10.9.0.1 ipproto udp dport 53 uid $LOGIN mark "$1" 2>&1 | head -n 1; }
+assert_contains "a lookup of the login app is taken by our rule" "$LOGIN_SRC" "$(way 0x30064)"
+assert_contains "once marked, it goes to the Wi-Fi" "dev wlan0" "$(way 0x230064)"
 assert_eq "the second user's copy too" $WIFI "$(ask $LOGIN2 $ON_WIFI)"
 assert_eq "Android's network check is left on Unbound" $OURS "$(ask 1073 $ON_WIFI)"
 assert_contains "the Wi-Fi's server sees the phone's own address" "10.9.0.2 page.example. A IN" "$(cat "$TMP/wifi.log")"
-assert_not_contains "and never ours" 198.18. "$(cat "$TMP"/*.log)"
-assert_not_contains "no interface shows the address" 198.18. "$("$IP" addr show)"
+assert_not_contains "and never ours" 203.0.113. "$(cat "$TMP"/*.log)"
+assert_not_contains "no interface shows the address" 203.0.113. "$("$IP" addr show)"
 # The last packets of a connection have no socket: they must get there too,
 # or the server keeps it open. States: 0A listens, 06 has ended.
 open_at_wifi() { "$NSENTER" -t "$wifi" -n cat /proc/net/tcp | awk 'NR > 1 && $4 != "0A" && $4 != "06"' | grep .; }
@@ -143,8 +149,8 @@ _n=0; while open_at_wifi >/dev/null && [ "$_n" -lt 8 ]; do _n=$((_n + 1)); sleep
 assert_eq "tcp: no connection left open at the Wi-Fi's server" "" "$(open_at_wifi)"
 
 # --- nobody else gets past Unbound this way --------------------------------------------
-assert_eq "an app that takes the address: Unbound" $OURS "$(ask $OTHER $ON_WIFI own from=198.18.53.53)"
-assert_eq "the same over tcp" $OURS "$(ask $OTHER $ON_WIFI own tcp from=198.18.53.53)"
+assert_eq "an app that takes the address: Unbound" $OURS "$(ask $OTHER $ON_WIFI own from=$LOGIN_SRC)"
+assert_eq "the same over tcp" $OURS "$(ask $OTHER $ON_WIFI own tcp from=$LOGIN_SRC)"
 
 # --- also chosen as an app without blocking: still past Unbound --------------------------
 echo $P > "$APPS"; apps_sync

@@ -364,7 +364,7 @@ netdns_end() {
 # to the network's servers: the supervisor makes it again at once.
 netdns_reloaded() {
     [ -f "$RUN/netdns" ] || return 0
-    : > "$RUN/reloaded"
+    true > "$RUN/reloaded"
     wake_daemon || :
 }
 

@@ -336,6 +336,9 @@ if [ -n "$app_uid" ]; then
     wait_until 10 "still blocked for everything else (data.iana.org)" unresolvable data.iana.org
     ctl app-remove com.google.android.gms >/dev/null
     [ -z "$(sh_dev "$MOD/bin/approute list 4; $MOD/bin/approute list 6")" ] && ok "no rule left behind" || bad "rules left after app-remove"
+    # What the module does when approute is gone or fails (approute_none).
+    out="$(sh_dev "$MOD/bin/approute set 4 4242424; $MOD/bin/approute list 4; /system/bin/ip -4 rule del pref 5337 table 533753; $MOD/bin/approute list 4; $MOD/bin/approute set 4" | tr '\n' ' ')"
+    [ "$out" = "4242424 " ] && ok "Android's own ip can remove such a rule" || bad "Android's ip did not remove a rule of ours: $out"
     wait_until 15 "taken back: blocked for the app again (rdap.iana.org)" app_blocked rdap.iana.org
     ctl block-remove iana.org >/dev/null
     # Blocked above, not missing.
@@ -349,7 +352,7 @@ say "Wi-Fi login app (its lookups go to the network's own DNS server, past Unbou
 login_uid="$(sh_dev "$MOD/bin/approute list login" | head -n 1)"
 login_lookup() { uid_lookup "$login_uid" "$1"; }
 login_rules() {
-    sh_dev "ip rule | head -n 5; ip route show table 533754; ip route show table local | grep 198.18
+    sh_dev "ip rule | head -n 5; ip route show table 533754; ip route show table local | grep 203.0.113
         iptables -t mangle -vnL UNBOUND_LOGIN; iptables -t nat -vnL UNBOUND_LOGIN; iptables -t nat -vnL UNBOUND_DNS" | sed 's/^/     /'
 }
 if [ -n "$login_uid" ]; then

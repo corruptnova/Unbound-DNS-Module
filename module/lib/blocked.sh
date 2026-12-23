@@ -81,7 +81,7 @@ _blocked_count() {
     else _bfk="$((_bfc - $(tail -n 1 "$1" | wc -c)))"; fi
     [ "$_bfk" -gt 0 ] || return 0
     _bft="$BLOCKED_FILE.tmp.$$"
-    : > "$_bft"; chmod 0600 "$_bft"
+    true > "$_bft"; chmod 0600 "$_bft"
     # BusyBox awk exits 0 when its writes fail (a full disk): the new
     # tally must be there and start with its header line.
     if head -c "$_bfk" "$1" | LC_ALL=C awk -v tally="$BLOCKED_FILE" -v now="$(now)" \
@@ -99,7 +99,7 @@ _blocked_count() {
 blocked_clear() {
     lock_wait blocked 10 || return 1
     _bct="$BLOCKED_FILE.tmp.$$"
-    : > "$_bct"; chmod 0600 "$_bct"
+    true > "$_bct"; chmod 0600 "$_bct"
     printf '#\t%s\t0\t0\n' "$(now)" > "$_bct"
     mv -f "$_bct" "$BLOCKED_FILE"
     _blocked_mark

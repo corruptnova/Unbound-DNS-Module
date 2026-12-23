@@ -29,7 +29,7 @@ valid_local() {
 # backup_write FILE (caller holds the apply lock): the backup. The names of
 # local lists left out go to FILE.skipped, one per line.
 backup_write() {
-    : > "$1.skipped"
+    true > "$1.skipped"
     {
         echo "# Backup of the Unbound DNS module. To restore it: the module's WebUI,"
         echo "# Settings, Backup, with this file in the phone's Download folder."
@@ -77,7 +77,7 @@ cmd_backup_save() {
         sleep 1
         _bn="unbound-dns-backup-$(date +%Y%m%d-%H%M%S).txt"; _bt="$DOWNLOAD/$_bn"
     fi
-    ( set -C; umask 0117; exec 3> "$_bt"; : > "$_bf.made"; cat "$_bf" >&3 ) 2>/dev/null; _bc=$?
+    ( set -C; umask 0117; exec 3> "$_bt"; true > "$_bf.made" && cat "$_bf" >&3 ) 2>/dev/null; _bc=$?
     [ -e "$_bf.made" ] || die "the file could not be made in the Download folder; try again"
     chown -h "$MEDIA_UID:$MEDIA_UID" "$_bt" 2>/dev/null
     if [ "$_bc" != 0 ] || ! download_read "$_bn" | cmp -s - "$_bf"; then
@@ -158,7 +158,7 @@ backup_read() {
     # Each section's lines go to raw/NAME (a local list's to raw/local.N, its
     # name to raw/names, line N). The most lines a section of choices may
     # have keeps the checks below quick, whatever the file.
-    for _f in settings servers lists allow block apps custom.conf names head other; do : > "$_bd/raw/$_f"; done
+    for _f in settings servers lists allow block apps custom.conf names head other; do true > "$_bd/raw/$_f"; done
     LC_ALL=C awk -v d="$_bd/raw/" -v locals="$BACKUP_LOCAL_N" -v bom="$(printf '\357\273\277')" '
         BEGIN {
             max["settings"] = 200; max["servers"] = 100; max["lists"] = 2000; max["apps"] = 5000
@@ -197,7 +197,7 @@ backup_read() {
     esac
     _broom
     rm -f "$_bd/file"
-    : > "$_bd/notes"; : > "$_bd/settings"; : > "$_bd/forwarders"; : > "$_bd/sources"; : > "$_bd/apps"
+    true > "$_bd/notes"; true > "$_bd/settings"; true > "$_bd/forwarders"; true > "$_bd/sources"; true > "$_bd/apps"
     _bsaved="$(json_num "$(sed -n 's/^saved=//p' "$_bd/raw/head" | head -n 1 | cut -c1-12)")"
     _bmod="$(sed -n 's/^module=//p' "$_bd/raw/head" | head -n 1)"
     case "$_bmod" in *[!A-Za-z0-9._-]*) _bmod="" ;; esac
@@ -359,7 +359,7 @@ _do_restore() {
     [ "$(opt CACHE_KEEP)" = 1 ] || cache_forget
     _rebuild_lists=1
     apply_with_rollback "restored from $1"; _rr=$?
-    : > "$RUN/apps.changed"                 # the firewall follows, either way
+    true > "$RUN/apps.changed"                 # the firewall follows, either way
     wake_daemon
     [ "$_rr" = 0 ] || return 1
     # Copies of lists that are gone; then the lists there is no copy of.
