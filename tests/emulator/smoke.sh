@@ -76,12 +76,13 @@ hs_bb=/data/adb/ksu/bin/busybox
 any_bb=/data/local/tmp/busybox
 
 # A question over TCP, which no nslookup on the phone can: it is sent as it
-# is, and the answer read for its result (3: no such name).
+# is, and the answer read for its result (3: no such name). nc has a time limit
+# of its own: where the answer never comes, it would go on for minutes.
 # tcp_gets blocked|answered SERVER PORT NAME [phone]: by the hotspot's device,
 # or by the phone itself.
 push_dnstcp() {
     sh_dev "cat > /data/local/tmp/dnstcp <<'X'
-{ $hs_bb printf \"\$3\"; sleep 2; } | $hs_bb nc -w 5 \$1 \$2 | $hs_bb xxd -p | tr -d '\\n'
+{ $hs_bb printf \"\$3\"; sleep 2; } | $hs_bb timeout 7 $hs_bb nc -w 5 \$1 \$2 | $hs_bb xxd -p | tr -d '\\n'
 X"
 }
 tcp_query() {
@@ -536,13 +537,19 @@ fi
 
 say "Wi-Fi login app (its lookups go to the network's own DNS server, past Unbound)"
 login_uid="$(sh_dev "$MOD/bin/approute list login" | head -n 1)"
-login_lookup() { uid_lookup "$login_uid" "$1"; }
+# Since Android 15 an app that is not open has no network, and Android's
+# resolver refuses its lookups before any packet is sent. The login app is open
+# when it asks; here it never was, so Android is told to let it.
+login_net() { sh_dev "cmd connectivity $1-background-networking-enabled-for-uid $login_uid ${2:-} 2>&1" | head -n 1; }
+login_lookup() { login_net set true; uid_lookup "$login_uid" "$1"; }
 login_rules() {
-    sh_dev "ip rule | head -n 5; ip route show table 533754; ip route show table local | grep 203.0.113
+    echo "     network for the login app: $(login_net get)"
+    sh_dev "logcat -d | grep -i 'network access blocked' | tail -n 3; ip rule | head -n 5; ip route show table 533754; ip route show table local | grep 203.0.113
         iptables -t mangle -vnL UNBOUND_LOGIN; iptables -t nat -vnL UNBOUND_LOGIN; iptables -t nat -vnL UNBOUND_DNS" | sed 's/^/     /'
 }
 if [ -n "$login_uid" ]; then
     [ "$login_uid" -ge 10000 ] && ok "a rule for the login app (uid $login_uid)" || bad "the login app's rule is for uid $login_uid"
+    [ "$api" -lt 35 ] || echo "     network while it is not open: $(login_net get)"
     ctl block-add '*.icann.org' >/dev/null
     # A name Unbound blocks: only the network's server gives its address.
     wait_until 15 "blocked for other apps (www.icann.org)" unresolvable www.icann.org
