@@ -15,8 +15,9 @@ works; this file is about where things stand.
   request, nothing to `main` and no release of it until they say so. To
   watch on the phone: Back in the root manager, the keyboard, and the bar
   next to the gesture bar.
-- **Next: hotspot filtering** (asked for 2026-12-23; needs its own design
-  document and the owner's yes). Decided so far: a switch "Filter hotspot
+- **Next: hotspot filtering** (asked for 2026-12-23): the design,
+  `docs/superpowers/specs/2026-12-23-hotspot-design.md`, waits for the
+  owner's yes; nothing is built. Decided so far: a switch "Filter hotspot
   devices", on by default, on the Blocking tab; every ordinary DNS lookup of
   a hotspot device goes to Unbound; only hotspot devices can reach it; a
   device with its own encrypted DNS is let through ("Yeah, let it through").
