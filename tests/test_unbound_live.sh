@@ -462,8 +462,13 @@ assert_contains "live: a DoH server's name is no such domain" "status: NXDOMAIN"
 assert_contains "live: one under a listed name too" "status: NXDOMAIN" "$(q mozilla.cloudflare-dns.com A)"
 assert_contains "live: a name a list blocks too stays blocked" "status: NXDOMAIN" "$(q dns.google A)"
 [ -z "$SRC" ] || assert_eq "live: hotspot device: that name blocked, by the list" "0.0.0.0" "$(qh +short dns.google A)"
-assert_contains "live: a name under a listed one that you allow: not refused here" "status: SERVFAIL" \
-    "$(q chrome.cloudflare-dns.com A)"
+# Asked of the internet: an answer where there is one (CI), SERVFAIL where not.
+_o="$(q chrome.cloudflare-dns.com A)"
+case "$_o" in
+    *"status: NXDOMAIN"*|*0.0.0.0*) fail "live: a name under a listed one that you allow: refused: $_o" ;;
+    *"status: NOERROR"*|*"status: SERVFAIL"*) pass ;;
+    *) fail "live: a name under a listed one that you allow: $_o" ;;
+esac
 assert_eq "live: one you block under that stays blocked" "0.0.0.0" "$(q +short x.deep.chrome.cloudflare-dns.com A)"
 rm -f "$ALLOW" "$OWN_BLOCK"
 [ -z "$CHECK" ] || assert_ok "live: unbound-checkconf with the DoH zones" "$CHECK" "$T/unbound.conf"
