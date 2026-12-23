@@ -632,6 +632,10 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     fixed: a status read from before an action, answered after it, put the
     switch back for a moment. The test is split into parts that run side by
     side (`tests/webui/part-*.cjs`). See "WebUI" in `docs/DEVELOPMENT.md`.
+    Its first CI run failed in `test_ctl_fallback.sh` ("new network's servers
+    used"), which it does not touch: that look takes 2 to 3 s even on an idle
+    machine and had 3. The waits of that section are 10 s now; a module that
+    misses the new network still fails them (tried).
 
 ## What is left
 
