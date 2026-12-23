@@ -1,21 +1,23 @@
 # Handoff: state of the work, and what is left
 
-Updated 2026-12-22 for the next agent working on this repository. It covers
-the working sessions of 2026-12-02 to 2026-12-22. Read the README for what
+Updated 2026-12-23 for the next agent working on this repository. It covers
+the working sessions of 2026-12-02 to 2026-12-23. Read the README for what
 the module does and `docs/DEVELOPMENT.md` for how it is built and how it
 works; this file is about where things stand.
 
 ## Where things stand
 
-- **main** has, since the release of **v1.26.3-r5** (PR #42,
-  `MODULE_REVISION=5`), the unreleased items 57 to 63 (PRs #45 to #49); see
-  `## Unreleased` in `CHANGELOG.md`. The owner decides when to release, but
-  the daily check publishes `main` by itself when Unbound, OpenSSL, expat or
-  curl has a new version. **To try on a real phone before a release:** Chrome
-  and Firefox with item 60; apps without blocking over IPv6 (T-Mobile), and
-  whether FinaSU gives the page names and icons (61); a backup and a restore
-  (62); a real Wi-Fi login page (63); a hot install over r5.
-  If there is a router that gives an `fe80::` DNS server: item 65.
+- **v1.26.3-r6** is prepared (2026-12-23: `MODULE_REVISION=6` and its
+  `CHANGELOG.md` section): items 57 to 65 (PRs #45 to #51). The owner decides
+  when it goes out. Once the bump is on `main`, the daily check publishes it
+  even with no new upstream version.
+- **Tried on the owner's phone** (2026-12-23, PR #51's build, Pixel 10 with
+  FinaSU): "It all works". They had been asked to try a hot install over
+  their version, Chrome and Firefox with item 60, apps without blocking on
+  T-Mobile with FinaSU's names and icons (61), a backup and a restore (62),
+  and a Wi-Fi login page if they came across one (63). Whether they met one
+  was not said, nor whether any router there gives an `fe80::` DNS server
+  (65).
 - **Wake-ups (item 52):** the owner added the new rule by hand before r5
   to measure the radio wake-ups; with r5 the module makes it. Before the
   fix, BetterBatteryStats put Unbound at about 23% of the phone's radio
@@ -39,7 +41,7 @@ works; this file is about where things stand.
   (PRs #34, #38 to #44), `claude/doh-block` (PR #47),
   `claude/app-exemptions` (PR #48) and `claude/wifi-login` (PR #49) are fully
   merged; `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33, #35, #45,
-  #46 and #50) holds item 65, in PR #51.
+  #46, #50 and #51) holds the preparation of r6.
 - No scheduled tasks are left running.
 
 ## What was done

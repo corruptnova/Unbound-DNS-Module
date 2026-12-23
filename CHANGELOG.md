@@ -4,7 +4,7 @@ Notes for module revisions. Releases list the bundled versions on top of
 these notes. Keep each entry to a line or two about what changed for the
 user; the how and why belong in the commit message.
 
-## Unreleased
+## v1.26.3-r6
 
 - New: "Backup" in Settings saves your settings, servers, lists, allowlist, blocklist, apps without blocking and custom.conf to a file in Download, and restores them from it.
 - New: "Apps without blocking" in Settings: choose apps that skip your blocklists, for those that break when something is blocked. Their lookups still go through Unbound, to the resolver you chose. Needs Android 11 and kernel 4.17 or later.
