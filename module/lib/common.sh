@@ -34,6 +34,7 @@ UBLOG="$LOGDIR/unbound.log"
 UB_UID=3003                # "inet": network access on paranoid-network kernels
 DL_UID=9999                # "nobody": list downloads (curl) run as this user
 UB_PORT=5335
+HOT_PORT=5339              # Unbound's second port, for hotspot devices (hotspot.sh)
 TEST_PORT=5336             # the test Unbound of the network DNS fallback (fallback.sh)
 TAB="$(printf '\t')"
 NL='

@@ -19,7 +19,9 @@ conf_install() {
 }
 
 # write_runtime_conf [PORT FILE]: where Unbound listens (runtime.conf, port
-# 5335, unless given), and whether it reaches servers over IPv6.
+# 5335, unless given), and whether it reaches servers over IPv6. The main one
+# listens on 5339 too, for hotspot devices (hotspot.sh): both have the lists,
+# only 5335 the zones for encrypted DNS servers (doh_zones), in view "phone".
 # shellcheck disable=SC2120  # fallback.sh passes them, for the test Unbound
 write_runtime_conf() {
     _rp="${1:-$UB_PORT}"; _rf="${2:-$DATA/runtime.conf}"
@@ -32,6 +34,7 @@ write_runtime_conf() {
             # there only with do-ip6. Without IPv6 to servers, it then sends
             # from IPv4 alone.
             echo "    interface: ::1@$_rp"
+            [ "$_rf" != "$DATA/runtime.conf" ] || echo "    interface: ::1@$HOT_PORT"
             echo "    do-ip6: yes"
             ipv6_upstream || echo "    outgoing-interface: 0.0.0.0"
         elif ipv6_upstream; then
@@ -40,6 +43,19 @@ write_runtime_conf() {
             echo "    do-ip6: no"
         fi
         if [ "$_rf" = "$DATA/runtime.conf" ]; then
+            echo "    interface: 127.0.0.1@$HOT_PORT"
+            # Who may ask, and with which view, by port. No access-control
+            # line for every address: one that matches wins over the port's.
+            # So 127.x and ::1, which the ctl.sh and apps on the phone ask
+            # from, need lines of their own.
+            _ri="127.0.0.1"; loopback6 && _ri="$_ri ::1"
+            for _rz in $_ri; do
+                echo "    interface-action: $_rz@$_rp allow"
+                echo "    interface-view: $_rz@$_rp phone"
+                echo "    interface-action: $_rz@$HOT_PORT allow"
+            done
+            echo "    access-control: 127.0.0.0/8 allow"
+            echo "    access-control-view: 127.0.0.0/8 phone"
             # Apps left out of the blocking (apps.sh): what comes from their
             # addresses is answered without the lists, but with Unbound's own
             # zones (localhost and such), for which the view needs a zone of
@@ -122,15 +138,23 @@ write_main_conf() {
 }
 
 # setup_data: create the data/chroot directory and refresh shipped config.
-# Safe to run any number of times; never touches user files.
+# Safe to run any number of times; never touches user files. While a supervisor
+# and its Unbound run, what Unbound reads stays as it is: an update may wait for
+# a reboot, and that Unbound reads these files again at each list update. New
+# ones could end it (rules for a port it does not have) or make it refuse every
+# app. A supervisor writes its own as it starts, when none of that runs.
 setup_data() {
+    _sd_new=1
+    if daemon_running && unbound_running && [ -s "$CONF" ] && [ -s "$DATA/runtime.conf" ] && [ -s "$OPTIONS_CONF" ]; then
+        _sd_new=0
+    fi
     umask 022
     mkdir -p "$DATA" "$VAR" "$RUN" "$LOGDIR" "$LISTS" "$CACHE" "$LOCAL_LISTS"
     chmod 0700 "$RUN" "$LOGDIR" "$LISTS"
     chown "$UB_UID:$UB_UID" "$VAR" 2>/dev/null
     chmod 0750 "$VAR"
     migrate_var
-    write_main_conf
+    [ "$_sd_new" = 0 ] || write_main_conf
     cp -f "$MODDIR/conf/control.conf" "$CTRL_CONF.tmp.$$" && conf_install "$CTRL_CONF.tmp.$$" "$CTRL_CONF"
     [ -f "$DATA/custom.conf" ] || cp "$MODDIR/conf/custom.conf" "$DATA/custom.conf"
     [ -n "$(ub_read root.key 2>/dev/null)" ] || install_root_key "$MODDIR/conf/root.key"
@@ -140,9 +164,8 @@ setup_data() {
     [ -f "$STATS_FILE" ] || _stats_write 0 0 "$(now)"
     [ -f "$BLOCK_CONF" ] || printf 'server:\n' > "$BLOCK_CONF"
     [ -f "$BLOCK_COUNT" ] || echo 0 > "$BLOCK_COUNT"
-    write_runtime_conf
     install_ca_bundle
-    write_options_conf
+    if [ "$_sd_new" = 1 ]; then write_runtime_conf; write_options_conf; fi
 
     # Unbound chroots here and runs as uid/gid $UB_UID: it may read the
     # config files and write only var/, which holds nothing but root.key.

@@ -221,6 +221,14 @@ new_log_has "install: the new version took over without a reboot" && pass \
 # Update: the running (old) supervisor stops, a new one starts, one only.
 # Falling back on, nothing is kept: no marker, as before there was one.
 old="$(dpid)"
+# An update that waits for a reboot: until then the old version runs on, and its
+# Unbound reads its files again at each list update. New ones could end it (a
+# port it has not open) or have it refuse apps: the install leaves them alone.
+cp -R "$MOD" "$TMP/next"; echo "# the next version" >> "$TMP/next/conf/unbound.conf"
+read_files() { ( cd "$D" && stat -c '%n %i' unbound.conf runtime.conf options.conf ); }
+_rf="$(read_files)"
+UNBOUND_MODDIR="$TMP/next" sh "$TMP/next/ctl.sh" setup >/dev/null 2>&1 && pass || fail "update for later: set-up"
+assert_eq "update for later: what the running Unbound reads stays" "$_rf" "$(read_files)"
 rm -f "$TMP/takeover.done"
 { ctl takeover >/dev/null 2>&1; : > "$TMP/takeover.done"; } & _tkp=$!
 _seen=0; _i=0
@@ -237,6 +245,7 @@ wait_for 30 new_dpid "$old" && pass || fail "takeover: update: a new supervisor"
 wait_for 5 eval '! [ -d "/proc/$old" ] || grep -q "^[^(]*([^)]*) Z " "/proc/$old/stat"' && pass \
     || fail "takeover: update: the old supervisor is gone"
 wait_for 10 jump_present && pass || fail "takeover: update: redirect back on"
+[ "$(read_files)" != "$_rf" ] && pass || fail "takeover: update: the new supervisor wrote its own"
 assert_eq "takeover: update: one supervisor" 1 "$(supervisors)"
 assert_contains "takeover: update: status" '"redirect_active":true' "$(ctl status)"
 

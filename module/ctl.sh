@@ -583,9 +583,9 @@ remove_and_rebuild() { source_remove "$1" && lists_rebuild; }
 list_edit() {
     line_edit "$1" "$3" "$4" || { echo "error: the phone's storage is full; nothing has changed" >&2; return 1; }
     log "$2: $3 $4"
-    # The DNS-over-HTTPS zones in options.conf follow the allowlist too
+    # The DNS-over-HTTPS zones in options.conf follow both lists too
     # (doh_zones): written before the rebuild reloads Unbound.
-    [ "$1" = "$ALLOW" ] && write_options_conf
+    write_options_conf
     lists_rebuild
 }
 
@@ -655,7 +655,7 @@ cmd_diag() {
     _sec "status"
     status_json
     _sec "config in use"
-    grep -E '^[[:space:]]*(interface|port|access-control|access-control-view|do-ip[46]|username|chroot):' "$CONF" "$DATA/runtime.conf" 2>/dev/null
+    grep -E '^[[:space:]]*(interface|interface-action|interface-view|port|access-control|access-control-view|do-ip[46]|username|chroot):' "$CONF" "$DATA/runtime.conf" 2>/dev/null
     # The DNS-over-HTTPS servers' zones as one count, not a line each.
     grep -vE '^[[:space:]]*(#|$|local-zone:)' "$OPTIONS_CONF" 2>/dev/null | sed 's/^/options.conf: /'
     _dg_doh="$(grep -c ' always_nxdomain$' "$OPTIONS_CONF" 2>/dev/null)"

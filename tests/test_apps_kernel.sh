@@ -90,17 +90,21 @@ cat > "$T/options.conf" <<'X'
 server:
     module-config: "iterator"
     do-not-query-localhost: no
-    local-zone: "dns.google." always_nxdomain
 forward-zone:
     name: "."
     forward-addr: 127.0.0.1@5399
+view:
+    name: "phone"
+    view-first: yes
+    local-zone: "dns.google." always_nxdomain
 X
 printf 'server:\n    local-zone: "ads.example.com." always_nxdomain\n' > "$T/blocklist.conf"
 write_runtime_conf
 # Started as the version before this one had it, then reloaded with these
 # files: what an update that waits for a reboot does at the next list change.
 cp "$T/runtime.conf" "$TMP/runtime.new"
-awk '/^view:/ { exit } !/apps$|127\.53\.|access-control/' "$TMP/runtime.new" > "$T/runtime.conf"
+awk '/^view:/ { exit } !/apps$|127\.53\.|access-control|5339|interface-/' "$TMP/runtime.new" > "$T/runtime.conf"
+echo "    access-control: 0.0.0.0/0 allow" >> "$T/runtime.conf"
 "$TMP/unbound" -dd -c "$T/unbound.conf" > "$TMP/unbound.out" 2>&1 & ub=$!
 
 ask() { python3 "$TESTS_DIR/stubs/dns_ask.py" "$@"; }

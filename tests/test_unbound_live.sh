@@ -91,6 +91,7 @@ ub_read() { cat "$VAR/$1"; }                # root here; the Unbound user on the
 # has ::1, it still listens there (the phone's IPv6 DNS is redirected to
 # it), and it sends from IPv4 alone.
 LO6=0; grep -Eq '^0{31}1 .* lo$' /proc/net/if_inet6 2>/dev/null && LO6=1
+HOT_PORT=$((PORT + 4))                      # hotspot devices' port, on the phone 5339
 render UPSTREAM_IPV6=0; write_runtime_conf "$PORT" "$T/runtime.conf"; render
 if [ "$LO6" = 1 ]; then
     assert_contains "IPv6 to servers off: IPv4 out only" "outgoing-interface: 0.0.0.0" "$(cat "$T/runtime.conf")"
@@ -217,6 +218,24 @@ assert_eq "live: chosen app: nothing counted as blocked" "" "$(tail -n "+$((_lm 
 assert_contains "live: the same name still blocked for others" "status: NXDOMAIN" "$(q shop.ads.example.com A)"
 assert_contains "live: DNS-over-HTTPS name still blocked for others" "status: NXDOMAIN" "$(q dns.google A)"
 [ -z "$SRC" ] || assert_contains "live: and from the phone's own network address" "status: NXDOMAIN" "$(q -b "$SRC" shop.ads.example.com A)"
+# Hotspot devices: a port of their own, with the lists but without the zones
+# for encrypted DNS servers, so that their own encrypted DNS works. By the port
+# alone: a device's address can be any.
+if [ -n "$SRC" ]; then
+    qh() { dig +time=3 +tries=1 @127.0.0.1 -b "$SRC" -p "$HOT_PORT" "$@"; }
+    assert_contains "live: DNS-over-HTTPS name blocked, from the phone's own network address" "status: NXDOMAIN" \
+        "$(q -b "$SRC" dns.google A)"
+    assert_contains "live: the same over TCP" "status: NXDOMAIN" "$(q -b "$SRC" +tcp dns.google A)"
+    assert_eq "live: hotspot device: its encrypted DNS server's name resolves" 192.0.2.10 "$(qh +short dns.google A)"
+    assert_eq "live: hotspot device: over TCP" 192.0.2.10 "$(qh +tcp +short dns.google A)"
+    assert_eq "live: hotspot device: other names resolve" 192.0.2.7 "$(qh +short net.example.com A)"
+    _lm="$(wc -l < "$TMP/unbound.out")"
+    assert_contains "live: hotspot device: a name on a list blocked" "status: NXDOMAIN" "$(qh shop.ads.example.com A)"
+    assert_contains "live: hotspot device: over TCP" "status: NXDOMAIN" "$(qh +tcp shop.ads.example.com A)"
+    sleep 0.5
+    tail -n "+$((_lm + 1))" "$TMP/unbound.out" | LC_ALL=C awk -v tally=/dev/null -v now=0 -f "$LIB_DIR/blocked.awk" \
+        | grep -q 'shop\.ads\.example\.com' && pass || fail "live: hotspot device: a blocked name is recorded"
+fi
 ubctl set_option log-local-actions: no >/dev/null
 if [ "$LO6" = 1 ]; then
     assert_eq "live: answers on ::1 with IPv6 to servers off" 192.0.2.7 \
@@ -435,11 +454,18 @@ ubctl set_option log-local-actions: no >/dev/null
 # Apps' own encrypted DNS: the listed names answer "no such domain", also
 # with blocked names answering 0.0.0.0, and one a list blocks too still
 # loads (Unbound warns of the duplicate) and stays blocked.
-printf 'U null.example\nU dns.google\n' | lists_merge "$T/blocklist.conf" "$T/count" always_null
+printf 'U null.example\nU dns.google\nU deep.chrome.cloudflare-dns.com\n' | lists_merge "$T/blocklist.conf" "$T/count" always_null
+mkdir -p "$LISTS"
+echo chrome.cloudflare-dns.com > "$ALLOW"; echo deep.chrome.cloudflare-dns.com > "$OWN_BLOCK"
 render_live BLOCK_ANSWER=null; reload_unbound
 assert_contains "live: a DoH server's name is no such domain" "status: NXDOMAIN" "$(q use-application-dns.net A)"
 assert_contains "live: one under a listed name too" "status: NXDOMAIN" "$(q mozilla.cloudflare-dns.com A)"
-assert_contains "live: a name a list blocks too stays blocked" "0.0.0.0" "$(q +short dns.google A)"
+assert_contains "live: a name a list blocks too stays blocked" "status: NXDOMAIN" "$(q dns.google A)"
+[ -z "$SRC" ] || assert_eq "live: hotspot device: that name blocked, by the list" "0.0.0.0" "$(qh +short dns.google A)"
+assert_contains "live: a name under a listed one that you allow: not refused here" "status: SERVFAIL" \
+    "$(q chrome.cloudflare-dns.com A)"
+assert_eq "live: one you block under that stays blocked" "0.0.0.0" "$(q +short x.deep.chrome.cloudflare-dns.com A)"
+rm -f "$ALLOW" "$OWN_BLOCK"
 [ -z "$CHECK" ] || assert_ok "live: unbound-checkconf with the DoH zones" "$CHECK" "$T/unbound.conf"
 render_live; reload_unbound
 assert_contains "logs to stderr (saved by the module)" "start of service" "$(cat "$TMP/unbound.out")"
