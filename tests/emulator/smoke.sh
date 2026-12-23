@@ -70,9 +70,10 @@ net_diag() {
 # for www.wikipedia.org, so accept any name followed by an address.
 resolves() { sh_dev "ping -c 1 -W 2 $1 2>&1; true" | grep -qE '^PING [^ ]+ \([0-9a-fA-F.:]+\)'; }
 unresolvable() { sh_dev "ping -c 1 -W 2 $1 2>&1; true" | grep -qiE "unknown host|no address|name or service"; }
-# The phone's busybox, and a copy that others than root can run.
+# The phone's busybox, and a copy that others than root can run (its name must
+# begin with "busybox").
 hs_bb=/data/adb/ksu/bin/busybox
-any_bb=/data/local/tmp/ubbusybox
+any_bb=/data/local/tmp/busybox
 
 # A question over TCP, which no nslookup on the phone can: it is sent as it
 # is, and the answer read for its result (3: no such name).
@@ -317,14 +318,16 @@ elif wait_until 60 "local names: asking the Wi-Fi's DNS server" ln_asking; then
     # Really asked: by Unbound's user, which Android 17 keeps off local networks.
     ln_srv="$(ln_line | sed -n 's/^local names: asking \([0-9.]*\).*/\1/p')"
     user_reaches() {
-        case "$(sh_dev "su 3003 $any_bb timeout 8 $any_bb nslookup www.google.com $ln_srv 2>&1")" in *Name:*www.google.com*) ;; *) return 1 ;; esac
+        ln_out="$(sh_dev "su 3003 $any_bb timeout 8 $any_bb nslookup www.google.com $ln_srv 2>&1")"
+        case "$ln_out" in *Name:*www.google.com*) ;; *) return 1 ;; esac
     }
     # Taken away each time: a maintenance pass at that moment gives it back.
     user_kept_off() { sh_dev "$MOD/bin/localnet remove 3003"; ! user_reaches; }
-    wait_until 20 "Unbound's user reaches the network's own DNS server ($ln_srv)" user_reaches || lnp_diag
+    wait_until 20 "Unbound's user reaches the network's own DNS server ($ln_srv)" user_reaches || { echo "     lookup: $ln_out"; lnp_diag; }
     # The module gave it the permission; without it, Android keeps it off.
     if lnp_has uid_permission_chunk; then
         wait_until 40 "without Android's permission it does not" user_kept_off
+        echo "     lookup: $ln_out" | head -n 4
         out="$(sh_dev "$MOD/bin/localnet allow 3003; $MOD/bin/localnet check 3003; echo rc=\$?" | tail -n 1)"
         [ "$out" = rc=0 ] && ok "the permission given to Unbound's user" || bad "localnet allow failed: $out"
         wait_until 20 "and with it, it does again" user_reaches
