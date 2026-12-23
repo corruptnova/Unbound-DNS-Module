@@ -1101,7 +1101,8 @@ problem_tick() {
 #     they change, for the local names (localnames.sh).
 #   - Every UNBOUND_MAINT seconds (300) we do the heavier checks: the IPv6
 #     and DoT-block rules (the filter table is large), list refresh due,
-#     statistics, logs, the network for the local names.
+#     statistics, logs, the network for the local names, Unbound's permission
+#     for local networks (localnet.sh).
 
 # uptime_now: whole seconds since boot in $_now, without starting a process.
 uptime_now() { read -r _upt _x < /proc/uptime; _now="${_upt%%.*}"; }
@@ -1192,12 +1193,13 @@ watch_start() {
 }
 
 # all_down [keep]: no redirect (first, so apps use the network's DNS at once),
-# no Unbound, no test Unbound, and nothing left to report. "keep" leaves the
-# redirect in place.
+# no Unbound, no test Unbound, no permission for them, and nothing left to
+# report. "keep" leaves the redirect in place.
 all_down() {
     [ "$1" = keep ] || redirect_remove
     stop_unbound
     test_unbound_stop
+    localnet_clear
     health_clear
 }
 
@@ -1222,7 +1224,7 @@ daemon_main() {
     trap '' USR1
     trap 'trap "" TERM INT; exec sh "$MODDIR/ctl.sh" daemon-exit' TERM INT
     echo $$ > "$RUN/daemon.pid"
-    rm -f "$RUN/stop" "$RUN/wake" "$RUN/daemon.sleep" "$RUN/daemon.watch" "$RUN/apps.kernel" "$RUN/apps.old" "$RUN/apps.failed" "$RUN/login.failed" "$RUN/linklocal.failed" "$RUN/hotspot.failed" "$RUN/hotspot.notc"
+    rm -f "$RUN/stop" "$RUN/wake" "$RUN/daemon.sleep" "$RUN/daemon.watch" "$RUN/apps.kernel" "$RUN/apps.old" "$RUN/apps.failed" "$RUN/login.failed" "$RUN/linklocal.failed" "$RUN/hotspot.failed" "$RUN/hotspot.notc" "$RUN/localnet.failed"
     _in_daemon=1
     log "daemon: started ($(module_version), unbound $(unbound_version))"
     _ms_shown="Starting"; _ms_res=""
@@ -1253,7 +1255,7 @@ daemon_main() {
     _poll="${UNBOUND_POLL:-30}"
     _maint_every="${UNBOUND_MAINT:-300}"
     _child=""; _keeper=""; _applied=0; _pd_done=0; _backoff=5; _next_try=0; _bl_cleared=""
-    _sf_last=""; _sf_count=0; _kept_said=""; _watch_new=0
+    _sf_last=""; _sf_count=0; _kept_said=""; _watch_new=0; _lnet=ask
     watch_start
     uptime_now; _next_maint="$_now"
     _cs_next=$((_now + ${UNBOUND_CACHE_SAVE:-1800})); _cs_count=""
@@ -1274,6 +1276,7 @@ daemon_main() {
             _next_try=0; _backoff=5
         fi
 
+        localnet_tick                           # before Unbound asks anyone
         if ! child_alive; then
             # Its keeper is done with it, or about to be: reaped if done.
             proc_alive "$_keeper" || { [ -n "$_keeper" ] && wait "$_keeper" 2>/dev/null; }

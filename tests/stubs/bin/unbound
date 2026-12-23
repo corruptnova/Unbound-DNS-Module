@@ -55,6 +55,7 @@ fi
 # A new Unbound has the configured upstream, no local zone forwarded or lifted.
 rm -f "$STUB_STATE/ub.forward" "$STUB_STATE/ub.zones" "$STUB_STATE/ub.lifted"
 echo $$ > "$STUB_STATE/unbound.pid"
+echo "unbound started" >> "$STUB_STATE/calls.log"
 for k in queries hits miss servfail cached; do echo 0 > "$STUB_STATE/ub.$k"; done   # a fresh start: counters and cache empty
 if [ -f "$STUB_STATE/ub.health" ]; then
     echo '0 0' > "$STUB_STATE/ub.health.new" && mv -f "$STUB_STATE/ub.health.new" "$STUB_STATE/ub.health"

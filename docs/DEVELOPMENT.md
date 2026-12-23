@@ -20,7 +20,9 @@ What goes into the zip:
   user owns without following links, empties folders by file descriptor,
   and sends the health check's DNS probe;
 - **approute** (`src/approute.c`), a small helper that sets the routing
-  rules for "Apps without blocking" and the Wi-Fi login app.
+  rules for "Apps without blocking" and the Wi-Fi login app;
+- **localnet** (`src/localnet.c`), a small helper that gives Unbound's user
+  Android 17's permission for local networks.
 
 Every source tarball must carry a good release signature from its project's
 key in `keys/` (see `keys/README.md`) and match the sha256 pinned in
@@ -57,8 +59,9 @@ node tests/webui/part-home.cjs light         # one part of it, light or dark
 - `tests/test_unbound_live.sh` runs the shipped config with the build
   host's real Unbound (CI's is older than the bundled one).
 - `tests/test_cacheage.sh` checks the cache ageing on Unbound's dump format.
-- `tests/emulator/smoke.sh` runs the built zip on an Android emulator in CI
-  with the bundled Unbound.
+- `tests/emulator/smoke.sh` runs the built zip with the bundled Unbound on
+  Android emulators in CI: Android 14, and Android 17 for its packet filter
+  ("Local networks on Android 17", below).
 - CI also runs shellcheck; see `.github/workflows/build.yml` for the exact
   command. It runs the tests in two jobs at once: part 1 the files in
   `PART1` (with shellcheck and the WebUI test), part 2 every other file,
@@ -262,6 +265,34 @@ that comes before the rules, or a kernel without them, is still filtered.
 `test_hotspot_kernel.sh` (a real kernel: a device in a network of its own,
 Android's routing rules, a VPN, the fast path) and `test_ctl_hotspot.sh` (the
 supervisor) test it.
+
+**Local networks on Android 17** (`lib/localnet.sh`, `src/localnet.c`). Its
+packet filter (`bpf/progs/netd.c`, `is_local_network_access_blocked`) lets a
+socket exchange packets with a local network, the Wi-Fi's or a hotspot's,
+only if its user is root or `system` or holds ACCESS_LOCAL_NETWORK. Android
+16 let every user below 10000 through. Unbound's user, 3003, holds nothing:
+without more, it can't ask the router's DNS server (local names, the
+fallback, a custom server at home), and hotspot devices' lookups over TCP
+hang. UDP ones work, as root opened that socket; a TCP connection belongs to
+whoever accepted it.
+
+- Who holds what is in a BPF table,
+  `/sys/fs/bpf/netd_shared/map_netd_uid_permission_chunk_map`: blocks of 1152
+  users, 7 bits each, 9 users in a 64-bit word. `localnet allow 3003` sets
+  the one bit, and only in a table it knows: the sizes fit, and root,
+  `system`, `dns` and `dns_tether` hold the permission there while `nobody`
+  doesn't, as in Android's own list. Else it leaves the table alone, and the
+  log and `ctl.sh diag` say so.
+- Android fills the table as it starts, after the supervisor does, and empties
+  and fills it again should its system process restart. So the supervisor asks
+  on every pass until Android is up, then at maintenance. An Android without
+  the table is asked once.
+- Taken back when the supervisor stops; a reboot forgets it anyway.
+- Only 3003 gets it. List downloads run as `nobody`, which other programs may
+  use too, so a list on a server at home doesn't download on Android 17.
+
+`test_localnet_kernel.sh` (a real table, with a Pixel 10's content),
+`test_ctl_localnet.sh` (the supervisor) and the emulator on Android 17 test it.
 
 **Wi-Fi login pages** (`lib/login.sh`, `src/approute.c`). Often only the
 Wi-Fi's own DNS server knows the page to sign in on, so the login app's

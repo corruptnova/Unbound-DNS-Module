@@ -647,6 +647,14 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     an update that waits for a reboot replaced the files the running Unbound
     reads; its next list update would have ended it, now that they name a
     port it has not opened (`setup_data` leaves them, `_sd_new`).
+68. **Android 17's local network protection** (2026-12-23). Lookups over TCP
+    from a PC on the owner's hotspot hung, though all of `smoke.sh` passed.
+    Found over adb: the phone runs Android 17 (SDK 37.2, kernel 6.12), not 16
+    as noted before, and its packet filter keeps Unbound's user off local
+    networks (`su 3003 -c "ping 192.168.1.1"`: "Operation not permitted"; as
+    root it answers). r6 has the same problem towards the home router. Fixed
+    with `localnet` and `lib/localnet.sh`; see "Local networks on Android 17"
+    in `docs/DEVELOPMENT.md`. CI has an Android 17 emulator since.
 
 ## What is left
 ### Decided by the owner
@@ -688,7 +696,7 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 
 ### Hotspot: known only from Android's sources
 
-One lookup over IPv4 is confirmed on a real hotspot (Pixel 10, Android 16,
+One lookup over IPv4 is confirmed on a real hotspot (Pixel 10, Android 17,
 2026-12-23; item 67), so the tethering rule's priority holds there. Not
 confirmed on a phone:
 
@@ -706,6 +714,15 @@ confirmed on a phone:
 
 ### Open, not looked into further
 
+- **Android's loopback protection.** Android 17's filter has a second check,
+  between apps of different profiles over 127.0.0.1, off on the owner's phone
+  (`map_netd_loopback_permission_enabled_map` is false). In the published
+  source (android17-release) users below 10000, so Unbound's too, are let
+  through; the phone's build is newer and its source not public. All DNS the
+  module redirects goes over loopback, so look here first should a later
+  Android break it for one profile or for all.
+- List downloads from a server on the local network fail on Android 17: they
+  run as `nobody`, which was not given the permission on purpose (item 68).
 - DNS-over-TLS with no CA bundle fails closed: checked 2026-12-13 with
   Unbound 1.19.2 against a self-signed server, which it refused with and
   without `tls-cert-bundle`. So a phone with no bundle gets failing

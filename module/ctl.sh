@@ -31,6 +31,7 @@ UNBOUND_MODDIR="${UNBOUND_MODDIR:-$(cd "${0%/*}" && pwd)}"
 . "$LIB_DIR/redirect.sh"
 . "$LIB_DIR/hotspot.sh"
 . "$LIB_DIR/settings.sh"
+. "$LIB_DIR/localnet.sh"
 . "$LIB_DIR/daemon.sh"
 . "$LIB_DIR/fallback.sh"
 . "$LIB_DIR/cachesave.sh"
@@ -706,6 +707,7 @@ cmd_diag() {
     dumpsys connectivity 2>/dev/null | grep -oE 'ni\{[A-Z_]+[^}]*\}|InterfaceName: [^ ]+|DnsAddresses: \[[^]]*\]|PrivateDnsServerName: [^ ]+|UsePrivateDns: [a-z]+' | head -n 40
     echo "private_dns_mode: $(settings get global private_dns_mode 2>/dev/null)"
     localnames_info
+    localnet_info
     _sec "NAT64 / 464XLAT (IPv6-only networks)"
     dumpsys connectivity 2>/dev/null | grep -oE 'Nat64Prefix: [^ ]+|v4-[a-z0-9_]+' | sort -u
     ip -4 addr 2>/dev/null | grep -E '^[0-9]+: v4-|inet 192\.0\.0\.' 

@@ -319,7 +319,18 @@ elif wait_until 60 "local names: asking the Wi-Fi's DNS server" ln_asking; then
     user_reaches() {
         case "$(sh_dev "su 3003 $any_bb timeout 8 $any_bb nslookup www.google.com $ln_srv 2>&1")" in *Name:*www.google.com*) ;; *) return 1 ;; esac
     }
+    # Taken away each time: a maintenance pass at that moment gives it back.
+    user_kept_off() { sh_dev "$MOD/bin/localnet remove 3003"; ! user_reaches; }
     wait_until 20 "Unbound's user reaches the network's own DNS server ($ln_srv)" user_reaches || lnp_diag
+    # The module gave it the permission; without it, Android keeps it off.
+    if lnp_has uid_permission_chunk; then
+        wait_until 40 "without Android's permission it does not" user_kept_off
+        out="$(sh_dev "$MOD/bin/localnet allow 3003; $MOD/bin/localnet check 3003; echo rc=\$?" | tail -n 1)"
+        [ "$out" = rc=0 ] && ok "the permission given to Unbound's user" || bad "localnet allow failed: $out"
+        wait_until 20 "and with it, it does again" user_reaches
+    elif [ "$api" -ge 37 ]; then
+        bad "Android's table of permissions not found"
+    fi
     wait_until 20 "a local name: that server is asked, and has none" tcp_gets blocked 127.0.0.1 5335 "r$RANDOM.lan" phone \
         || echo "     answer: $hs_out"
     mobile=1; need_mobile || mobile=0

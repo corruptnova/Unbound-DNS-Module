@@ -28,15 +28,15 @@ sed -e "s|@VERSION@|$VERSION|" -e "s|@VERSION_CODE@|$CODE|" \
 licenses_done=0
 for abi in $ABIS; do
     src="$ROOT_DIR/out/$abi"
-    for f in unbound unbound-control unbound-anchor curl dropexec approute BUILDINFO; do
+    for f in unbound unbound-control unbound-anchor curl dropexec approute localnet BUILDINFO; do
         [ -f "$src/$f" ] || die "missing $src/$f; run scripts/build.sh $abi first"
     done
     grep -q "^unbound=$UNBOUND_VERSION " "$src/BUILDINFO" \
         || die "out/$abi was built for another Unbound version than versions.env"
     mkdir -p "$STAGE/bin/$abi"
     cp "$src/unbound" "$src/unbound-control" "$src/unbound-anchor" "$src/curl" "$src/dropexec" \
-        "$src/approute" "$src/BUILDINFO" "$STAGE/bin/$abi/"
-    for f in unbound unbound-control unbound-anchor curl dropexec approute; do chmod 0755 "$STAGE/bin/$abi/$f"; done
+        "$src/approute" "$src/localnet" "$src/BUILDINFO" "$STAGE/bin/$abi/"
+    for f in unbound unbound-control unbound-anchor curl dropexec approute localnet; do chmod 0755 "$STAGE/bin/$abi/$f"; done
     if [ "$licenses_done" = 0 ] && [ -d "$src/licenses" ]; then
         mkdir -p "$STAGE/licenses"
         cp "$src"/licenses/* "$STAGE/licenses/"

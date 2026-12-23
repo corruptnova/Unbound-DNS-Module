@@ -1,0 +1,19 @@
+#!/bin/sh
+# Test stand-in for localnet (src/localnet.c, tested on a real table in
+# test_localnet_kernel.sh): $STUB_STATE/localnet.table says what Android's
+# table is like: missing (an older Android), "empty" (Android is still
+# starting), "odd" (another form) or "filled"; localnet.uids: who was given it.
+echo "localnet $*" >> "$STUB_STATE/calls.log"
+f="$STUB_STATE/localnet.uids"
+case "$(cat "$STUB_STATE/localnet.table" 2>/dev/null)" in
+    filled) ;;
+    empty) exit 4 ;;
+    odd) echo "localnet: Android's table has another form (a test)" >&2; exit 3 ;;
+    *) exit 2 ;;
+esac
+case "$1" in
+    allow) grep -qx "$2" "$f" 2>/dev/null || { echo "$2" >> "$f"; echo given; } ;;
+    remove) grep -vx "$2" "$f" > "$f.new" 2>/dev/null; mv "$f.new" "$f" ;;
+    check) grep -qx "$2" "$f" 2>/dev/null ;;
+    *) exit 126 ;;
+esac
