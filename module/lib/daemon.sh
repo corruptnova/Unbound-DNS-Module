@@ -1253,7 +1253,7 @@ daemon_main() {
     _poll="${UNBOUND_POLL:-30}"
     _maint_every="${UNBOUND_MAINT:-300}"
     _child=""; _keeper=""; _applied=0; _pd_done=0; _backoff=5; _next_try=0; _bl_cleared=""
-    _sf_last=""; _sf_count=0; _kept_said=""
+    _sf_last=""; _sf_count=0; _kept_said=""; _watch_new=0
     watch_start
     uptime_now; _next_maint="$_now"
     _cs_next=$((_now + ${UNBOUND_CACHE_SAVE:-1800})); _cs_count=""
@@ -1374,6 +1374,7 @@ daemon_main() {
             _watch=""; rm -f "$RUN/daemon.watch"
             if [ "$_watch_fw" = 1 ]; then
                 watch_start module          # perhaps it was ip_forward
+                _watch_new=1                # look soon whether this one stays
             else
                 [ "$_poll" -gt 10 ] && _poll=10
                 log "daemon: inotifyd not available; checking for disable every $_poll s"
@@ -1393,6 +1394,7 @@ daemon_main() {
             [ "$_wait" -lt 1 ] && _wait=1
             [ "$_wait" -gt "$_poll" ] && _wait="$_poll"
         fi
+        [ "$_watch_new" = 0 ] || { _watch_new=0; [ "$_wait" -le 2 ] || _wait=2; }
         sleep "$_wait" &
         _sl=$!
         echo "$_sl" > "$RUN/daemon.sleep"

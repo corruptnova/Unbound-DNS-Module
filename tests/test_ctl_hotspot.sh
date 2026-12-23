@@ -4,10 +4,9 @@
 . "${TESTS_DIR:-$(dirname "$0")}/ctl_lib.sh"
 
 # Android's routing rules, the tc rules and /proc/sys/net of this test's phone.
-export UNBOUND_SYSNET="$TMP/sysnet" UNBOUND_IPV6_ROUTE="$TMP/ipv6_route"
+export UNBOUND_IPV6_ROUTE="$TMP/ipv6_route"
 export UNBOUND_IP="$TMP/bin/ip" UNBOUND_TC="$TMP/bin/tc"
-mkdir -p "$TMP/bin" "$UNBOUND_SYSNET/ipv4"
-echo 0 > "$UNBOUND_SYSNET/ipv4/ip_forward"; : > "$UNBOUND_IPV6_ROUTE"
+mkdir -p "$TMP/bin"; : > "$UNBOUND_IPV6_ROUTE"
 RULES="$STUB_STATE/iprule"; TC="$STUB_STATE/tc"
 cat > "$UNBOUND_IP" <<'X'
 #!/bin/sh

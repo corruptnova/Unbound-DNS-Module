@@ -362,14 +362,18 @@ out="$(sh_dev "ip link add hs0 type veth peer name hs1 2>&1 && ip link set hs1 n
 if hs_apart && [ "$out" = made ]; then
     hs_in ip addr add 192.168.77.17/24 dev hs1; hs_in ip link set hs1 up; hs_in ip route add default via 192.168.77.1
     ctl block-add hotspot.example.com >/dev/null
-    # hs_ask SERVER NAME: what the device gets: "blocked", "answered" or nothing.
-    hs_ask() {
-        hs_out="$(hs_in "$hs_bb timeout 8 $hs_bb nslookup $2 $1")"
-        case "$hs_out" in *NXDOMAIN*) echo blocked ;; *Name:*"$2"*) echo answered ;; esac
+    # hs_gets blocked|answered SERVER NAME: what the device gets. All of an
+    # output is read before looking (grep -q would cut adb off, see below).
+    hs_out=""
+    hs_gets() {
+        hs_out="$(hs_in "$hs_bb timeout 8 $hs_bb nslookup $3 $2")"
+        case "$1/$hs_out" in blocked/*NXDOMAIN*) ;; answered/*NXDOMAIN*) return 1 ;; answered/*Name:*"$3"*) ;; *) return 1 ;; esac
     }
-    hs_gets() { [ "$(hs_ask "$2" "$3")" = "$1" ]; }
-    hs_rules() { ctl diag | grep -q '^hotspot: on, rules for hs0'; }
-    hs_norules() { ! sh_dev "iptables-save" | grep -q HOTSPOT; }
+    hs_rules() { case "$(ctl diag)" in *"hotspot: on, rules for hs0"*) ;; *) return 1 ;; esac; }
+    hs_norules() {
+        hs_saved="$(sh_dev "iptables-save")"
+        case "$hs_saved" in *HOTSPOT*) return 1 ;; *UNBOUND_DNS*) ;; *) return 1 ;; esac
+    }
     hs_norules && ok "no hotspot: no rule" || bad "hotspot rules without a hotspot"
     sh_dev "ip addr add 192.168.77.1/24 dev hs0; ip link set hs0 up; ip route add 192.168.77.0/24 dev hs0 table 97; ip rule add pref 21000 iif hs0 lookup 97; echo 1 > /proc/sys/net/ipv4/ip_forward"
     wait_until 15 "a hotspot appears: its rules are there well before the next poll" hs_rules

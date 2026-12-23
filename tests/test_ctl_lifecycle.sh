@@ -336,13 +336,13 @@ fi
 
 # --- without inotifyd, disabling is still noticed within the 10 s fallback ---
 touch "$STUB_STATE/no-inotifyd"
+log_mark="$(wc -l < "$D/log/module.log")"
 UNBOUND_POLL=60 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present
-sleep 1
+wait_for 10 new_log_has "checking for disable every 10 s" && pass || fail "fallback logged: $(tail -n 5 "$D/log/module.log")"
 touch "$MOD/disable"
 wait_for 14 daemon_gone && pass || fail "disable noticed within the fallback interval"
 assert_eq "module list: the description as installed once disabled (no inotifyd)" "$BASE" "$(desc)"
-assert_contains "fallback logged" "checking for disable every 10 s" "$(cat "$D/log/module.log")"
 rm -f "$MOD/disable" "$STUB_STATE/no-inotifyd"
 
 done_testing
