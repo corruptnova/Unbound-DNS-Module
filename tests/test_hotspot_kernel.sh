@@ -141,8 +141,17 @@ if [ "$V6" = 1 ]; then
     LL="$("$IP" -6 -o addr show dev wlan1 scope link | awk '{ sub(/\/.*/, "", $4); print $4; exit }')"
     servers="$P4 $S4 $P6 $S6 $LL%eth0"
 fi
+# lls_wait: the kernel makes sure for a second or two that nobody else has a new
+# link-local address, and until then answers nobody who looks for it.
+lls_wait() {
+    _n=0
+    while [ -n "$("$IP" -6 -o addr show dev wlan1 tentative; on_dev "$IP" -6 -o addr show dev eth0 tentative)" ]; do
+        _n=$((_n + 1)); [ "$_n" -le 50 ] || return 1; sleep 0.2
+    done
+}
 # all_answer LABEL: whatever server the device asks, it is Unbound that answers.
 all_answer() {
+    [ "$V6" = 0 ] || lls_wait || fail "$1: setup: the link-local addresses are not ready"
     for _s in $servers; do
         for _t in "" +tcp; do
             [ "$(ask on_dev "$_s" $BAD $_t)/$(ask on_dev "$_s" $OK $_t)/$(ask on_dev "$_s" $DOH $_t)" = NXDOMAIN/192.0.2.7/192.0.2.10 ] && pass \
