@@ -231,6 +231,26 @@ android_wifi() {
     esac
     return 1
 }
+# android_mobile: Android itself says mobile data is connected.
+android_mobile() {
+    case "$(sh_dev "dumpsys connectivity" | grep -o 'ni{MOBILE[^}]*}')" in *" CONNECTED "*) return 0 ;; esac
+    return 1
+}
+# need_mobile: with Wi-Fi off, mobile data is the only network left. A few
+# boots come up without it, eth0 never up: then no lookup can work, whatever
+# the module does. Airplane mode on and off restarts the emulated modem; if
+# that does not help either, the failure says so.
+need_mobile() {
+    wait_quietly 30 android_mobile && return 0
+    echo "note: this emulator came up without mobile data; restarting its modem"
+    sh_dev "svc data enable; cmd connectivity airplane-mode enable; sleep 5; cmd connectivity airplane-mode disable; svc wifi enable" || true
+    if wait_until 60 "the emulator has mobile data, after a restart of its modem" android_mobile; then
+        wait_until 60 "local names: asking the Wi-Fi's DNS server again" ln_asking
+        return 0
+    fi
+    sh_dev "ip addr show eth0; settings get global mobile_data; getprop | grep -iE 'gsm|ril\.'; dumpsys telephony.registry | grep -E 'mServiceState|mDataConnectionState' | cut -c1-300; logcat -d -b radio | tail -n 40" || true
+    return 1
+}
 # Some boots come up on the emulated mobile network with Wi-Fi not yet
 # connected; that is the runner, not the module. Turn Wi-Fi on and give it a
 # minute. Still not on Wi-Fi by Android's own account then: skip this stage
@@ -243,11 +263,12 @@ if ! wait_quietly 60 ln_asking && ! android_wifi; then
     net_diag
 elif wait_until 60 "local names: asking the Wi-Fi's DNS server" ln_asking; then
     ln_line
+    mobile=1; need_mobile || mobile=0
     sh_dev "svc wifi disable"
     wait_until 60 "local names: off once Wi-Fi is off" ln_off
     ln_line
     status_has '"running":true' && ok "Unbound still running with Wi-Fi off" || bad "Unbound not running with Wi-Fi off: $(ctl status)"
-    wait_until 30 "ordinary lookups still resolve with Wi-Fi off" resolves www.google.com
+    [ "$mobile" = 0 ] || wait_until 30 "ordinary lookups still resolve with Wi-Fi off" resolves www.google.com
     sh_dev "svc wifi enable"
     wait_until 60 "local names: asking again once Wi-Fi is back" ln_asking
     ln_line

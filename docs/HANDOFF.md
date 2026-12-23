@@ -595,6 +595,13 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     idea from it, not built: refusing the login app all IPv6 DNS, not only
     link-local, would have Android ask the Wi-Fi's IPv4 server where it gives
     both (item 63, (a)).
+    The PR's first emulator run failed for another reason: that boot had no
+    mobile data (`eth0` never up), so with Wi-Fi off there was no network and
+    "ordinary lookups still resolve with Wi-Fi off" could not pass. The 15
+    runs before it all had it. The stage now makes sure of it first, restarts
+    the emulated modem if need be (airplane mode on and off; tried only
+    against a stub, as no boot has needed it since), and otherwise fails with
+    that reason and the radio's log.
 
 ## What is left
 
