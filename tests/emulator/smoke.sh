@@ -70,6 +70,14 @@ net_diag() {
 # for www.wikipedia.org, so accept any name followed by an address.
 resolves() { sh_dev "ping -c 1 -W 2 $1 2>&1; true" | grep -qE '^PING [^ ]+ \([0-9a-fA-F.:]+\)'; }
 unresolvable() { sh_dev "ping -c 1 -W 2 $1 2>&1; true" | grep -qiE "unknown host|no address|name or service"; }
+# why_unresolved NAME: what Unbound knows of NAME: the servers it would ask and
+# how they answered so far, what it is working on, and its counters.
+why_unresolved() {
+    sh_dev "ping -c 1 -W 2 $1 2>&1
+        for c in 'lookup $1' dump_requestlist stats_noreset; do
+            echo \"--- unbound-control \$c\"; $MOD/bin/unbound-control -c /data/adb/unbound/control.conf \$c 2>&1
+        done" | grep -vE '^(histogram|thread[0-9]+|time|mem|num\.query\.(type|class|opcode|flags|edns)|key|msg|rrset|infra)\.' || true
+}
 # A function, as wait_until cannot run `ctl` inside `sh -c`.
 blocked_has() { ctl blocked | grep -q "\"name\":\"$1\""; }
 status_has() { ctl status | grep -q "$1"; }
@@ -636,8 +644,16 @@ wait_until 10 "module list says DNS is blocked" desc_has "DNS is blocked until U
 sh_dev "sed -i '/this-is-not-an-option/d' /data/adb/unbound/custom.conf"
 ctl restart >/dev/null
 wait_until 60 "Unbound runs again" fc_up
-# Another name looked up nowhere before, so the answer is Unbound's.
-wait_until 30 "resolves through Unbound again" resolves www.netbsd.org
+# Another name looked up nowhere before, so the answer is Unbound's. It has to
+# come from the domain's own servers: if it does not, what Unbound knows of
+# them is printed, and a second such name (in .org too) decides.
+fc_name=www.netbsd.org
+if ! wait_quietly 30 resolves "$fc_name"; then
+    echo "note: $fc_name does not resolve; what Unbound knows of it:"
+    why_unresolved "$fc_name"
+    fc_name=www.postgresql.org
+fi
+wait_until 30 "resolves through Unbound again ($fc_name)" resolves "$fc_name"
 redirect_active && ok "the redirect is on" || bad "redirect gone after Unbound came back"
 out="$(ctl settings-apply NETWORK_FALLBACK=1)"
 echo "$out" | grep -q '"applied":true' && ok "falling back on again" || bad "falling back on again: $out"

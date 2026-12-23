@@ -601,7 +601,13 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     runs before it all had it. The stage now makes sure of it first, restarts
     the emulated modem if need be (airplane mode on and off; tried only
     against a stub, as no boot has needed it since), and otherwise fails with
-    that reason and the radio's log.
+    that reason and the radio's log. The second run failed elsewhere: after
+    fail closed, `www.netbsd.org` did not resolve for 30 s (3 to 7 s in the 16
+    runs before, the last of them with the same module code). **Why is not
+    known**: the log said nothing of it. Unbound asks that domain's own
+    servers, so they may not have answered. The check now prints what Unbound
+    knows of them (`why_unresolved`) and lets a second name decide; look there
+    if the note "does not resolve" turns up again.
 
 ## What is left
 
