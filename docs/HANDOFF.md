@@ -656,7 +656,8 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     through all the same, so of r6 only a custom DNS server at home is
     affected. Fixed with `localnet` and `lib/localnet.sh`; see "Local networks
     on Android 17" in `docs/DEVELOPMENT.md`. CI has an Android 17 emulator
-    since.
+    since. Confirmed on the owner's phone on 2026-12-24: over TCP from the PC,
+    a blocked name is NXDOMAIN and another one resolves.
 
 ## What is left
 ### Decided by the owner
@@ -698,10 +699,12 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 
 ### Hotspot: known only from Android's sources
 
-One lookup over IPv4 is confirmed on a real hotspot (Pixel 10, Android 17,
-2026-12-23; item 67), so the tethering rule's priority holds there. Not
-confirmed on a phone:
+Lookups over IPv4 are confirmed on a real hotspot, over UDP and TCP (Pixel 10,
+Android 17, 2026-12-23 and 24; items 67 and 68), so the tethering rule's
+priority holds there. Not confirmed on a phone:
 
+- Devices' lookups over IPv6. The PC had no IPv6 from the hotspot when it was
+  tried.
 - The priority on older versions, table 97 with a VPN, dnsmasq's uid 1052 (Android 10
   or 11 on; before, it may run as another user, and then its lookups go to
   5335 like any app's: filtered, but known encrypted DNS servers don't exist
