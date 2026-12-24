@@ -9,18 +9,17 @@ works; this file is about where things stand.
 
 - **main** has the release commit of **v1.26.3-r6** (`2961d63`), released
   2026-12-23: items 57 to 65 (PRs #45 to #51).
-- **The WebUI with tabs waits for the owner** (2026-12-23, item 66, on
-  `claude/unbound-dns-kernelsu-module-0d5kfl`). They approved the design "as
-  a test. I want to actually use it before changing anything": no pull
-  request, nothing to `main` and no release of it until they say so. To
-  watch on the phone: Back in the root manager, the keyboard, and the bar
-  next to the gesture bar.
-- **Hotspot filtering is built** (2026-12-23, item 67, same branch), in the
-  same test zip as the tabs. On the owner's Pixel 10, a PC on the hotspot that
-  asks 8.8.8.8 for a blocked name now gets NXDOMAIN; with r6 it got the real
-  addresses. The same with an IPv6 server since item 69 (2026-12-24). Not
-  heard yet: a device with Private DNS, the hotspot off and on again, a VPN on
-  the phone. No pull request until the owner says so.
+- **PR #52 is open** (2026-12-24, asked for by the owner): the WebUI with
+  tabs, hotspot filtering and the Android 17 fixes, items 66 to 69, on
+  `claude/unbound-dns-kernelsu-module-0d5kfl`. Merging it and a release are
+  the owner's word.
+  - The tabs: they used it as a test build first, "The design of the UI looks
+    good". Not heard about: Back in the root manager, the keyboard, and the
+    bar next to the gesture bar.
+  - The hotspot, on their Pixel 10: a PC that asks 8.8.8.8 or
+    2001:4860:4860::8888 for a blocked name gets NXDOMAIN; with r6 it got the
+    real addresses. Not heard about: a device with Private DNS, the hotspot
+    off and on again, a VPN on the phone.
 - **Tried on the owner's phone** (2026-12-23, PR #51's build, Pixel 10 with
   FinaSU): "It all works". They had been asked to try a hot install over
   their version, Chrome and Firefox with item 60, apps without blocking on
@@ -52,7 +51,7 @@ works; this file is about where things stand.
   (PRs #34, #38 to #44), `claude/doh-block` (PR #47),
   `claude/app-exemptions` (PR #48) and `claude/wifi-login` (PR #49) are fully
   merged; `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33, #35, #45,
-  #46, #50 and #51) is merged up to r6 and holds item 66.
+  #46, #50 and #51) is merged up to r6 and holds items 66 to 69 (PR #52).
 - No scheduled tasks are left running.
 
 ## What was done
