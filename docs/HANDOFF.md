@@ -18,9 +18,9 @@ works; this file is about where things stand.
 - **Hotspot filtering is built** (2026-12-23, item 67, same branch), in the
   same test zip as the tabs. On the owner's Pixel 10, a PC on the hotspot that
   asks 8.8.8.8 for a blocked name now gets NXDOMAIN; with r6 it got the real
-  addresses. An IPv6 DNS server set on the device got no answer at all; fixed
-  (item 69), not tried there yet. Not heard yet: a device with Private DNS,
-  the hotspot off and on again. No pull request until the owner says so.
+  addresses. The same with an IPv6 server since item 69 (2026-12-24). Not
+  heard yet: a device with Private DNS, the hotspot off and on again, a VPN on
+  the phone. No pull request until the owner says so.
 - **Tried on the owner's phone** (2026-12-23, PR #51's build, Pixel 10 with
   FinaSU): "It all works". They had been asked to try a hot install over
   their version, Chrome and Firefox with item 60, apps without blocking on
@@ -668,7 +668,9 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     empty, so with a VPN on the phone every answer, IPv4 too, would have gone
     into the VPN. Both are in `test_hotspot_kernel.sh` now (75 checks on
     kernels 6.8 and 5.4); the emulators have no IPv6 NAT and check the two
-    rules only. Not tried on the phone yet, nor with a VPN there.
+    rules only. Confirmed on the owner's phone on 2026-12-24: the PC, asking
+    2001:4860:4860::8888, gets NXDOMAIN for a blocked name and another one
+    resolves. Not tried there: a VPN on the phone.
 
 ## What is left
 ### Decided by the owner
@@ -710,18 +712,18 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 
 ### Hotspot: known only from Android's sources
 
-Lookups over IPv4 are confirmed on a real hotspot, over UDP and TCP (Pixel 10,
-Android 17, 2026-12-23 and 24; items 67 and 68), so the tethering rule's
-priority holds there. Not confirmed on a phone:
+Lookups over IPv4 are confirmed on a real hotspot, over UDP and TCP, and over
+IPv6 with UDP (Pixel 10, Android 17, 2026-12-23 and 24; items 67 to 69), so the
+tethering rule's priority and the tc rule before Android's fast path (seen at
+priority 2) hold there. Not confirmed on a phone:
 
-- Devices' lookups over IPv6 with item 69's fix.
 - The priority on older versions, a VPN on the phone, dnsmasq's uid 1052 (Android 10
   or 11 on; before, it may run as another user, and then its lookups go to
   5335 like any app's: filtered, but known encrypted DNS servers don't exist
   for devices that ask the phone).
-- The fast path in tc (seen at priority 2 there, our rule before it), and that Android adds IPv4 flows only
-  once they were forwarded. Phones that forward in hardware the same way
-  should behave alike; one that doesn't lets a device's own server past.
+- The fast path on other phones, and that Android adds IPv4 flows only once
+  they were forwarded. Phones that forward in hardware the same way should
+  behave alike; one that doesn't lets a device's own server past.
 - "Block connections without VPN": whether Android then drops lookups that
   come in for Unbound.
 - Installing r6 or older over this by hot install while a hotspot runs, with
