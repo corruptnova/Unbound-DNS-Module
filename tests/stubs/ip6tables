@@ -5,10 +5,12 @@
 # CHAIN", then "-A CHAIN rule" per rule).
 # Options (files in $STUB_STATE): ip6tables.nonat (the nat table fails),
 # ip6tables.nostring (no string match), ip6tables.nofilter (appends to the
-# filter table fail), ip6tables.nolist (-S fails).
+# filter table fail), ip6tables.nolist (-S fails), ip6tables.noconntrack (no
+# conntrack match).
 name="${0##*/}"
 echo "$name $*" >> "$STUB_STATE/calls.log"
 case "$*" in *"-m string"*) [ -f "$STUB_STATE/$name.nostring" ] && exit 1 ;; esac
+case "$*" in *"-m conntrack"*) [ -f "$STUB_STATE/$name.noconntrack" ] && exit 1 ;; esac
 table=filter
 while [ $# -gt 0 ]; do
     case "$1" in

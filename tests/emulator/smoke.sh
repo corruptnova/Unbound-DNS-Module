@@ -470,8 +470,23 @@ if hs_apart && [ "$out" = made ]; then
     elif [ "$api" -ge 37 ]; then
         bad "Android's list of local networks not found"
     fi
-    sh_dev "ip addr add 192.168.77.1/24 dev hs0; ip link set hs0 up; ip route add 192.168.77.0/24 dev hs0 table 97; ip rule add pref 21000 iif hs0 lookup 97; echo 1 > /proc/sys/net/ipv4/ip_forward"
+    # Its routes are in table 97, and since Android 17 in one of its own.
+    hs_table=97
+    [ "$api" -lt 37 ] || hs_table=$((1000 + $(sh_dev "cat /sys/class/net/hs0/ifindex")))
+    sh_dev "ip addr add 192.168.77.1/24 dev hs0; ip link set hs0 up; ip route add 192.168.77.0/24 dev hs0 table $hs_table; ip rule add pref 17000 iif lo oif hs0 lookup $hs_table
+        [ $hs_table = 97 ] || ip rule add pref 20000 fwmark 0x0/0x10000 lookup $hs_table; ip rule add pref 21000 iif hs0 lookup $hs_table; echo 1 > /proc/sys/net/ipv4/ip_forward"
     wait_until 15 "a hotspot appears: its rules are there well before the next poll" hs_rules
+    hs_back() { out="$(sh_dev "ip rule show" | grep '^5339:')"; case "$hs_table/$out/" in "97/"*"from 127.0.0.1 lookup local_network"*/ | "$hs_table/"*"from 127.0.0.1 lookup $hs_table"[\ /]*) ;; *) return 1 ;; esac; }
+    wait_until 15 "the answers go back by the hotspot's own routes (table $hs_table)" hs_back || echo "     $out"
+    # IPv6 lookups need IPv6 NAT. What Android's firewall does to their answers,
+    # and that it takes our rule, can be seen without it.
+    out="$(sh_dev "$hs_bb ash -c 'UNBOUND_MODDIR=$MOD; for l in common redirect hotspot; do . $MOD/lib/\$l.sh; done; _hot_out hs0; echo rc=\$?; ip6tables -w -S; _hot_v6_del; echo gone; ip6tables -w -S' 2>&1")"
+    case "$out" in *"-A fw_OUTPUT -s ::1/128 ! -o lo -j DROP"*) ok "Android's firewall drops what leaves from ::1 (as test_hotspot_kernel.sh has it)" ;; *) bad "Android's rule for ::1 is another one: $out" ;; esac
+    case "$out" in
+        rc=0*"-A OUTPUT -j UNBOUND_HOTSPOT"*"-A OUTPUT -j fw_OUTPUT"*"-A UNBOUND_HOTSPOT -s ::1/128 -o hs0 "*"--sport 5339 "*gone*HOTSPOT*) bad "ip6tables: our rule for IPv6 answers stays: $out" ;;
+        rc=0*"-A OUTPUT -j UNBOUND_HOTSPOT"*"-A OUTPUT -j fw_OUTPUT"*"-A UNBOUND_HOTSPOT -s ::1/128 -o hs0 "*"--sport 5339 "*gone*) ok "ip6tables: our rule lets IPv6 answers out before that" ;;
+        *) bad "ip6tables: our rule for IPv6 answers: $out" ;;
+    esac
     wait_until 20 "its device resolves www.example.com" hs_gets answered 8.8.8.8 www.example.com
     wait_until 20 "its device, asking 8.8.8.8: a blocked name is blocked" hs_gets blocked 8.8.8.8 hotspot.example.com
     wait_until 20 "its device, asking the phone: blocked" hs_gets blocked 192.168.77.1 hotspot.example.com
@@ -487,10 +502,10 @@ if hs_apart && [ "$out" = made ]; then
     wait_until 15 "turned off: no rule left" hs_norules
     ctl settings-apply HOTSPOT=1 >/dev/null
     wait_until 15 "and on again" hs_rules
-    sh_dev "ip rule del pref 21000; echo 0 > /proc/sys/net/ipv4/ip_forward"
+    sh_dev "ip rule del pref 21000; ip rule del pref 17000 iif lo oif hs0; [ $hs_table = 97 ] || ip rule del pref 20000 lookup $hs_table; echo 0 > /proc/sys/net/ipv4/ip_forward"
     wait_until 15 "the hotspot is over: no rule left" hs_norules
     [ "$(sh_dev "cat /proc/sys/net/ipv4/conf/hs0/route_localnet")" = 0 ] && ok "route_localnet off again" || bad "route_localnet still on"
-    sh_dev "ip link del hs0; ip route flush 192.168.77.0/24 table 97" >/dev/null 2>&1
+    sh_dev "ip link del hs0; ip route flush 192.168.77.0/24 table $hs_table" >/dev/null 2>&1
     ctl block-remove hotspot.example.com >/dev/null
 else
     bad "hotspot: no device could be set up: $out, pid '$hs_pid'"

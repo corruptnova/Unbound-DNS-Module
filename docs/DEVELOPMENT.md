@@ -250,9 +250,15 @@ that comes before the rules, or a kernel without them, is still filtered.
   127.0.0.0/8 itself; no mangle table, no IPv4 rules. IPv6: to [::1]:5339,
   by the interface's `local ::1` route (`redirect_linklocal`, above).
 - Unbound's answers leave from 127.0.0.1 and ::1, and a VPN on the phone
-  takes what the phone's own sockets send. A routing rule (priority 5339)
-  sends what comes from these addresses to table 97, Android's for the
-  hotspot's networks.
+  takes what the phone's own sockets send. Routing rules (priority 5339)
+  send what comes from these addresses to the tables Android has for the
+  hotspot's networks, read from its own rules for what leaves by these
+  interfaces (`oif`): 97, "local_network", and since Android 17 one of each
+  interface's own (97 is empty there).
+- Since Android 13 its firewall drops what leaves the phone from ::1
+  (`fw_OUTPUT`), and an answer gets the address the device asked only after
+  the firewall. ip6tables filter OUTPUT first lets those answers out (from
+  port 5339, `--ctstate DNAT`); where that rule cannot be had, no IPv6 rules.
 - Android forwards IPv6 in tc, before the firewall (priority 2). A tc rule of
   priority 1 has port 53 leave that path. IPv4 needs none: Android adds an
   IPv4 flow only once it was forwarded, and these are not.
@@ -263,7 +269,8 @@ that comes before the rules, or a kernel without them, is still filtered.
   rules. An `access-control` for everyone would go before the port's view.
 
 `test_hotspot_kernel.sh` (a real kernel: a device in a network of its own,
-Android's routing rules, a VPN, the fast path) and `test_ctl_hotspot.sh` (the
+Android's routing rules of either kind, its firewall rule for ::1, a VPN, the
+fast path) and `test_ctl_hotspot.sh` (the
 supervisor) test it.
 
 **Local networks on Android 17** (`lib/localnet.sh`, `src/localnet.c`). Its

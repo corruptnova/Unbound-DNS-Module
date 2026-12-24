@@ -689,7 +689,7 @@ cmd_diag() {
         echo "-- iptables $_t $LOGIN_CHAIN"
         iptables -w -t "$_t" -L "$LOGIN_CHAIN" -v -n 2>&1
     done
-    for _t in "iptables mangle" "iptables nat" "ip6tables nat"; do
+    for _t in "iptables mangle" "iptables nat" "ip6tables nat" "ip6tables filter"; do
         echo "-- $_t $HOT_CHAIN"
         "${_t% *}" -w -t "${_t#* }" -L "$HOT_CHAIN" -v -n 2>&1
     done
@@ -698,7 +698,7 @@ cmd_diag() {
     echo "::1 answers on (for link-local DNS servers): $(awk '$1 ~ /^0+1$/ && $2 == "80" { printf "%s ", $10 }' /proc/net/ipv6_route 2>/dev/null)"
     _sec "hotspot"
     hotspot_info
-    for _f in -4 -6; do _hot_ip "$_f" rule show | grep -E "^($HOT_PREF|21000|18000):" | sed "s/^/$_f /"; done
+    for _f in -4 -6; do _hot_ip "$_f" rule show | grep -E "^($HOT_PREF|21000|18000):|iif lo oif ($(head -n 1 "$RUN/hotspot" 2>/dev/null | tr ' ' '|')) lookup" | sed "s/^/$_f /"; done
     for _i in $(head -n 1 "$RUN/hotspot" 2>/dev/null); do
         read -r _hl 2>/dev/null < "$SYSNET/ipv4/conf/$_i/route_localnet"; echo "$_i: route_localnet $_hl"
         _hot_tc filter show dev "$_i" ingress | head -n 12

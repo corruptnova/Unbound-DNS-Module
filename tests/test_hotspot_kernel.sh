@@ -1,12 +1,13 @@
 #!/bin/sh
 # Hotspot devices' lookups on a real kernel: the module's own rules, the real
 # iptables, ip, tc and approute, a real Unbound, and a device behind the phone
-# in a network of its own, with Android's routing rules (RouteController.cpp).
+# in a network of its own, with Android's routing rules (RouteController.cpp)
+# and its firewall rule for ::1 (FirewallController.cpp).
 . "${TESTS_DIR:-$(dirname "$0")}/lib.sh"
 
 # By path: busybox in standalone mode puts its own ip and unshare first.
 tool() { for _d in /usr/sbin /sbin /usr/bin /bin /usr/local/bin; do [ -x "$_d/$1" ] && { echo "$_d/$1"; return; }; done; }
-IPT="$(tool iptables)"; IP="$(tool ip)"; TCB="$(tool tc)"; UNSHARE="$(tool unshare)"; NSENTER="$(tool nsenter)"; UNBOUND="$(tool unbound)"
+IPT="$(tool iptables)"; IPT6="$(tool ip6tables)"; IP="$(tool ip)"; TCB="$(tool tc)"; UNSHARE="$(tool unshare)"; NSENTER="$(tool nsenter)"; UNBOUND="$(tool unbound)"
 CC="${CC:-$(command -v cc || command -v gcc || command -v clang)}"
 if [ -z "$IPT" ] || [ -z "$IP" ] || [ -z "$TCB" ] || [ -z "$UNSHARE" ] || [ -z "$NSENTER" ] || [ -z "$UNBOUND" ] || [ "$(id -u)" != 0 ] \
         || [ -z "$CC" ] || ! command -v python3 >/dev/null 2>&1 || ! command -v dig >/dev/null 2>&1 || ! "$UNSHARE" -n true 2>/dev/null; then
@@ -31,7 +32,7 @@ for f in common settings lists localnames apps login redirect hotspot daemon; do
     . "$LIB_DIR/$f.sh"
 done
 fail_context() {
-    "$IP" rule show; "$IPT" -t nat -S PREROUTING; "$IPT" -t nat -S UNBOUND_HOTSPOT; "$IPT" -t mangle -S UNBOUND_HOTSPOT
+    "$IP" rule show; "$IP" -6 rule show; "$IPT6" -vnL OUTPUT; "$IPT6" -vnL UNBOUND_HOTSPOT; "$IPT" -t nat -S PREROUTING; "$IPT" -t nat -S UNBOUND_HOTSPOT; "$IPT" -t mangle -S UNBOUND_HOTSPOT
     cat "$T/run/hotspot"; tail -n 5 "$T/log/module.log" "$TMP"/*.out
 }
 pids=""
@@ -51,15 +52,19 @@ done
 on_dev() { "$NSENTER" -t "$dev" -n "$@"; }
 on_net() { "$NSENTER" -t "$net" -n "$@"; }
 S4=8.8.8.8; S6=2001:4860:4860::8888; P4=192.168.43.1; P6=2001:db8:43::1
+# hotspot_up TABLE: Android has the routes to the hotspot's devices in TABLE: 97
+# ("local_network"), or since Android 17 one of the interface's own.
 hotspot_up() {
     "$IP" link add wlan1 type veth peer name eth0 netns "$dev" && "$IP" link set wlan1 up && on_dev "$IP" link set eth0 up
-    "$IP" addr add "$P4/24" dev wlan1; "$IP" route add 192.168.43.0/24 dev wlan1 table 97
+    "$IP" addr add "$P4/24" dev wlan1; "$IP" route add 192.168.43.0/24 dev wlan1 table "$1"
     on_dev "$IP" addr add 192.168.43.17/24 dev eth0; on_dev "$IP" route add default via "$P4"
-    "$IP" rule add pref 21000 iif wlan1 lookup 1010
+    "$IP" rule add pref 21000 iif wlan1 lookup 1010; "$IP" rule add pref 17000 iif lo oif wlan1 lookup "$1"
+    [ "$1" = 97 ] || "$IP" rule add pref 20000 lookup "$1"
     if [ "$V6" = 1 ]; then
-        "$IP" -6 addr add "$P6/64" dev wlan1 nodad; "$IP" -6 route add 2001:db8:43::/64 dev wlan1 table 97
+        "$IP" -6 addr add "$P6/64" dev wlan1 nodad; "$IP" -6 route add 2001:db8:43::/64 dev wlan1 table "$1"
         on_dev "$IP" -6 addr add 2001:db8:43::17/64 dev eth0 nodad; on_dev "$IP" -6 route add default via "$P6"
-        "$IP" -6 rule add pref 21000 iif wlan1 lookup 1010
+        "$IP" -6 rule add pref 21000 iif wlan1 lookup 1010; "$IP" -6 rule add pref 17000 iif lo oif wlan1 lookup "$1"
+        [ "$1" = 97 ] || "$IP" -6 rule add pref 20000 lookup "$1"
         echo 1 > /proc/sys/net/ipv6/conf/all/forwarding
     fi
     echo 1 > /proc/sys/net/ipv4/ip_forward
@@ -79,6 +84,8 @@ hotspot_up() {
         "$IP" -6 addr add 2001:db8::2/64 dev wlan0 nodad; on_net "$IP" -6 addr add 2001:db8::1/64 dev eth0 nodad
         on_net "$IP" -6 addr add "$S6/128" dev lo nodad; on_net "$IP" -6 route add 2001:db8:43::/64 via 2001:db8::2
         "$IP" -6 route add default via 2001:db8::1 dev wlan0 table 1010
+        # Android's firewall, since Android 13.
+        "$IPT6" -N fw_OUTPUT; "$IPT6" -A OUTPUT -j fw_OUTPUT; "$IPT6" -A fw_OUTPUT ! -o lo -s ::1 -j DROP
     fi
 } || fail "hotspot, real kernel: setup: the network"
 
@@ -118,7 +125,7 @@ write_runtime_conf
 chmod 755 "$TMP"; chmod -R a+rX "$T"; chown -R nobody "$T"
 "$TMP/unbound" -dd -c "$T/unbound.conf" > "$TMP/unbound.out" 2>&1 & pids="$pids $!"
 
-hotspot_up
+hotspot_up 97
 if [ "$V6" = 1 ]; then python3 "$TESTS_DIR/stubs/dns_forward.py" 1052 "$S4" "$P4" "$P6" > "$TMP/dnsmasq.out" 2>&1 &
 else python3 "$TESTS_DIR/stubs/dns_forward.py" 1052 "$S4" "$P4" > "$TMP/dnsmasq.out" 2>&1 & fi
 pids="$pids $!"
@@ -162,7 +169,6 @@ all_answer() {
 
 # --- without the module; with its redirect alone ------------------------------------------------
 assert_eq "without the module: nothing blocked" "192.0.2.9 192.0.2.9" "$(ask on_dev "$P4" $BAD) $(ask on_dev "$S4" $BAD)"
-rules0="$("$IP" rule show)"
 _maint=1; redirect_apply && pass || fail "redirect up"
 assert_eq "asking the phone, before the hotspot's own rules: blocked" NXDOMAIN "$(ask on_dev "$P4" $BAD)"
 assert_eq "asking the phone, before them: its encrypted DNS server's name resolves" 192.0.2.10 "$(ask on_dev "$P4" $DOH)"
@@ -197,19 +203,32 @@ on_dev "$IP" route del 127.0.0.1/32; on_dev "$IP" link set lo up
 # --- a VPN on the phone: its rule takes what any app sends, Unbound's answers too -----------------
 "$IP" link add tun0 type dummy 2>/dev/null || "$IP" link add tun0 type veth peer name tun0far
 "$IP" link set tun0 up; "$IP" addr add 10.9.0.2/32 dev tun0; "$IP" route add default dev tun0 table 1050
-"$IP" rule add pref 13000 iif lo uidrange 0-99999 lookup 1050
-"$IP" rule add pref 12999 to "$S4" ipproto tcp dport 5399 lookup 1010 2>/dev/null    # Unbound's own way out
-"$IP" rule add pref 12998 to "$S4" ipproto udp dport 5399 lookup 1010 2>/dev/null || "$IP" rule add pref 12998 to "$S4" lookup 1010
-if [ "$V6" = 1 ]; then
-    "$IP" -6 addr add fd09::2/128 dev tun0 nodad; "$IP" -6 route add default dev tun0 table 1050
-    "$IP" -6 rule add pref 13000 iif lo uidrange 0-99999 lookup 1050
-fi
+[ "$V6" = 0 ] || { "$IP" -6 addr add fd09::2/128 dev tun0 nodad; "$IP" -6 route add default dev tun0 table 1050; }
+vpn_on() {
+    "$IP" rule add pref 13000 iif lo uidrange 0-99999 lookup 1050
+    "$IP" rule add pref 12999 to "$S4" ipproto tcp dport 5399 lookup 1010 2>/dev/null    # Unbound's own way out
+    "$IP" rule add pref 12998 to "$S4" ipproto udp dport 5399 lookup 1010 2>/dev/null || "$IP" rule add pref 12998 to "$S4" lookup 1010
+    [ "$V6" = 0 ] || "$IP" -6 rule add pref 13000 iif lo uidrange 0-99999 lookup 1050
+}
+vpn_off() { for _p in 12998 12999 13000; do "$IP" rule del pref $_p; done 2>/dev/null; [ "$V6" = 0 ] || "$IP" -6 rule del pref 13000; }
+vpn_on
 all_answer "a VPN on the phone"
 "$IP" rule del pref 5339
 assert_eq "(it is our rule that brings the answers back)" "no answer" "$(ask on_dev "$S4" $OK)"
 hotspot_sync
 assert_eq "the rule put back: answered again" 192.0.2.7 "$(ask on_dev "$S4" $OK)"
-for _p in 12998 12999 13000; do "$IP" rule del pref $_p; done 2>/dev/null; [ "$V6" = 0 ] || "$IP" -6 rule del pref 13000
+vpn_off
+
+# --- Android's firewall drops what leaves from ::1: let past for these answers, and for nothing else ----
+if [ "$V6" = 1 ]; then
+    "$IPT6" -D OUTPUT -j UNBOUND_HOTSPOT
+    assert_eq "(it is our rule that lets the answers past Android's firewall)" "no answer" "$(ask on_dev "$S6" $OK)"
+    hotspot_sync
+    assert_eq "that rule put back: answered again" 192.0.2.7 "$(ask on_dev "$S6" $OK)"
+    _d0="$("$IPT6" -vxnL fw_OUTPUT | awk '/DROP/ { print $1 }')"
+    dig +time=1 +tries=1 -b ::1 "@2001:db8:43::17" $OK > /dev/null 2>&1
+    [ "$("$IPT6" -vxnL fw_OUTPUT | awk '/DROP/ { print $1 }')" -gt "$_d0" ] && pass || fail "from ::1 to a device, not an answer: still dropped"
+fi
 
 # --- Android's fast path for IPv6: past the firewall -------------------------------------------------
 if [ "$V6" = 1 ] && "$TCB" qdisc add dev wlan1 clsact 2>/dev/null \
@@ -230,19 +249,21 @@ assert_eq "off: the phone's own apps still filtered" NXDOMAIN "$(ask "" "$S4" $B
 rm -f "$SETTINGS"; redirect_apply; hotspot_sync; all_answer "on again"
 
 # --- the hotspot over, and a new one -------------------------------------------------------------------------
-"$IP" rule del pref 21000; [ "$V6" = 0 ] || "$IP" -6 rule del pref 21000
+for _p in 21000 17000; do "$IP" rule del pref $_p; [ "$V6" = 0 ] || "$IP" -6 rule del pref $_p; done
 hotspot_sync
 assert_eq "over: route_localnet off again" 0 "$(cat /proc/sys/net/ipv4/conf/wlan1/route_localnet)"
 "$IPT" -t nat -S | grep -q HOTSPOT && fail "over: no rule left" || pass
-"$IP" link del wlan1; hotspot_up
+{ "$IPT6" -S; "$IPT6" -t nat -S; "$IP" -6 rule show; } 2>/dev/null | grep -q 'HOTSPOT\|^5339:' && fail "over: no rule left for IPv6" || pass
+"$IP" link del wlan1; hotspot_up 1048
 _n=0; until [ "$V6" = 0 ] || [ -n "$(_hot_v6 wlan1)" ] || [ "$_n" -ge 20 ]; do redirect_linklocal; sleep 0.3; _n=$((_n + 1)); done
 hotspot_sync
 servers="$S4"; [ "$V6" = 0 ] || servers="$S4 $S6"
-all_answer "a new hotspot"
+all_answer "a new hotspot, as Android 17 routes it"
+vpn_on; all_answer "as Android 17 routes it, a VPN on the phone"; vpn_off
 
 # --- Unbound held off or the module stopped: the network's DNS, nothing of ours left ------------------------------
 redirect_remove
 assert_eq "without the redirect: devices use the network's DNS" 192.0.2.9 "$(ask on_dev "$S4" $BAD)"
-assert_eq "without the redirect: no routing rule of ours" "$rules0" "$("$IP" rule show)"
+{ "$IP" rule show; "$IP" -6 rule show 2>/dev/null; } | grep '^53[0-9][0-9]:' && fail "without the redirect: no routing rule of ours" || pass
 { "$IPT" -t nat -S; "$IPT" -t mangle -S; } | grep -q UNBOUND && fail "without the redirect: no firewall rule of ours" || pass
 done_testing

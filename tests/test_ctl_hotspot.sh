@@ -37,21 +37,32 @@ chmod +x "$TMP/bin/"*
 ctl_fixture
 
 HOT="$STUB_STATE/iptables/nat/UNBOUND_HOTSPOT"; HOT6="$STUB_STATE/ip6tables/nat/UNBOUND_HOTSPOT"
+OUT6="$STUB_STATE/ip6tables/filter/UNBOUND_HOTSPOT"; OUTPUT6="$STUB_STATE/ip6tables/filter/OUTPUT"
 DROP="$STUB_STATE/iptables/mangle/UNBOUND_HOTSPOT"
 PRE="$STUB_STATE/iptables/nat/PREROUTING"; PRE6="$STUB_STATE/ip6tables/nat/PREROUTING"; PREM="$STUB_STATE/iptables/mangle/PREROUTING"
 JUMP="-j UNBOUND_HOTSPOT"
 localnet() { cat "$UNBOUND_SYSNET/ipv4/conf/$1/route_localnet"; }
-# hotspot IFACE...: the phone's hotspot now has these interfaces (none: it is off).
+# hotspot IFACE...: the phone's hotspot now has these interfaces (none: it is
+# off). Android has the routes to its devices in table 97, "local_network", and
+# with $own=1 (Android 17) in one for each interface.
+own=0
 hotspot() {
-    printf '0:\tfrom all lookup local\n18000:\tfrom all fwmark 0x0/0x10000 iif lo lookup legacy_system\n' > "$RULES-4"
-    printf '20000:\tfrom all fwmark 0x0/0x10000 lookup local_network\n' >> "$RULES-4"
-    grep '^5339:' "$RULES-4.keep" >> "$RULES-4" 2>/dev/null
+    for _hf in 4 6; do
+        printf '0:\tfrom all lookup local\n18000:\tfrom all fwmark 0x0/0x10000 iif lo lookup legacy_system\n' > "$RULES-$_hf.new"
+        printf '20000:\tfrom all fwmark 0x0/0x10000 lookup local_network\n17000:\tfrom all iif lo oif rmnet1 lookup rmnet1\n' >> "$RULES-$_hf.new"
+        grep '^5339:' "$RULES-$_hf" >> "$RULES-$_hf.new" 2>/dev/null
+        for _hi in "$@"; do
+            printf '11000:\tfrom all iif lo oif %s uidrange 0-0 lookup %s\n' "$_hi" "$(table "$_hi")" >> "$RULES-$_hf.new"
+            printf '17000:\tfrom all iif lo oif %s lookup %s\n21000:\tfrom all iif %s lookup rmnet1\n' "$_hi" "$(table "$_hi")" "$_hi" >> "$RULES-$_hf.new"
+        done
+        mv "$RULES-$_hf.new" "$RULES-$_hf"
+    done
     for _hi in "$@"; do
-        printf '21000:\tfrom all iif %s lookup rmnet1\n' "$_hi" >> "$RULES-4"
         [ -e "$UNBOUND_SYSNET/ipv4/conf/$_hi" ] || { mkdir -p "$UNBOUND_SYSNET/ipv4/conf/$_hi"; echo 0 > "$UNBOUND_SYSNET/ipv4/conf/$_hi/route_localnet"; }
     done
     if [ $# = 0 ]; then echo 0; else echo 1; fi > "$UNBOUND_SYSNET/ipv4/ip_forward"
 }
+table() { if [ "$own" = 1 ]; then echo "$1"; else echo local_network; fi; }
 # v6_ready IFACE...: ::1 is the phone itself on these (approute linklocal).
 v6_ready() {
     for _vi in lo "$@"; do
@@ -60,19 +71,27 @@ v6_ready() {
 }
 want4() { for _w in "$@"; do for _wp in udp tcp; do echo "-i $_w -p $_wp --dport 53 -j DNAT --to-destination 127.0.0.1:5339"; done; done; }
 want6() { for _w in "$@"; do for _wp in udp tcp; do echo "-i $_w -p $_wp --dport 53 -j DNAT --to-destination [::1]:5339"; done; done; }
+want6out() { for _w in "$@"; do for _wp in udp tcp; do echo "-s ::1 -o $_w -p $_wp --sport 5339 -m conntrack --ctstate DNAT -j ACCEPT"; done; done; }
 wantdrop() { for _w in "$@"; do echo "-i $_w -d 127.0.0.0/8 -j DROP"; echo "-i $_w -s 127.0.0.0/8 -j DROP"; done; }
 v4_whole() {
     [ "$(grep -v ipv4only "$HOT" 2>/dev/null)" = "$(want4 "$@")" ] && grep -qxF -- "$JUMP" "$PRE" \
         && [ "$(cat "$DROP" 2>/dev/null)" = "$(wantdrop "$@")" ] && grep -qxF -- "$JUMP" "$PREM" \
         && for _w in "$@"; do [ "$(localnet "$_w")" = 1 ] || return 1; done
 }
-v6_whole() { [ "$(grep -v ipv4only "$HOT6" 2>/dev/null)" = "$(want6 "$@")" ] && grep -qxF -- "$JUMP" "$PRE6"; }
-replies() { grep -qx '5339:.from 127.0.0.1 lookup 97' "$RULES-4" && grep -qx '5339:.from ::1 lookup 97' "$RULES-6"; }
+v6_whole() {
+    [ "$(grep -v ipv4only "$HOT6" 2>/dev/null)" = "$(want6 "$@")" ] && grep -qxF -- "$JUMP" "$PRE6" \
+        && [ "$(cat "$OUT6" 2>/dev/null)" = "$(want6out "$@")" ] && [ "$(head -n 1 "$OUTPUT6")" = "$JUMP" ]
+}
+# replies TABLE...: what comes from Unbound's addresses goes out by these.
+replies() {
+    [ "$(sed -n 's/^5339:.from 127.0.0.1 lookup //p' "$RULES-4")" = "$(printf '%s\n' "$@")" ] \
+        && [ "$(sed -n 's/^5339:.from ::1 lookup //p' "$RULES-6")" = "$(printf '%s\n' "$@")" ]
+}
 nothing() {
-    [ ! -e "$HOT" ] && [ ! -e "$HOT6" ] && [ ! -e "$DROP" ] && ! grep -qs HOTSPOT "$PRE" "$PRE6" "$PREM" \
+    [ ! -e "$HOT" ] && [ ! -e "$HOT6" ] && [ ! -e "$DROP" ] && [ ! -e "$OUT6" ] && ! grep -qs HOTSPOT "$PRE" "$PRE6" "$PREM" "$OUTPUT6" \
         && ! grep -qs '^5339:' "$RULES-4" "$RULES-6" && [ ! -e "$D/run/hotspot" ] && ! grep -qs 'pref 1 ' "$TC".*
 }
-show() { head -n 9 "$PREM" "$DROP" "$PRE" "$HOT" "$PRE6" "$HOT6" "$RULES"-? "$D/run/hotspot" 2>&1; tail -n 4 "$D/log/module.log"; }
+show() { head -n 9 "$PREM" "$DROP" "$PRE" "$HOT" "$PRE6" "$HOT6" "$OUTPUT6" "$OUT6" "$RULES"-? "$D/run/hotspot" 2>&1; tail -n 4 "$D/log/module.log"; }
 start() { UNBOUND_POLL=60 UNBOUND_MAINT=600 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 & wait_for 10 jump_present || fail "hotspot: setup: redirect up"; passes; }
 out() { cat "$STUB_STATE/$1/nat/UNBOUND_DNS"; }
 
@@ -91,38 +110,55 @@ assert_contains "hotspot: diag: on, none running" "hotspot: on, none running (fo
 # --- one appears: acted on at once (this supervisor looks every 60 s only) ----------------------
 _m="$(calls_mark)"; hotspot wlan2
 wait_for 10 v4_whole wlan2 && pass || fail "hotspot: appears: IPv4 rules at once: $(show)"
-passes; replies && pass || fail "hotspot: appears: the rule for replies: $(show)"
+passes; replies local_network && pass || fail "hotspot: appears: the rule for replies: $(show)"
 nl() { calls_after "$_m" | grep -nF -- "$1" | head -n 1 | cut -d: -f1; }
 [ "$(nl 'mangle -I PREROUTING')" -lt "$(nl 'nat -I PREROUTING')" ] && pass || fail "hotspot: 127.x closed before anything is sent there"
 [ ! -e "$HOT6" ] && pass || fail "hotspot: IPv6 only once ::1 answers on the interface"
 [ ! -e "$TC.wlan2" ] && pass || fail "hotspot: no fast path, no tc rule"
-# A moment later: the interface's IPv6 address, and Android's fast path.
+# A moment later: the interface's IPv6 address, and Android's fast path. (The
+# firewall Android 13 and later have drops what leaves from ::1: Unbound's answers.)
+printf '%s\n' "-j fw_OUTPUT" >> "$OUTPUT6"; _m="$(calls_mark)"
 v6_ready wlan2 rmnet1; echo "filter protocol ipv6 pref 2 bpf chain 0" > "$TC.wlan2"
 wait_for 10 v6_whole wlan2 && pass || fail "hotspot: IPv6 rules soon after its address: $(show)"
 wait_for 5 grep -q 'protocol ipv6 pref 1 u32' "$TC.wlan2" && pass || fail "hotspot: port 53 out of the fast path"
 grep -q 'pref 2 bpf' "$TC.wlan2" && pass || fail "hotspot: the fast path itself left alone"
+[ "$(nl 'filter -I OUTPUT -j UNBOUND_HOTSPOT')" -lt "$(nl 'ip6tables -w -t nat -I PREROUTING')" ] && pass || fail "hotspot: IPv6: the way out for the answers before the way in"
 grep -q 'hotspot: devices on wlan2 go to Unbound (IPv4 and IPv6)' "$D/log/module.log" && pass || fail "hotspot: logged"
 grep -q ipv4only "$HOT" && grep -q ipv4only "$HOT6" && pass || fail "hotspot: NAT64 discovery let past"
-assert_contains "hotspot: diag: its interfaces" "hotspot: on, rules for wlan2; IPv6: wlan2" "$(ctl diag)"
+_d="$(ctl diag)"
+assert_contains "hotspot: diag: its interfaces" "hotspot: on, rules for wlan2; IPv6: wlan2" "$_d"
+assert_contains "hotspot: diag: the way back to its devices" "-6 17000:	from all iif lo oif wlan2 lookup local_network" "$_d"
 grep -q -- '-i rmnet1' "$HOT" "$HOT6" && fail "hotspot: nothing for the mobile network" || pass
 
 # --- in place: looked at without the firewall's lock, and not built again -------------------------
 passes; _m="$(calls_mark)"; passes 2
 calls_after "$_m" | grep -Eq '^ip6?tables ' && fail "hotspot: in place: only looked at: $(calls_after "$_m" | grep -E '^ip6?tables ' | head -n 3)" || pass
 calls_after "$_m" | grep -q ' add \| del ' && fail "hotspot: in place: no rule set again" || pass
+assert_eq "hotspot: said once for IPv4 and once with IPv6" "IPv4)
+IPv4 and IPv6)" "$(sed -n 's/.*hotspot: devices on wlan2 go to Unbound (//p' "$D/log/module.log")"
 
 # --- removed by something else: put back -----------------------------------------------------------
 iptables -w -t nat -D PREROUTING -j UNBOUND_HOTSPOT; ip6tables -w -t nat -F UNBOUND_HOTSPOT
 iptables -w -t mangle -F UNBOUND_HOTSPOT; echo 0 > "$UNBOUND_SYSNET/ipv4/conf/wlan2/route_localnet"
-: > "$RULES-6"; echo "filter protocol ipv6 pref 2 bpf chain 0" > "$TC.wlan2"
-passes; v4_whole wlan2 && v6_whole wlan2 && replies && grep -q 'pref 1 u32' "$TC.wlan2" && pass || fail "hotspot: put back: $(show)"
+for _f in 4 6; do grep -v '^5339:' "$RULES-$_f" > "$RULES-$_f.new"; mv "$RULES-$_f.new" "$RULES-$_f"; done
+echo "filter protocol ipv6 pref 2 bpf chain 0" > "$TC.wlan2"
+passes; v4_whole wlan2 && v6_whole wlan2 && replies local_network && grep -q 'pref 1 u32' "$TC.wlan2" && pass || fail "hotspot: put back: $(show)"
+ip6tables -w -t filter -D OUTPUT -j UNBOUND_HOTSPOT
+passes; v6_whole wlan2 && pass || fail "hotspot: the way out for IPv6 answers put back: $(show)"
 
 # --- a second interface (USB), then the first one gone ----------------------------------------------
-cp "$RULES-4" "$RULES-4.keep"; hotspot wlan2 rndis0; v6_ready wlan2 rndis0; passes
-v4_whole wlan2 rndis0 && v6_whole wlan2 rndis0 && replies && pass || fail "hotspot: two interfaces: $(show)"
-assert_eq "hotspot: two interfaces: the rule for replies there once" 1 "$(grep -c '^5339:' "$RULES-4")"
-cp "$RULES-4" "$RULES-4.keep"; hotspot rndis0; passes
-v4_whole rndis0 && v6_whole rndis0 && pass || fail "hotspot: one gone: $(show)"
+hotspot wlan2 rndis0; v6_ready wlan2 rndis0; passes
+v4_whole wlan2 rndis0 && v6_whole wlan2 rndis0 && pass || fail "hotspot: two interfaces: $(show)"
+replies local_network && pass || fail "hotspot: two interfaces: the rule for replies there once: $(show)"
+# Android 17: a table for each; one's table is not there at first.
+hotspot wlan2; own=1; grep '	.*rndis0' "$RULES-4" && fail "hotspot: setup: one interface"
+hotspot wlan2 rndis0; passes
+replies wlan2 rndis0 && pass || fail "hotspot: Android 17: replies by each interface's own table: $(show)"
+_m="$(calls_mark)"; passes 2
+calls_after "$_m" | grep -q '^ip .* add \|^ip .* del ' && fail "hotspot: Android 17: no rule set again" || pass
+hotspot rndis0; passes
+v4_whole rndis0 && v6_whole rndis0 && replies rndis0 && pass || fail "hotspot: one gone: $(show)"
+own=0; hotspot rndis0
 assert_eq "hotspot: one gone: route_localnet off there again" 0 "$(localnet wlan2)"
 grep -q 'pref 1 ' "$TC.wlan2" && fail "hotspot: one gone: its tc rule too" || pass
 
@@ -165,6 +201,12 @@ rm -f "$STUB_STATE/iptables.nomangle"; ctl stop >/dev/null; wait_for 10 daemon_g
 : > "$STUB_STATE/ip6tables.nonat"; start
 v4_whole wlan2 && [ ! -e "$HOT6" ] && pass || fail "hotspot: no IPv6 NAT: IPv4 alone: $(show)"
 rm -f "$STUB_STATE/ip6tables.nonat"; ctl stop >/dev/null; wait_for 10 daemon_gone
+
+# --- the answers cannot be let out: no question is taken --------------------------------------------------
+: > "$STUB_STATE/ip6tables.noconntrack"; start; passes 2
+v4_whole wlan2 && [ ! -e "$HOT6" ] && [ ! -e "$OUT6" ] && ! grep -q HOTSPOT "$OUTPUT6" && pass || fail "hotspot: IPv6 answers cannot be let out: IPv4 alone: $(show)"
+assert_contains "hotspot: diag says so" "hotspot: on, rules for wlan2; IPv6: none" "$(ctl diag)"
+rm -f "$STUB_STATE/ip6tables.noconntrack"; ctl stop >/dev/null; wait_for 10 daemon_gone
 
 # --- an inotifyd that cannot watch ip_forward still watches for "disable" ---------------------------------
 if command -v toybox >/dev/null 2>&1; then

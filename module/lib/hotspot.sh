@@ -11,8 +11,10 @@
 #     127.x and came from a network. mangle UNBOUND_HOTSPOT drops what a device
 #     sends to or from 127.x itself, so that nothing else on the phone opens;
 #   for ::1 the same is done by "approute linklocal" (redirect_linklocal);
-#   a routing rule for what comes from 127.0.0.1 and ::1: to the hotspot's own
-#     networks by Android's table for them. With a VPN on the phone, Unbound's
+#   ip6tables filter UNBOUND_HOTSPOT (from OUTPUT): Unbound's answers, which
+#     Android's firewall drops as long as they come from ::1;
+#   routing rules for what comes from 127.0.0.1 and ::1: to the hotspot's own
+#     networks by Android's tables for them. With a VPN on the phone, Unbound's
 #     answers would go into the VPN;
 #   a tc rule before Android's fast path (IPv6 packets forwarded before the
 #     firewall sees them): port 53 takes the normal path.
@@ -25,7 +27,7 @@
 HOT_CHAIN=UNBOUND_HOTSPOT
 HOT_UID=1052               # "dns_tether", dnsmasq's user since Android 10 or 11
 HOT_PREF=5339              # our routing rule's priority: before Android's (10000 and up)
-HOT_TABLE=97               # Android's table "local_network": the hotspot's own networks
+HOT_TABLE=97               # Android's table "local_network", see _hot_replies
 SYSNET="${UNBOUND_SYSNET:-/proc/sys/net}"
 
 # hotspot_on: the setting. Builtins only.
@@ -102,37 +104,70 @@ hotspot_sync() {
     _h6="$(_hot_v6 "$_hw")"
     printf '%s\n%s\n' "$_hw" "$_h6" > "$RUN/hotspot"
 
-    for _hr in "-4 127.0.0.1" "-6 ::1"; do
-        _hot_ip "${_hr% *}" rule show | grep -q "^$HOT_PREF:" \
-            || _hot_ip "${_hr% *}" rule add pref "$HOT_PREF" from "${_hr#* }" lookup "$HOT_TABLE"
-    done
-    _hs=""
+    _hot_replies -4 127.0.0.1; _hot_replies -6 ::1
+    _hsay=""
     if _hot_v4; then
-        _hs="IPv4"; rm -f "$RUN/hotspot.failed"
+        _hsay="IPv4"; rm -f "$RUN/hotspot.failed"
     else
         _hot_v4_del
         [ -e "$RUN/hotspot.failed" ] || log "hotspot: IPv4 lookups cannot be sent to Unbound directly; those of devices that ask the phone still get there"
         true > "$RUN/hotspot.failed"
     fi
     if [ -z "$_h6" ]; then
-        [ -z "$_ho6" ] || _hot_del ip6tables nat
-    elif { [ "$_h6" = "$_ho6" ] && _hot_there ip6tables nat; } || _hot_nat ip6tables "[::1]:$HOT_PORT" "$_h6"; then
-        _hs="${_hs:+$_hs and }IPv6"
+        [ -z "$_ho6" ] || _hot_v6_del
+    elif { [ "$_h6" = "$_ho6" ] && _hot_there ip6tables filter && _hot_there ip6tables nat; } \
+            || { _hot_out "$_h6" && _hot_nat ip6tables "[::1]:$HOT_PORT" "$_h6"; }; then
+        _hsay="${_hsay:+$_hsay and }IPv6"
         for _hi in $_h6; do _hot_slow "$_hi"; done
     else
-        _hot_del ip6tables nat
+        _hot_v6_del
+        printf '%s\n\n' "$_hw" > "$RUN/hotspot"
     fi
-    if [ "$_hw/$_hs" != "${_hot_said:-}" ]; then
-        [ -z "$_hs" ] || log "hotspot: devices on $_hw go to Unbound ($_hs)"
-        _hot_said="$_hw/$_hs"
+    if [ "$_hw/$_hsay" != "${_hot_said:-}" ]; then
+        [ -z "$_hsay" ] || log "hotspot: devices on $_hw go to Unbound ($_hsay)"
+        _hot_said="$_hw/$_hsay"
     fi
 }
 
+# _hot_replies -4|-6 ADDRESS: what comes from ADDRESS goes out by the tables
+# Android itself uses for what leaves by the hotspot's interfaces ("oif"):
+# "local_network", and since Android 17 one of each interface's own.
+_hot_replies() {
+    _hot_ip "$1" rule show | awk -v w=" $_hw " -v p="$HOT_PREF:" -v d="$HOT_TABLE" '
+        { t = ""; o = 0
+          for (i = 2; i < NF; i++) if ($i == "lookup") t = $(i + 1); else if ($i == "oif" && index(w, " " $(i + 1) " ")) o = 1 }
+        $1 == p { have = have " " t; next }
+        o && t != "" && !seen[t]++ { want = want " " t }
+        END { if (want == "") want = have == "" ? " " d : have; if (want != have) print want }' | {
+        read -r _hrt && _ip_rules_del "$1 rule del pref $HOT_PREF"
+        for _hi in $_hrt; do _hot_ip "$1" rule add pref "$HOT_PREF" from "$2" lookup "$_hi"; done
+    }
+}
+
 # _hot_there IPT TABLE: our chain and its jump are there, or it cannot be told.
-_hot_there() { _in_place "$1" "$2" "$HOT_CHAIN" PREROUTING; [ $? != 1 ]; }
+_hot_there() { _hot_hook "$2"; _in_place "$1" "$2" "$HOT_CHAIN" "$_hh"; [ $? != 1 ]; }
+
+# _hot_hook TABLE: the chain that jumps to ours there, in $_hh.
+_hot_hook() { case "$1" in filter) _hh=OUTPUT ;; *) _hh=PREROUTING ;; esac; }
 
 _hot_jump() {
-    _ipt "$1" -w -t "$2" -C PREROUTING -j "$HOT_CHAIN" || _ipt "$1" -w -t "$2" -I PREROUTING -j "$HOT_CHAIN"
+    _hot_hook "$2"
+    _ipt "$1" -w -t "$2" -C "$_hh" -j "$HOT_CHAIN" || _ipt "$1" -w -t "$2" -I "$_hh" -j "$HOT_CHAIN"
+}
+
+# _hot_out IFACES: Unbound's IPv6 answers let out by IFACES. They get the
+# address the device asked only after the firewall, and Android's drops what
+# leaves from ::1 (netd's fw_OUTPUT, since Android 13). "DNAT": only those
+# that do get another.
+_hot_out() {
+    _chain_open ip6tables filter "$HOT_CHAIN" || return 1
+    for _hi in $1; do
+        for _hp in udp tcp; do
+            _ipt ip6tables -w -t filter -A "$HOT_CHAIN" -s ::1 -o "$_hi" -p "$_hp" --sport "$HOT_PORT" -m conntrack --ctstate DNAT -j ACCEPT || return 1
+        done
+    done
+    _chain_close ip6tables filter "$HOT_CHAIN"
+    _hot_jump ip6tables filter
 }
 
 # _hot_v4: IPv4. What a device sends to 127.x is dropped before the kernel is
@@ -195,7 +230,7 @@ _hot_slowed() { _hot_tc filter show dev "$1" ingress | grep -q 'protocol ipv6 pr
 # when there is nothing to do.
 hotspot_clear() {
     [ -e "$RUN/hotspot" ] || return 0
-    _hot_del ip6tables nat
+    _hot_v6_del
     _hot_v4_del
     for _hi in $(head -n 1 "$RUN/hotspot"); do
         _hot_slowed "$_hi" && _hot_tc filter del dev "$_hi" ingress prio 1 protocol ipv6
@@ -219,9 +254,12 @@ _hot_v4_del() {
     _hot_del iptables mangle
 }
 
+_hot_v6_del() { _hot_del ip6tables nat; _hot_del ip6tables filter; }
+
 _hot_del() {
-    while _ipt "$1" -w -t "$2" -C PREROUTING -j "$HOT_CHAIN"; do
-        _ipt "$1" -w -t "$2" -D PREROUTING -j "$HOT_CHAIN" || break
+    _hot_hook "$2"
+    while _ipt "$1" -w -t "$2" -C "$_hh" -j "$HOT_CHAIN"; do
+        _ipt "$1" -w -t "$2" -D "$_hh" -j "$HOT_CHAIN" || break
     done
     _ipt "$1" -w -t "$2" -F "$HOT_CHAIN"; _ipt "$1" -w -t "$2" -X "$HOT_CHAIN"
     return 0
