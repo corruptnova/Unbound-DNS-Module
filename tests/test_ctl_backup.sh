@@ -26,7 +26,7 @@ mkdir -p "$TMP/elsewhere"; ln -s "$TMP/elsewhere" "$DL"
 assert_fails "save: Download is a link: refused" ctl backup-save
 rm -f "$DL"; mkdir "$DL"
 
-ctl settings-apply RESOLVER=custom "FORWARDERS=$F1,9.9.9.11@853#dns11.quad9.net" CACHE_MIN_TTL=300 HIDE_SNI=1 >/dev/null
+ctl settings-apply RESOLVER=custom "FORWARDERS=$F1,9.9.9.11@853#dns11.quad9.net" CACHE_MIN_TTL=300 HIDE_SNI=1 HOTSPOT=0 >/dev/null
 ctl set refresh_hours 48
 : > "$L/sources.list"; rm -f "$L/local"/*
 ctl list-add https://lists.example.org/one.txt "List one" >/dev/null
@@ -52,7 +52,7 @@ assert_contains "save: a local list with an odd name is named" '"skipped":["odd;
 assert_eq "save: ends with [end]" "[end]" "$(tail -n 1 "$B" 2>/dev/null)"
 assert_contains "save: which file this is, for a person" "Settings, Backup" "$(head -n 3 "$B" 2>/dev/null)"
 _s="$(section settings "$B")"
-for _l in RESOLVER=custom CACHE_MIN_TTL=300 HIDE_SNI=1 REFRESH_HOURS=48 DNSSEC=1 LOG_BLOCKED=0; do
+for _l in RESOLVER=custom CACHE_MIN_TTL=300 HIDE_SNI=1 REFRESH_HOURS=48 DNSSEC=1 LOG_BLOCKED=0 HOTSPOT=0; do
     printf '%s\n' "$_s" | grep -qx "$_l" && pass || fail "save: settings: $_l"
 done
 grep -qE 'REDIRECT=|PRIVATE_DNS|LAST_UPDATE' "$B" && fail "save: no state of this phone" || pass
@@ -157,6 +157,7 @@ assert_eq "restore: applied" '{"ok":true,"applied":true}' "$(ctl backup-restore 
 rm -f "$STUB_STATE/curl.hold"
 assert_eq "restore: settings, only what is not a default" "CACHE_MIN_TTL=300
 HIDE_SNI=1
+HOTSPOT=0
 REFRESH_HOURS=48
 RESOLVER=custom" "$(grep -vE '^(LAST_|REDIRECT|PRIVATE)' "$D/settings.conf" | LC_ALL=C sort)"
 grep -qx REDIRECT=0 "$D/settings.conf" && grep -qx PRIVATE_DNS_SAVED=hostname "$D/settings.conf" && pass || fail "restore: this phone's state stays: $(cat "$D/settings.conf")"

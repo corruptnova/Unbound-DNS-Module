@@ -18,6 +18,8 @@ export UNBOUND_NO_BUSYBOX_REEXEC=1 UNBOUND_POLL=1 UNBOUND_START_TIMEOUT=5 UNBOUN
 export UNBOUND_IF_INET6="$TMP/if_inet6" UNBOUND_CA_BUNDLE="$TMP/ca.pem"
 export UNBOUND_FIB_TRIE="$TMP/fib_trie"
 export UNBOUND_IP=false                 # never this machine's own routing rules
+# The phone forwards for nobody (no hotspot), whatever this machine does.
+export UNBOUND_SYSNET="$TMP/sysnet"; mkdir -p "$UNBOUND_SYSNET/ipv4"; echo 0 > "$UNBOUND_SYSNET/ipv4/ip_forward"
 export UNBOUND_PROC_NET_UDP="$STUB_STATE/proc_net_udp"
 mkdir -p "$TMP/cg/v2" "$TMP/cg/acct"; : > "$TMP/cg/v2/cgroup.procs"; : > "$TMP/cg/acct/cgroup.procs"
 export UNBOUND_CGROUPS="$TMP/cg/v2 $TMP/cg/acct $TMP/cg/missing"

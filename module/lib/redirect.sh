@@ -9,6 +9,7 @@
 # (the same exemptions RETURN first).
 # Apps left out of the blocking and Android's Wi-Fi login app are not told
 # apart here but by where their lookups come from: see apps.sh and login.sh.
+# Devices on the phone's hotspot come in by nat/PREROUTING: see hotspot.sh.
 
 NAT_CHAIN=UNBOUND_DNS
 DOT_CHAIN=UNBOUND_DOT
@@ -32,10 +33,12 @@ NAT64_AT_V6=60          # 40-byte IPv6 header
 # firewall goes by who opened a socket: for the last two these are only the
 # sockets they open themselves. Their ordinary lookups are sent by Android's
 # resolver, as every app's: the network stack's (its check whether a network
-# works) go to Unbound, the login app's past it by login.sh.
+# works) go to Unbound, the login app's past it by login.sh. With hotspot
+# devices not to be filtered, Android's own DNS server for them (dnsmasq) too.
 exempt_uids() {
     echo "$UB_UID"
     echo "$AID_NETWORK_STACK"
+    hotspot_on || echo "$HOT_UID"
     login_app_uids
 }
 
@@ -54,7 +57,8 @@ exempt_changed() {
 
 _ipt() { "$@" 2>/dev/null; }
 
-# Only our own chains (UNBOUND_DNS, UNBOUND_DOT, UNBOUND_DNS6, UNBOUND_LOGIN)
+# Only our own chains (UNBOUND_DNS, UNBOUND_DOT, UNBOUND_DNS6, UNBOUND_LOGIN,
+# UNBOUND_HOTSPOT)
 # and the jumps into them are ever created, changed or removed. They never
 # ACCEPT anything: a packet is redirected (port 53), rejected (port 853, or 53
 # over IPv6 without IPv6 NAT) or handed on to the next rule, so another
@@ -133,6 +137,13 @@ _nat_chain() {
     else
         echo unsupported > "$RUN/nat64.$_i"
         log "redirect: $_i has no string match; NAT64 discovery (IPv6-only networks) goes to Unbound"
+    fi
+    # What dnsmasq asks for hotspot devices: to their port. If this cannot be
+    # added, it goes to the phone's own like any lookup.
+    if hotspot_on; then
+        for _p in udp tcp; do
+            _ipt "$_i" -w -t nat -A "$NAT_CHAIN" -m owner --uid-owner "$HOT_UID" -p "$_p" --dport 53 -j REDIRECT --to-ports "$HOT_PORT"
+        done
     fi
     _ipt "$_i" -w -t nat -A "$NAT_CHAIN" -p udp --dport 53 -j REDIRECT --to-ports "$UB_PORT" || return 1
     _ipt "$_i" -w -t nat -A "$NAT_CHAIN" -p tcp --dport 53 -j REDIRECT --to-ports "$UB_PORT" || return 1
@@ -284,7 +295,7 @@ redirect_apply() {
         _v6_none
     fi
     if ! _chains_add iptables; then
-        apps_clear; login_clear; linklocal_clear
+        hotspot_clear; apps_clear; login_clear; linklocal_clear
         _chains_del iptables
         _chains_del ip6tables
         _v6_block_del
@@ -300,7 +311,7 @@ redirect_apply() {
 }
 
 redirect_remove() {
-    apps_clear; login_clear; linklocal_clear
+    hotspot_clear; apps_clear; login_clear; linklocal_clear
     _chains_del iptables
     _chains_del ip6tables
     _v6_block_del

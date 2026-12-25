@@ -83,14 +83,15 @@ calls_after "$_m" | grep -q '^unbound-control forward_add' && fail "fallback: no
 new_log_has "health: no DNS servers found for this network; redirect held off" && pass || fail "fallback: no DNS servers found: logged"
 
 # A new network (or new servers) is looked at within a pass, not at the
-# next check (30 s away here).
+# next check (30 s away here). A look takes 2 to 3 s on an idle machine, so
+# these wait 10: only the next check is later than that.
 export UNBOUND_HEALTH_RETRY=30
 into_fallback
 printf ' /192.168.1.1 ' > "$STUB_STATE/dns-servers"
-wait_for 3 eval '[ "$(fwd 192.168.1.1)" = 1 ] && [ "$(netdns)" = 192.168.1.1 ]' && pass || fail "fallback: new network's servers used"
+wait_for 10 eval '[ "$(fwd 192.168.1.1)" = 1 ] && [ "$(netdns)" = 192.168.1.1 ]' && pass || fail "fallback: new network's servers used"
 into_fallback
 echo 3 > "$STUB_STATE/probe"; printf ' /192.168.5.1 ' > "$STUB_STATE/dns-servers"
-wait_for 3 eval '[ -z "$(netdns)" ] && not_bypassed' && pass || fail "fallback: a working network ends it within a pass"
+wait_for 10 eval '[ -z "$(netdns)" ] && not_bypassed' && pass || fail "fallback: a working network ends it within a pass"
 
 # A reload (a blocklist change, a cache clear) drops the switch to the
 # network's servers: made again within a pass, not at the next check.
@@ -98,13 +99,13 @@ printf ' /10.0.2.3,/10.0.2.4 ' > "$STUB_STATE/dns-servers"; echo none > "$STUB_S
 into_fallback
 _m="$(calls_mark)"
 ctl block-add reload-test.example >/dev/null
-wait_for 5 eval 'in_net && calls_after "$_m" | grep -q "^unbound-control set_option val-permissive-mode: yes$"' && pass \
+wait_for 10 eval 'in_net && calls_after "$_m" | grep -q "^unbound-control set_option val-permissive-mode: yes$"' && pass \
     || fail "fallback: switched again after a blocklist change"
 ctl cache-clear >/dev/null
-wait_for 5 in_net && pass || fail "fallback: switched again after a cache clear"
+wait_for 10 in_net && pass || fail "fallback: switched again after a cache clear"
 in_fallback && ! bypassed && jump_present && pass || fail "fallback: still in the fallback after reloads"
 ctl block-remove reload-test.example >/dev/null
-wait_for 5 in_net || fail "fallback: switched again after the block is removed"
+wait_for 10 in_net || fail "fallback: switched again after the block is removed"
 
 # No network for a moment (between two networks): the fallback goes on.
 echo none > "$STUB_STATE/default-network"; ctl redirect on >/dev/null
@@ -322,7 +323,7 @@ assert_contains "Action: on, status says falling back on: as before" "All DNS go
 # has asked the new Unbound: before, that start may not even be over, and
 # a second change would stop it and be taken for a failed start.
 settled() {
-    ( . "$MOD/lib/common.sh"; . "$MOD/lib/apps.sh"; . "$MOD/lib/login.sh"; . "$MOD/lib/redirect.sh"; . "$MOD/lib/settings.sh"
+    ( . "$MOD/lib/common.sh"; . "$MOD/lib/apps.sh"; . "$MOD/lib/login.sh"; . "$MOD/lib/redirect.sh"; . "$MOD/lib/hotspot.sh"; . "$MOD/lib/settings.sh"
       . "$MOD/lib/daemon.sh"; redirect_settled )
 }
 sleep 60 & fake_ub=$!

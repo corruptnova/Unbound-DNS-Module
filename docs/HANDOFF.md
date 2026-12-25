@@ -1,16 +1,25 @@
 # Handoff: state of the work, and what is left
 
-Updated 2026-12-23 for the next agent working on this repository. It covers
-the working sessions of 2026-12-02 to 2026-12-23. Read the README for what
+Updated 2026-12-24 for the next agent working on this repository. It covers
+the working sessions of 2026-12-02 to 2026-12-24. Read the README for what
 the module does and `docs/DEVELOPMENT.md` for how it is built and how it
 works; this file is about where things stand.
 
 ## Where things stand
 
-- **v1.26.3-r6** is prepared (2026-12-23: `MODULE_REVISION=6` and its
-  `CHANGELOG.md` section): items 57 to 65 (PRs #45 to #51). The owner decides
-  when it goes out. Once the bump is on `main`, the daily check publishes it
-  even with no new upstream version.
+- **main** has the release commit of **v1.26.3-r6** (`2961d63`), released
+  2026-12-23: items 57 to 65 (PRs #45 to #51).
+- **PR #52 is open** (2026-12-24, asked for by the owner): the WebUI with
+  tabs, hotspot filtering and the Android 17 fixes, items 66 to 69, on
+  `claude/unbound-dns-kernelsu-module-0d5kfl`. Merging it and a release are
+  the owner's word.
+  - The tabs: they used it as a test build first, "The design of the UI looks
+    good". Not heard about: Back in the root manager, the keyboard, and the
+    bar next to the gesture bar.
+  - The hotspot, on their Pixel 10: a PC that asks 8.8.8.8 or
+    2001:4860:4860::8888 for a blocked name gets NXDOMAIN; with r6 it got the
+    real addresses. Not heard about: a device with Private DNS, the hotspot
+    off and on again, a VPN on the phone.
 - **Tried on the owner's phone** (2026-12-23, PR #51's build, Pixel 10 with
   FinaSU): "It all works". They had been asked to try a hot install over
   their version, Chrome and Firefox with item 60, apps without blocking on
@@ -25,9 +34,10 @@ works; this file is about where things stand.
   day. With the rule (2026-12-17): one radio wake-up in a couple of hours.
 - **Hot install** works on the owner's phone with r4 (2026-12-16): the
   update went in without a reboot and the supervisor is idle (item 50).
-- The latest published release is **v1.26.3-r5** (2026-12-17, the
-  `release` workflow, run 50048414080): the wake-ups from closed
-  DNS-over-TLS connections (item 52). Before that: **v1.26.3-r4**
+- The latest published release is **v1.26.3-r6** (2026-12-23, the
+  `release` workflow, run 51264702982). Before that: **v1.26.3-r5**
+  (2026-12-17, run 50048414080: the wake-ups from closed DNS-over-TLS
+  connections, item 52), **v1.26.3-r4**
   (2026-12-15, run 49640010271: the supervisor after a hot install, item
   50, fail closed, hot install itself, settings under a lock, the
   localhost ranges in rebind protection, local names off after a reload,
@@ -41,7 +51,7 @@ works; this file is about where things stand.
   (PRs #34, #38 to #44), `claude/doh-block` (PR #47),
   `claude/app-exemptions` (PR #48) and `claude/wifi-login` (PR #49) are fully
   merged; `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33, #35, #45,
-  #46, #50 and #51) holds the preparation of r6.
+  #46, #50 and #51) is merged up to r6 and holds items 66 to 69 (PR #52).
 - No scheduled tasks are left running.
 
 ## What was done
@@ -610,9 +620,58 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     servers, so they may not have answered. The check now prints what Unbound
     knows of them (`why_unresolved`) and lets a second name decide; look there
     if the note "does not resolve" turns up again.
+66. **The WebUI with tabs** (asked for 2026-12-23: "way too cluttered and
+    disjointed"; design `docs/superpowers/specs/2026-12-23-webui-tabs-design.md`,
+    plan of the same date). One page with Home, Blocking, Activity and
+    Settings in a floating bar, each with pages of its own, instead of
+    `index.html`, `settings.html`, `apps.html` and `blocked.html`. New in it:
+    Allow beside a blocked name, custom servers as a list, and what is under
+    Blocking applies at once. `ctl.sh` is unchanged. Found by its tests and
+    fixed: a status read from before an action, answered after it, put the
+    switch back for a moment. The test is split into parts that run side by
+    side (`tests/webui/part-*.cjs`). See "WebUI" in `docs/DEVELOPMENT.md`.
+    Its first CI run failed in `test_ctl_fallback.sh` ("new network's servers
+    used"), which it does not touch: that look takes 2 to 3 s even on an idle
+    machine and had 3. The waits of that section are 10 s now; a module that
+    misses the new network still fails them (tried).
+
+67. **Hotspot devices** (asked for 2026-12-23; design
+    `docs/superpowers/specs/2026-12-23-hotspot-design.md`, plan of the same
+    date). The owner chose "through Unbound" over Android's dnsmasq in the
+    middle ("Hotspot's are generally passworded and aren't open to untrusted
+    devices") and lets the devices' own encrypted DNS through ("Yeah, let it
+    through"), which r6 did not. See "Hotspot devices" in
+    `docs/DEVELOPMENT.md`. `test_hotspot_kernel.sh` passed on kernels 6.8,
+    5.4 and 4.15 in virtual machines, with IPv6. Found on the way and fixed:
+    an update that waits for a reboot replaced the files the running Unbound
+    reads; its next list update would have ended it, now that they name a
+    port it has not opened (`setup_data` leaves them, `_sd_new`).
+68. **Android 17's local network protection** (2026-12-23). Lookups over TCP
+    from a PC on the owner's hotspot hung, though all of `smoke.sh` passed.
+    Found over adb: the phone runs Android 17 (SDK 37.2, kernel 6.12), not 16
+    as noted before, and its packet filter keeps Unbound's user off local
+    networks (`su 3003 -c "ping 192.168.1.1"`: "Operation not permitted"; as
+    root it answers). Lookups to the DNS server the Wi-Fi announces are let
+    through all the same, so of r6 only a custom DNS server at home is
+    affected. Fixed with `localnet` and `lib/localnet.sh`; see "Local networks
+    on Android 17" in `docs/DEVELOPMENT.md`. CI has an Android 17 emulator
+    since. Confirmed on the owner's phone on 2026-12-24: over TCP from the PC,
+    a blocked name is NXDOMAIN and another one resolves.
+69. **Hotspot devices' lookups over IPv6** (2026-12-24). They timed out on the
+    owner's phone, whatever server the PC asked, though the hotspot test
+    passed with IPv6. Seen over adb: the questions reached Unbound, and each
+    answer raised the counter of Android's firewall rule that drops what
+    leaves the phone from ::1 (`fw_OUTPUT`, in netd since Android 13), which
+    the test did not have. The same look showed that Android 17 keeps the
+    hotspot's routes in a table of its interface's own and leaves table 97
+    empty, so with a VPN on the phone every answer, IPv4 too, would have gone
+    into the VPN. Both are in `test_hotspot_kernel.sh` now (75 checks on
+    kernels 6.8 and 5.4); the emulators have no IPv6 NAT and check the two
+    rules only. Confirmed on the owner's phone on 2026-12-24: the PC, asking
+    2001:4860:4860::8888, gets NXDOMAIN for a blocked name and another one
+    resolves. Not tried there: a VPN on the phone.
 
 ## What is left
-
 ### Decided by the owner
 
 - **Repository description and topics** are set on GitHub (description:
@@ -632,6 +691,10 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
   that workflow); one SLSA provenance attestation covers both, signed by
   `release.yml` on `refs/heads/main`, with the files' own digests. The
   publish job verifies both before it publishes (since r3).
+- r6's (2026-12-23) too: zip and `update.json` attested for `2961d63` by the
+  release workflow on `main`; a changed file is refused; the zip's files are
+  those of that commit; `releases/latest` names v1.26.3-r6 (versionCode
+  1260306).
 - r5's (2026-12-17) too. Its `update.json` names v1.26.3-r5 (versionCode
   1260305) and its zip; the zip's `lib/redirect.sh` has the rule of item
   52. In this cloud environment `gh release download` is refused (it uses
@@ -646,8 +709,36 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
   the manager's own part (the old folder moved aside, its timing) is only
   tried on the owner's phone.
 
+### Hotspot: known only from Android's sources
+
+Lookups over IPv4 are confirmed on a real hotspot, over UDP and TCP, and over
+IPv6 with UDP (Pixel 10, Android 17, 2026-12-23 and 24; items 67 to 69), so the
+tethering rule's priority and the tc rule before Android's fast path (seen at
+priority 2) hold there. Not confirmed on a phone:
+
+- The priority on older versions, a VPN on the phone, dnsmasq's uid 1052 (Android 10
+  or 11 on; before, it may run as another user, and then its lookups go to
+  5335 like any app's: filtered, but known encrypted DNS servers don't exist
+  for devices that ask the phone).
+- The fast path on other phones, and that Android adds IPv4 flows only once
+  they were forwarded. Phones that forward in hardware the same way should
+  behave alike; one that doesn't lets a device's own server past.
+- "Block connections without VPN": whether Android then drops lookups that
+  come in for Unbound.
+- Installing r6 or older over this by hot install while a hotspot runs, with
+  falling back off, may leave the rules until the next reboot.
+
 ### Open, not looked into further
 
+- **Android's loopback protection.** Android 17's filter has a second check,
+  between apps of different profiles over 127.0.0.1, off on the owner's phone
+  (`map_netd_loopback_permission_enabled_map` is false). In the published
+  source (android17-release) users below 10000, so Unbound's too, are let
+  through; the phone's build is newer and its source not public. All DNS the
+  module redirects goes over loopback, so look here first should a later
+  Android break it for one profile or for all.
+- List downloads from a server on the local network fail on Android 17: they
+  run as `nobody`, which was not given the permission on purpose (item 68).
 - DNS-over-TLS with no CA bundle fails closed: checked 2026-12-13 with
   Unbound 1.19.2 against a self-signed server, which it refused with and
   without `tls-cert-bundle`. So a phone with no bundle gets failing
@@ -902,7 +993,8 @@ From the session's suggestion lists; none is in the code yet:
   subdomains covered by a blocked parent. Per-list "adds N unique domains"
   was offered and declined.
 - "Show what's blocked" is built as the Blocked lookups page (r17). Its
-  Allow button was left out at the owner's word.
+  Allow button was left out then at the owner's word; the design they
+  approved for the tabs has one (item 66).
 
 ## How to work here
 
@@ -1020,7 +1112,8 @@ passed, the emulator included.
   `daemon_main` in `module/lib/daemon.sh`). Unbound runs in the foreground
   under a keeper subshell of it (which wakes it when Unbound ends),
   chrooted in `/data/adb/unbound`, as uid 3003, on
-  `127.0.0.1@5335`; iptables redirects port 53 to it (`module/lib/redirect.sh`).
+  `127.0.0.1@5335`; iptables redirects port 53 to it (`module/lib/redirect.sh`),
+  and hotspot devices to port 5339 (`module/lib/hotspot.sh`).
 - State lives in `/data/adb/unbound/run/`: `bypass` (redirect held off),
   `health.error`, `recheck`, `netdns` ("PID ADDR..." while in the network
   DNS fallback), `reloaded`, `test-unbound.pid`, `test-unbound.log`,

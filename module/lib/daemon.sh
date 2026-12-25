@@ -19,7 +19,9 @@ conf_install() {
 }
 
 # write_runtime_conf [PORT FILE]: where Unbound listens (runtime.conf, port
-# 5335, unless given), and whether it reaches servers over IPv6.
+# 5335, unless given), and whether it reaches servers over IPv6. The main one
+# listens on 5339 too, for hotspot devices (hotspot.sh): both have the lists,
+# only 5335 the zones for encrypted DNS servers (doh_zones), in view "phone".
 # shellcheck disable=SC2120  # fallback.sh passes them, for the test Unbound
 write_runtime_conf() {
     _rp="${1:-$UB_PORT}"; _rf="${2:-$DATA/runtime.conf}"
@@ -32,6 +34,7 @@ write_runtime_conf() {
             # there only with do-ip6. Without IPv6 to servers, it then sends
             # from IPv4 alone.
             echo "    interface: ::1@$_rp"
+            [ "$_rf" != "$DATA/runtime.conf" ] || echo "    interface: ::1@$HOT_PORT"
             echo "    do-ip6: yes"
             ipv6_upstream || echo "    outgoing-interface: 0.0.0.0"
         elif ipv6_upstream; then
@@ -40,6 +43,19 @@ write_runtime_conf() {
             echo "    do-ip6: no"
         fi
         if [ "$_rf" = "$DATA/runtime.conf" ]; then
+            echo "    interface: 127.0.0.1@$HOT_PORT"
+            # Who may ask, and with which view, by port. No access-control
+            # line for every address: one that matches wins over the port's.
+            # So 127.x and ::1, which the ctl.sh and apps on the phone ask
+            # from, need lines of their own.
+            _ri="127.0.0.1"; loopback6 && _ri="$_ri ::1"
+            for _rz in $_ri; do
+                echo "    interface-action: $_rz@$_rp allow"
+                echo "    interface-view: $_rz@$_rp phone"
+                echo "    interface-action: $_rz@$HOT_PORT allow"
+            done
+            echo "    access-control: 127.0.0.0/8 allow"
+            echo "    access-control-view: 127.0.0.0/8 phone"
             # Apps left out of the blocking (apps.sh): what comes from their
             # addresses is answered without the lists, but with Unbound's own
             # zones (localhost and such), for which the view needs a zone of
@@ -122,15 +138,23 @@ write_main_conf() {
 }
 
 # setup_data: create the data/chroot directory and refresh shipped config.
-# Safe to run any number of times; never touches user files.
+# Safe to run any number of times; never touches user files. While a supervisor
+# and its Unbound run, what Unbound reads stays as it is: an update may wait for
+# a reboot, and that Unbound reads these files again at each list update. New
+# ones could end it (rules for a port it does not have) or make it refuse every
+# app. A supervisor writes its own as it starts, when none of that runs.
 setup_data() {
+    _sd_new=1
+    if daemon_running && unbound_running && [ -s "$CONF" ] && [ -s "$DATA/runtime.conf" ] && [ -s "$OPTIONS_CONF" ]; then
+        _sd_new=0
+    fi
     umask 022
     mkdir -p "$DATA" "$VAR" "$RUN" "$LOGDIR" "$LISTS" "$CACHE" "$LOCAL_LISTS"
     chmod 0700 "$RUN" "$LOGDIR" "$LISTS"
     chown "$UB_UID:$UB_UID" "$VAR" 2>/dev/null
     chmod 0750 "$VAR"
     migrate_var
-    write_main_conf
+    [ "$_sd_new" = 0 ] || write_main_conf
     cp -f "$MODDIR/conf/control.conf" "$CTRL_CONF.tmp.$$" && conf_install "$CTRL_CONF.tmp.$$" "$CTRL_CONF"
     [ -f "$DATA/custom.conf" ] || cp "$MODDIR/conf/custom.conf" "$DATA/custom.conf"
     [ -n "$(ub_read root.key 2>/dev/null)" ] || install_root_key "$MODDIR/conf/root.key"
@@ -140,9 +164,8 @@ setup_data() {
     [ -f "$STATS_FILE" ] || _stats_write 0 0 "$(now)"
     [ -f "$BLOCK_CONF" ] || printf 'server:\n' > "$BLOCK_CONF"
     [ -f "$BLOCK_COUNT" ] || echo 0 > "$BLOCK_COUNT"
-    write_runtime_conf
     install_ca_bundle
-    write_options_conf
+    if [ "$_sd_new" = 1 ]; then write_runtime_conf; write_options_conf; fi
 
     # Unbound chroots here and runs as uid/gid $UB_UID: it may read the
     # config files and write only var/, which holds nothing but root.key.
@@ -1078,7 +1101,8 @@ problem_tick() {
 #     they change, for the local names (localnames.sh).
 #   - Every UNBOUND_MAINT seconds (300) we do the heavier checks: the IPv6
 #     and DoT-block rules (the filter table is large), list refresh due,
-#     statistics, logs, the network for the local names.
+#     statistics, logs, the network for the local names, Unbound's permission
+#     for local networks (localnet.sh).
 
 # uptime_now: whole seconds since boot in $_now, without starting a process.
 uptime_now() { read -r _upt _x < /proc/uptime; _now="${_upt%%.*}"; }
@@ -1113,7 +1137,7 @@ fail_closed() {
 # again has a new uid) and when one was chosen or taken back (ctl.sh app-add);
 # the Wi-Fi login app's rules on maintenance passes and after a repair.
 # redirect_apply sees to both itself. Where it fails, nothing of ours is left:
-# so does a repair that fails, by way of it.
+# so does a repair that fails, by way of it. Last, hotspot devices' rules.
 redirect_tick() {
     _scope=dns; [ "$_maint" = 1 ] && _scope=all
     _rt_a="$_maint"; _rt_l="$_applied"
@@ -1122,6 +1146,9 @@ redirect_tick() {
     elif [ "$_maint" = 1 ] && exempt_changed; then
         # shellcheck disable=SC2154  # _eu is set by exempt_changed (redirect.sh)
         redirect_apply "redirect: rebuilt, as the apps it lets past changed (uids $_eu)" || _applied=0
+        _rt_a=0
+    elif hotspot_flipped; then
+        redirect_apply "redirect: rebuilt, as the setting for hotspot devices changed" || _applied=0
         _rt_a=0
     elif redirect_missing "$_scope"; then
         if redirect_repair; then _rt_a=1    # IPv6 may be without it now
@@ -1135,6 +1162,7 @@ redirect_tick() {
         apps_sync
         [ "$_rt_a" = 0 ] || login_sync
     fi
+    hotspot_sync
 }
 
 # redirect_drop: no redirect while Unbound is not running (falling back on,
@@ -1146,23 +1174,32 @@ redirect_drop() {
     else log "redirect: off (turned off by user)"; fi
 }
 
-# watch_start: run inotifyd (busybox or toybox) on the module folder; it
-# sleeps in the kernel until a file is created ("n") or renamed into it ("y").
-# The mask starts with a spare "n" because toybox 0.8.9 skips the first
-# letter after ":".
+# watch_start [module]: run inotifyd (busybox or toybox) on the module folder;
+# it sleeps in the kernel until a file is created ("n") or renamed into it
+# ("y"). And on ip_forward, which Android writes ("c") as a hotspot starts or
+# ends (hotspot.sh), unless told "module": one that cannot watch it ends.
+# The masks start with a spare letter because toybox 0.8.9 skips the first
+# one after ":".
 watch_start() {
-    inotifyd "$LIB_DIR/notify.sh" "$MODDIR:nny" >/dev/null 2>&1 &
+    _watch_fw=0
+    if [ "${1:-}" != module ]; then
+        _watch_fw=1
+        inotifyd "$LIB_DIR/notify.sh" "$MODDIR:nny" "$SYSNET/ipv4/ip_forward:cc" >/dev/null 2>&1 &
+    else
+        inotifyd "$LIB_DIR/notify.sh" "$MODDIR:nny" >/dev/null 2>&1 &
+    fi
     _watch=$!
     echo "$_watch" > "$RUN/daemon.watch"        # for daemon_exit_cmd
 }
 
 # all_down [keep]: no redirect (first, so apps use the network's DNS at once),
-# no Unbound, no test Unbound, and nothing left to report. "keep" leaves the
-# redirect in place.
+# no Unbound, no test Unbound, no permission for them, and nothing left to
+# report. "keep" leaves the redirect in place.
 all_down() {
     [ "$1" = keep ] || redirect_remove
     stop_unbound
     test_unbound_stop
+    localnet_clear
     health_clear
 }
 
@@ -1187,7 +1224,7 @@ daemon_main() {
     trap '' USR1
     trap 'trap "" TERM INT; exec sh "$MODDIR/ctl.sh" daemon-exit' TERM INT
     echo $$ > "$RUN/daemon.pid"
-    rm -f "$RUN/stop" "$RUN/wake" "$RUN/daemon.sleep" "$RUN/daemon.watch" "$RUN/apps.kernel" "$RUN/apps.old" "$RUN/apps.failed" "$RUN/login.failed" "$RUN/linklocal.failed"
+    rm -f "$RUN/stop" "$RUN/wake" "$RUN/daemon.sleep" "$RUN/daemon.watch" "$RUN/apps.kernel" "$RUN/apps.old" "$RUN/apps.failed" "$RUN/login.failed" "$RUN/linklocal.failed" "$RUN/hotspot.failed" "$RUN/hotspot.notc" "$RUN/localnet.failed"
     _in_daemon=1
     log "daemon: started ($(module_version), unbound $(unbound_version))"
     _ms_shown="Starting"; _ms_res=""
@@ -1218,7 +1255,7 @@ daemon_main() {
     _poll="${UNBOUND_POLL:-30}"
     _maint_every="${UNBOUND_MAINT:-300}"
     _child=""; _keeper=""; _applied=0; _pd_done=0; _backoff=5; _next_try=0; _bl_cleared=""
-    _sf_last=""; _sf_count=0; _kept_said=""
+    _sf_last=""; _sf_count=0; _kept_said=""; _watch_new=0; _lnet=ask
     watch_start
     uptime_now; _next_maint="$_now"
     _cs_next=$((_now + ${UNBOUND_CACHE_SAVE:-1800})); _cs_count=""
@@ -1239,6 +1276,7 @@ daemon_main() {
             _next_try=0; _backoff=5
         fi
 
+        localnet_tick                           # before Unbound asks anyone
         if ! child_alive; then
             # Its keeper is done with it, or about to be: reaped if done.
             proc_alive "$_keeper" || { [ -n "$_keeper" ] && wait "$_keeper" 2>/dev/null; }
@@ -1306,7 +1344,7 @@ daemon_main() {
         fi
         # No redirect, no app's rule: an app would be without any DNS. For one
         # that could not be removed with it (builtins only if there is none).
-        [ "$_applied" = 1 ] || { apps_clear; login_clear; linklocal_clear; }
+        [ "$_applied" = 1 ] || { hotspot_clear; apps_clear; login_clear; linklocal_clear; }
         # The redirect is as this pass's setting wants: ctl.sh redirect may answer.
         [ -e "$RUN/redirect.seen" ] && rm -f "$RUN/redirect.seen"
 
@@ -1337,8 +1375,13 @@ daemon_main() {
         if [ -n "$_watch" ] && ! proc_alive "$_watch"; then
             wait "$_watch" 2>/dev/null
             _watch=""; rm -f "$RUN/daemon.watch"
-            [ "$_poll" -gt 10 ] && _poll=10
-            log "daemon: inotifyd not available; checking for disable every $_poll s"
+            if [ "$_watch_fw" = 1 ]; then
+                watch_start module          # perhaps it was ip_forward
+                _watch_new=1                # look soon whether this one stays
+            else
+                [ "$_poll" -gt 10 ] && _poll=10
+                log "daemon: inotifyd not available; checking for disable every $_poll s"
+            fi
         fi
 
         # Sleep until the next poll, a retry is due or a wake comes (Unbound's
@@ -1346,12 +1389,15 @@ daemon_main() {
         # this pass (a long health look, say): that wake would be lost.
         [ -f "$RUN/wake" ] && continue
         _wait="$_poll"
+        # A hotspot just appeared: Android sets it up in steps.
+        [ "$_applied" = 1 ] && [ "${_hot_soon:-0}" -gt 0 ] && [ "$_wait" -gt 2 ] && _wait=2
         if ! child_alive; then
             uptime_now
             _wait=$((_next_try - _now))
             [ "$_wait" -lt 1 ] && _wait=1
             [ "$_wait" -gt "$_poll" ] && _wait="$_poll"
         fi
+        [ "$_watch_new" = 0 ] || { _watch_new=0; [ "$_wait" -le 2 ] || _wait=2; }
         sleep "$_wait" &
         _sl=$!
         echo "$_sl" > "$RUN/daemon.sleep"

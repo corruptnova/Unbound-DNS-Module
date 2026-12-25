@@ -14,8 +14,11 @@ release is published whenever Unbound or one of its libraries updates.
   Browsers and apps with their own encrypted DNS (DNS-over-HTTPS), such as
   Chrome's, are made to use Unbound too: known DNS-over-HTTPS servers don't
   exist for them.
+- **Devices on your hotspot** get your blocklists too, also those with a DNS
+  server of their own set (8.8.8.8). Encrypted DNS of their own is let
+  through. One switch turns this off.
 - **Blocklists:** lists in hosts, domain, adblock, dnsmasq or Unbound format,
-  plus your own blocklist and allowlist. A blocked domain includes its
+  plus domains you always or never block. A blocked domain includes its
   subdomains, and your own entries always win.
 - **DNS keeps working:** if Unbound stops, the phone uses its normal DNS until
   Unbound is back (with falling back to the network's DNS off, DNS fails
@@ -63,32 +66,39 @@ need a WebUI host app such as KsuWebUI or MMRL.
 
 **WebUI** (KernelSU manager → Modules → Unbound DNS):
 
-- **Main page:** status and statistics, the redirect switch, Clear DNS
-  cache, blocklists (add, update now, how often to refresh), your own
-  blocklist, the allowlist, and the logs with a diagnostics report.
-- **Blocked lookups** (the icon on the main page): switch recording on to
-  see which names were blocked and how often; Clear empties the list. While
-  it records, the main page's Blocked tile shows how many were blocked.
-- **Settings** (changes apply at once; one Unbound can't run with is undone):
-  - **Resolver:** recursive, or an encrypted forwarder.
-  - **Cache:** its size; how long answers are kept at least and at most;
-    refresh popular names before they expire; answer from expired cache on
-    slow links; keep the cache across restarts.
-  - **Performance:** threads.
-  - **DNSSEC:** validate (on by default); log failures but don't block;
-    update or reset the trust anchor.
-  - **Privacy and security:** query-name minimisation; DNS-rebinding
-    protection (no private or local addresses, such as 127.0.0.1, in
-    answers from the internet).
-  - **Network and blocking:** use IPv6 to reach DNS servers; ask the
-    network for local names; stop apps using their own encrypted DNS (on);
-    apps without blocking; fall back to the network's DNS (off: DNS fails on
-    such Wi-Fi until Unbound can resolve, and also while Unbound is not
-    running); notify about lasting problems; what blocked names answer ("no
-    such domain" or 0.0.0.0); log level.
-  - **Advanced:** your own Unbound settings (`custom.conf`). The few that
-    would undo the module's protection are refused, and the WebUI says which.
-  - **Restore all defaults.**
+- **Home:** the status and the redirect switch, how many lookups there were,
+  the network you are on (tap it for details and the encrypted DNS check),
+  and what was blocked last, while recording is on.
+- **Blocking:**
+  - Blocklists: add, switch on and off, update now, how often to update. Tap
+    a list to see its address or remove it.
+  - "Always block" and "Never block", for your own domains. "Never block"
+    wins over the lists and over "Always block" for the same name.
+  - "Apps without blocking", "Stop apps using their own encrypted DNS" (on),
+    "Filter hotspot devices" (on), and what blocked names answer ("no such domain" or 0.0.0.0).
+- **Activity:** record which names are blocked and how often, and allow one
+  with a tap; statistics and Clear DNS cache; the logs with a diagnostics
+  report.
+- **Settings** (used after Apply; what Unbound can't run with is undone):
+  - **DNS servers:** recursive, or an encrypted forwarder, yours included;
+    hide the server's name on networks that block it.
+  - **Privacy and security:** validate DNSSEC (on), log failures but don't
+    block, update or reset the trust anchor; query-name minimisation;
+    DNS-rebinding protection (no private or local addresses, such as
+    127.0.0.1, in answers from the internet).
+  - **Networks:** use IPv6 to reach DNS servers; ask the network for local
+    names; fall back to the network's DNS (off: DNS fails on such Wi-Fi
+    until Unbound can resolve, and also while Unbound is not running).
+  - **Cache and speed:** the cache's size; how long answers are kept at least
+    and at most; refresh popular names before they expire; answer from
+    expired cache on slow links; keep the cache across restarts; threads.
+  - Notify about lasting problems.
+  - **Backup:** see below.
+  - **Advanced:** log level; your own Unbound settings (`custom.conf`; the
+    few that would undo the module's protection are refused, and the WebUI
+    says which); restore all defaults.
+
+What you change under Blocking and Activity applies at once.
 
 **Module list:** your root manager shows the module's status in front of its
 description, for example `[Running · Recursive (on this phone) · 312,456
@@ -127,7 +137,7 @@ NextDNS ID, for example).
 
 ## Troubleshooting
 
-Run `ctl.sh diag`, or open Log → Diagnostics in the WebUI and tap Copy, and
+Run `ctl.sh diag`, or open Activity → Log → Diagnostics in the WebUI and tap Copy, and
 paste the report into a bug report.
 
 ## Good to know
@@ -150,6 +160,11 @@ paste the report into a bug report.
   part of Android can't be chosen; a resolver that blocks by itself (Quad9,
   NextDNS) still does. On a network whose only DNS server has a link-local
   IPv6 address (`fe80::...`), these apps can't look anything up.
+- **Hotspot devices** are filtered while the redirect is on, on a Wi-Fi, USB
+  or Bluetooth hotspot. What still gets past: encrypted DNS of their own (a
+  phone's Private DNS, a browser's secure DNS), a VPN on the device, and, on
+  kernels that can't redirect IPv6 DNS, an IPv6 DNS server set on the device.
+  "Apps without blocking" is about the phone's own apps only.
 - **A Wi-Fi's login page shares answers too,** as on any Android phone: what
   that Wi-Fi's DNS server told the login app stays in the same cache, so other
   apps can get those few names' answers from it, until they run out or you

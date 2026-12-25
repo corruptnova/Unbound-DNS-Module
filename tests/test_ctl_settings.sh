@@ -57,7 +57,8 @@ assert_not_contains "recursive has no forward zone" 'forward-zone' "$(cat "$D/op
 # --- settings: apps' own encrypted DNS (BLOCK_DOH) -----------------------------------
 # Known DNS-over-HTTPS servers' names, and Firefox's signal name, answer "no
 # such domain", so browsers and apps fall back to Unbound. Your allowlist wins.
-doh_zone() { grep -qxF "    local-zone: \"$1.\" $2" "$D/options.conf"; }     # in server:, indented
+# In the view the phone's own port has; hotspot devices' port has none of them.
+doh_zone() { awk '/^[a-z]/ { v = 0 } /^view:/ { v = 1 } v' "$D/options.conf" | grep -qxF "    local-zone: \"$1.\" $2"; }
 # doh_covered NAME: NAME or a parent of it answers "no such domain".
 doh_covered() {
     _dc="$1"
@@ -90,6 +91,14 @@ doh_zone dns.google always_nxdomain && pass || fail "doh: the other names still 
 ctl allow-add chrome.cloudflare-dns.com >/dev/null     # under a listed name
 doh_zone chrome.cloudflare-dns.com transparent && pass || fail "doh: an allowed name under a listed one let through"
 doh_zone cloudflare-dns.com always_nxdomain && pass || fail "doh: the listed name around it still blocked"
+# "Always block" wins over "Never block", under a listed name too.
+ctl block-add x.chrome.cloudflare-dns.com >/dev/null
+doh_zone x.chrome.cloudflare-dns.com always_null && pass || fail "doh: a name you block under one you allow stays blocked"
+ctl settings-apply BLOCK_ANSWER=nxdomain >/dev/null
+doh_zone x.chrome.cloudflare-dns.com always_nxdomain && pass || fail "doh: answered as other blocked names are"
+ctl block-remove x.chrome.cloudflare-dns.com >/dev/null
+grep -q 'x\.chrome' "$D/options.conf" && fail "doh: and gone with your list's entry" || pass
+ctl settings-apply BLOCK_ANSWER=null >/dev/null
 ctl allow-remove opendns.com >/dev/null; ctl allow-remove chrome.cloudflare-dns.com >/dev/null
 doh_zone doh.opendns.com always_nxdomain && pass || fail "doh: blocked again once no longer allowed"
 doh_zone chrome.cloudflare-dns.com transparent && fail "doh: no longer let through once not allowed" || pass

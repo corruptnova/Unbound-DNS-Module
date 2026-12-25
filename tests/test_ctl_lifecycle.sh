@@ -109,8 +109,8 @@ our_rules() {
         echo "== $_c"; cat "$STUB_STATE/$_c" 2>/dev/null
     done
 }
-rapply() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/apps.sh"; . "$MOD/lib/login.sh"; . "$MOD/lib/redirect.sh"; redirect_apply ) >/dev/null 2>&1; }
-rremove() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/apps.sh"; . "$MOD/lib/login.sh"; . "$MOD/lib/redirect.sh"; redirect_remove ) >/dev/null 2>&1; }
+rapply() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/apps.sh"; . "$MOD/lib/login.sh"; . "$MOD/lib/redirect.sh"; . "$MOD/lib/hotspot.sh"; redirect_apply ) >/dev/null 2>&1; }
+rremove() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/apps.sh"; . "$MOD/lib/login.sh"; . "$MOD/lib/redirect.sh"; . "$MOD/lib/hotspot.sh"; redirect_remove ) >/dev/null 2>&1; }
 rapply                                      # built afresh: the rules as they should be
 _want="$(our_rules)"
 # Rules of an older version, other ones, with their jumps in place.
@@ -221,6 +221,14 @@ new_log_has "install: the new version took over without a reboot" && pass \
 # Update: the running (old) supervisor stops, a new one starts, one only.
 # Falling back on, nothing is kept: no marker, as before there was one.
 old="$(dpid)"
+# An update that waits for a reboot: until then the old version runs on, and its
+# Unbound reads its files again at each list update. New ones could end it (a
+# port it has not open) or have it refuse apps: the install leaves them alone.
+cp -R "$MOD" "$TMP/next"; echo "# the next version" >> "$TMP/next/conf/unbound.conf"
+read_files() { ( cd "$D" && stat -c '%n %i' unbound.conf runtime.conf options.conf ); }
+_rf="$(read_files)"
+UNBOUND_MODDIR="$TMP/next" sh "$TMP/next/ctl.sh" setup >/dev/null 2>&1 && pass || fail "update for later: set-up"
+assert_eq "update for later: what the running Unbound reads stays" "$_rf" "$(read_files)"
 rm -f "$TMP/takeover.done"
 { ctl takeover >/dev/null 2>&1; : > "$TMP/takeover.done"; } & _tkp=$!
 _seen=0; _i=0
@@ -237,6 +245,7 @@ wait_for 30 new_dpid "$old" && pass || fail "takeover: update: a new supervisor"
 wait_for 5 eval '! [ -d "/proc/$old" ] || grep -q "^[^(]*([^)]*) Z " "/proc/$old/stat"' && pass \
     || fail "takeover: update: the old supervisor is gone"
 wait_for 10 jump_present && pass || fail "takeover: update: redirect back on"
+[ "$(read_files)" != "$_rf" ] && pass || fail "takeover: update: the new supervisor wrote its own"
 assert_eq "takeover: update: one supervisor" 1 "$(supervisors)"
 assert_contains "takeover: update: status" '"redirect_active":true' "$(ctl status)"
 
@@ -327,13 +336,13 @@ fi
 
 # --- without inotifyd, disabling is still noticed within the 10 s fallback ---
 touch "$STUB_STATE/no-inotifyd"
+log_mark="$(wc -l < "$D/log/module.log")"
 UNBOUND_POLL=60 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present
-sleep 1
+wait_for 10 new_log_has "checking for disable every 10 s" && pass || fail "fallback logged: $(tail -n 5 "$D/log/module.log")"
 touch "$MOD/disable"
 wait_for 14 daemon_gone && pass || fail "disable noticed within the fallback interval"
 assert_eq "module list: the description as installed once disabled (no inotifyd)" "$BASE" "$(desc)"
-assert_contains "fallback logged" "checking for disable every 10 s" "$(cat "$D/log/module.log")"
 rm -f "$MOD/disable" "$STUB_STATE/no-inotifyd"
 
 done_testing

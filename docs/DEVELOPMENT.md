@@ -20,7 +20,9 @@ What goes into the zip:
   user owns without following links, empties folders by file descriptor,
   and sends the health check's DNS probe;
 - **approute** (`src/approute.c`), a small helper that sets the routing
-  rules for "Apps without blocking" and the Wi-Fi login app.
+  rules for "Apps without blocking" and the Wi-Fi login app;
+- **localnet** (`src/localnet.c`), a small helper that gives Unbound's user
+  Android 17's permission for local networks.
 
 Every source tarball must carry a good release signature from its project's
 key in `keys/` (see `keys/README.md`) and match the sha256 pinned in
@@ -34,6 +36,7 @@ sh tests/run.sh test_ctl_cache.sh            # only the files named
 sh tests/run.sh --except test_ctl.sh         # all but the files named
 sh tests/run.sh -j 4                         # 4 files at once (CI runs one at a time)
 node tests/webui/webui.test.cjs  # the WebUI, in Chromium (Playwright)
+node tests/webui/part-home.cjs light         # one part of it, light or dark
 ```
 
 - `tests/test_ctl*.sh` (about 20 minutes in all; the files can run at the
@@ -49,11 +52,16 @@ node tests/webui/webui.test.cjs  # the WebUI, in Chromium (Playwright)
   `test_ctl_daemon.sh` runs the supervisor under busybox ash, as on the
   phone; `UNBOUND_TEST_BUSYBOX` names another busybox for it (a busybox
   1.38 build, say).
+- `tests/webui/part-*.cjs` click through the pages against the real `ctl.sh`
+  and those fakes, each in both colour schemes with a phone and a browser of
+  its own (`harness.cjs`); `webui.test.cjs` runs them side by side, and
+  `--screenshots DIR` keeps a picture of every page.
 - `tests/test_unbound_live.sh` runs the shipped config with the build
   host's real Unbound (CI's is older than the bundled one).
 - `tests/test_cacheage.sh` checks the cache ageing on Unbound's dump format.
-- `tests/emulator/smoke.sh` runs the built zip on an Android emulator in CI
-  with the bundled Unbound.
+- `tests/emulator/smoke.sh` runs the built zip with the bundled Unbound on
+  Android emulators in CI: Android 14, and Android 17 for its packet filter
+  ("Local networks on Android 17", below).
 - CI also runs shellcheck; see `.github/workflows/build.yml` for the exact
   command. It runs the tests in two jobs at once: part 1 the files in
   `PART1` (with shellcheck and the WebUI test), part 2 every other file,
@@ -155,26 +163,25 @@ unanswered). So:
 - Apps without blocking and the Wi-Fi login app: their lookups could not be
   told from others' (they come from the same address), so they fail at once
   (rules to `fe80::/10`, port 53, for each of their uids, only while IPv6 is
-  redirected), and Android asks the next server. A port of Unbound's own with their view would not do: a reload
-  with an `interface-view` for a port that is not open yet ends Unbound, and
-  an `access-control` that matches, as ours does, goes before it.
+  redirected), and Android asks the next server.
 - A socket that is not connected (`sendto`) still gets no answer from there.
   Android's resolver connects its sockets.
 
 **Apps' own encrypted DNS.** DNS-over-HTTPS runs on port 443 like any web
 traffic, so it is caught by the server's name: with `BLOCK_DOH=1` (the
-default) `doh_zones` in `settings.sh` writes an `always_nxdomain` zone into
-`options.conf` for each name in `conf/doh.list` (and all under it),
-whatever "blocked names answer" says: Firefox turns its default DoH off only
+default) `doh_zones` in `settings.sh` writes an `always_nxdomain` zone for
+each name in `conf/doh.list` (and all under it) into `options.conf`, in the
+view `phone`, which only port 5335 has (hotspot devices, below, keep their
+encrypted DNS), whatever "blocked names answer" says: Firefox turns its default DoH off only
 on "no such domain" for `use-application-dns.net`. Browsers in automatic
 mode then fall back to the phone's DNS. `options.conf` is rewritten at
 every start and settings change, so an update has the zones at its first
 start and the switch is an ordinary settings reload; the blocklist count
 stays the lists'. The allowlist wins: a listed name it covers is left out,
-a name it allows under a listed one gets a `transparent` zone, and an
-allowlist change rewrites `options.conf` before its reload. A name a list
-blocks too loads with a warning ("duplicate local-zone"), the list's line,
-read later, winning. Apps that reach a server by its address still get
+a name it allows under a listed one gets a `transparent` zone. The view
+answers before the lists do, so a name you block under such an allowed one is
+in it as well, and a change to either list rewrites `options.conf` before its
+reload. Apps that reach a server by its address still get
 past (names only, the owner's choice).
 
 **Apps without blocking** (`lib/apps.sh`, `src/approute.c`). Android's
@@ -221,6 +228,80 @@ them.
 
 `test_apps_kernel.sh` checks all this on a real kernel, in a network
 namespace, with sockets opened and handed over as netd does.
+
+**Hotspot devices** (`lib/hotspot.sh`; `HOTSPOT=1`, the default). Android
+tells these devices to ask the phone, where its own DNS server (dnsmasq, uid
+1052) forwards to the network's: lookups from the phone, which the redirect
+takes. For devices with a DNS server of their own, and so that all of them
+get the same answers, port 53 of what comes in by the hotspot's interfaces
+goes to Unbound itself, on a second port, 5339. It has the lists, but not the
+view `phone`, so these devices' own encrypted DNS works. dnsmasq's lookups are redirected to 5339 too, so a device
+that comes before the rules, or a kernel without them, is still filtered.
+
+- The interfaces: those with a routing rule of Android's for tethering
+  (`iif`, priority 21000; 18000 up to Android 11), while
+  `/proc/sys/net/ipv4/ip_forward` is 1. inotifyd watches that file, which
+  Android writes as a hotspot starts and ends, and wakes the supervisor;
+  after a change it looks again every 2 s, five times.
+- Unbound listens on loopback only. IPv4: nat PREROUTING sends the lookup to
+  127.0.0.1:5339, and the interface gets `route_localnet`, without which the
+  kernel drops it. That would let a device talk to everything on the phone's
+  127.0.0.1, so mangle PREROUTING first drops what it sends to or from
+  127.0.0.0/8 itself; no mangle table, no IPv4 rules. IPv6: to [::1]:5339,
+  by the interface's `local ::1` route (`redirect_linklocal`, above).
+- Unbound's answers leave from 127.0.0.1 and ::1, and a VPN on the phone
+  takes what the phone's own sockets send. Routing rules (priority 5339)
+  send what comes from these addresses to the tables Android has for the
+  hotspot's networks, read from its own rules for what leaves by these
+  interfaces (`oif`): 97, "local_network", and since Android 17 one of each
+  interface's own (97 is empty there).
+- Since Android 13 its firewall drops what leaves the phone from ::1
+  (`fw_OUTPUT`), and an answer gets the address the device asked only after
+  the firewall. ip6tables filter OUTPUT first lets those answers out (from
+  port 5339, `--ctstate DNAT`); where that rule cannot be had, no IPv6 rules.
+- Android forwards IPv6 in tc, before the firewall (priority 2). A tc rule of
+  priority 1 has port 53 leave that path. IPv4 needs none: Android adds an
+  IPv4 flow only once it was forwarded, and these are not.
+- All of it goes before the redirect goes, and `route_localnet` back to 0
+  where we set it. With `HOTSPOT=0` dnsmasq is let past instead.
+- Unbound's ports refuse nobody by address (`interface-action`, an
+  `access-control` for loopback only): what reaches them came through these
+  rules. An `access-control` for everyone would go before the port's view.
+
+`test_hotspot_kernel.sh` (a real kernel: a device in a network of its own,
+Android's routing rules of either kind, its firewall rule for ::1, a VPN, the
+fast path) and `test_ctl_hotspot.sh` (the
+supervisor) test it.
+
+**Local networks on Android 17** (`lib/localnet.sh`, `src/localnet.c`). Its
+packet filter (`bpf/progs/netd.c`, `is_local_network_access_blocked`) lets a
+socket exchange packets with a local network, the Wi-Fi's or a hotspot's,
+only if its user is root or `system` or holds ACCESS_LOCAL_NETWORK. Android
+16 let every user below 10000 through. The DNS servers a network announces
+stay open to everyone, on ports 53 and 853 (`addLocalDnsesToBpfMap` in
+ConnectivityService), so local names and the fallback work without it. But
+Unbound's user, 3003, holds nothing: without more, it can't ask a custom DNS
+server at home that the network doesn't announce, and hotspot devices'
+lookups over TCP hang. UDP ones work, as root opened that socket; a TCP
+connection belongs to whoever accepted it.
+
+- Who holds what is in a BPF table,
+  `/sys/fs/bpf/netd_shared/map_netd_uid_permission_chunk_map`: blocks of 1152
+  users, 7 bits each, 9 users in a 64-bit word. `localnet allow 3003` sets
+  the one bit, and only in a table it knows: the sizes fit, and root,
+  `system`, `dns` and `dns_tether` hold the permission there while `nobody`
+  doesn't, as in Android's own list. Else it leaves the table alone, and the
+  log and `ctl.sh diag` say so.
+- Android fills the table as it starts, after the supervisor does, and empties
+  and fills it again should its system process restart. So the supervisor asks
+  on every pass until Android is up, then at maintenance. An Android without
+  the table is asked once.
+- Taken back when the supervisor stops; a reboot forgets it anyway.
+- Only 3003 gets it. List downloads run as `nobody`, which other programs may
+  use too, so a list on a server at home doesn't download on Android 17.
+
+`test_localnet_kernel.sh` (a real table, with a Pixel 10's content),
+`test_ctl_localnet.sh` (the supervisor) and the emulator on Android 17 test it.
 
 **Wi-Fi login pages** (`lib/login.sh`, `src/approute.c`). Often only the
 Wi-Fi's own DNS server knows the page to sign in on, so the login app's
@@ -349,8 +430,23 @@ To check a network by hand, as root (exit 35 means the name was cut off):
 --connect-to dns.quad9.net:853:9.9.9.9:853 https://dns.quad9.net:853/`,
 then the same with `example.com` as the name.
 
-**Network card.** `ctl.sh network` gives the WebUI's Network card
-everything as JSON, including its one collapsed line (`summary`), from
+**WebUI.** One page, `module/webroot/index.html`: every tab and every page of
+one is a `section` in it, and `nav.js` shows the one named after `#`
+(`settings/dns`). The history holds Home, a tab and a page of it at most, so
+Back goes up, not through every tab looked at. Each tab has a script of its
+own in a function scope (`file://` loads no ES modules, and there is no build
+step). In `common.js`, `live` has one reader per kind of state (`status`,
+`network`, `blocked`, `lists`, `settings`): each is a root command, so it
+says on which pages it is needed and how often, and is read only there, one
+at a time; the tabs draw from it (`live.status.draw(fn)`). `act()` runs what
+applies at once, in turn, and reads anew afterwards. Settings with an Apply
+button are one form over several pages (`settings.js`); when the settings are
+read anew, only fields without a change of their own follow. A new setting
+needs one control with its key as `name`: under `#settings-form`, with the
+key in `KEYS`, or elsewhere with `setNow()` (a test counts them).
+
+**Network page.** `ctl.sh network` gives the WebUI's Home and "This network"
+everything as JSON, including the one line on Home (`summary`), from
 `dumpsys connectivity` (`netdns_read` also reads the default network's
 transports and capabilities), run/netdns and run/bypass, module.log and
 the last check. `ctl.sh netcheck` (`lib/netcheck.sh`) checks the
@@ -361,7 +457,7 @@ when that fails or Hide server name is on, without it. With no bundle the
 name is still sent but no certificate checked (`ca=0`, `"certs":false`,
 said in the verdict's text). Plus the phone's clock against the Date header of
 https://1.1.1.1/. It writes run/netcheck with the network id, and the
-card ignores a check from another network. The supervisor starts it in
+page ignores a check from another network. The supervisor starts it in
 the background whenever the "cannot resolve" message changes with an
 encrypted resolver. Tests: `tests/test_netcheck.sh` (fake curl answers
 per host from `$STUB_STATE/tls/HOST`).

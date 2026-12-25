@@ -11,7 +11,7 @@ LOCAL_FIXED="lan. home.arpa. internal. home. localdomain."
 # DNS-over-HTTPS servers' names (BLOCK_DOH): see doh_zones.
 DOH_LIST="$MODDIR/conf/doh.list"
 
-SETTING_KEYS="RESOLVER CACHE_SIZE CACHE_MIN_TTL CACHE_MAX_TTL PREFETCH SERVE_EXPIRED CACHE_KEEP THREADS DNSSEC DNSSEC_PERMISSIVE QNAME_MIN REBIND_PROTECT UPSTREAM_IPV6 BLOCK_ANSWER LOG_LEVEL NETWORK_FALLBACK NOTIFY LOG_BLOCKED LOCAL_NAMES HIDE_SNI BLOCK_DOH"
+SETTING_KEYS="RESOLVER CACHE_SIZE CACHE_MIN_TTL CACHE_MAX_TTL PREFETCH SERVE_EXPIRED CACHE_KEEP THREADS DNSSEC DNSSEC_PERMISSIVE QNAME_MIN REBIND_PROTECT UPSTREAM_IPV6 BLOCK_ANSWER LOG_LEVEL NETWORK_FALLBACK NOTIFY LOG_BLOCKED LOCAL_NAMES HIDE_SNI BLOCK_DOH HOTSPOT"
 
 setting_default() {
     case "$1" in
@@ -19,7 +19,7 @@ setting_default() {
         CACHE_SIZE) echo medium ;;
         CACHE_MIN_TTL) echo 0 ;;
         CACHE_MAX_TTL) echo 86400 ;;
-        PREFETCH|SERVE_EXPIRED|CACHE_KEEP|DNSSEC|QNAME_MIN|UPSTREAM_IPV6|NETWORK_FALLBACK|NOTIFY|LOCAL_NAMES|BLOCK_DOH) echo 1 ;;
+        PREFETCH|SERVE_EXPIRED|CACHE_KEEP|DNSSEC|QNAME_MIN|UPSTREAM_IPV6|NETWORK_FALLBACK|NOTIFY|LOCAL_NAMES|BLOCK_DOH|HOTSPOT) echo 1 ;;
         DNSSEC_PERMISSIVE|REBIND_PROTECT|LOG_BLOCKED|HIDE_SNI) echo 0 ;;
         THREADS) echo 1 ;;
         BLOCK_ANSWER) echo nxdomain ;;
@@ -51,7 +51,7 @@ setting_valid() {
         CACHE_SIZE) case "$2" in small|medium|large) return 0 ;; esac ;;
         CACHE_MIN_TTL) num_in "$2" 0 3600 && return 0 ;;
         CACHE_MAX_TTL) num_in "$2" 60 604800 && return 0 ;;
-        PREFETCH|SERVE_EXPIRED|CACHE_KEEP|DNSSEC|DNSSEC_PERMISSIVE|QNAME_MIN|REBIND_PROTECT|UPSTREAM_IPV6|NETWORK_FALLBACK|NOTIFY|LOG_BLOCKED|LOCAL_NAMES|HIDE_SNI|BLOCK_DOH)
+        PREFETCH|SERVE_EXPIRED|CACHE_KEEP|DNSSEC|DNSSEC_PERMISSIVE|QNAME_MIN|REBIND_PROTECT|UPSTREAM_IPV6|NETWORK_FALLBACK|NOTIFY|LOG_BLOCKED|LOCAL_NAMES|HIDE_SNI|BLOCK_DOH|HOTSPOT)
             case "$2" in 0|1) return 0 ;; esac ;;
         THREADS) num_in "$2" 1 4 && return 0 ;;
         BLOCK_ANSWER) case "$2" in nxdomain|null) return 0 ;; esac ;;
@@ -129,11 +129,15 @@ install_ca_bundle() {
 # browsers and apps fall back to Unbound (Firefox needs that answer, not
 # 0.0.0.0, for its signal name). The allowlist wins: a listed name it covers
 # (the name or a parent) is left out, and a name it allows under a listed
-# one is let through.
+# one is let through. For the phone alone, not hotspot devices: they go into
+# the view "phone". There the lists only answer for names no zone of the view
+# covers: so a name you block under one let through is among these too.
 doh_zones() {
     [ "$(opt BLOCK_DOH)" = 1 ] && [ -f "$DOH_LIST" ] || return 0
     _dz_allow="$ALLOW"; [ -f "$_dz_allow" ] || _dz_allow=/dev/null
-    LC_ALL=C awk '
+    _dz_own="$OWN_BLOCK"; [ -f "$_dz_own" ] || _dz_own=/dev/null
+    _dz_t=always_nxdomain; [ "$(opt BLOCK_ANSWER)" = null ] && _dz_t=always_null
+    LC_ALL=C awk -v own_type="$_dz_t" '
         function covered(n,    p) {
             for (p = n; p != ""; p = (index(p, ".") ? substr(p, index(p, ".") + 1) : ""))
                 if (p in allow) return 1
@@ -142,14 +146,18 @@ doh_zones() {
         { sub(/#.*/, ""); gsub(/[ \t\r]/, ""); $0 = tolower($0); sub(/\.$/, "") }
         $0 == "" { next }
         FILENAME == ARGV[1] { allow[$0] = 1; next }
+        FILENAME == ARGV[2] { own[$0] = 1; next }
         !covered($0) { print "local-zone: \"" $0 ".\" always_nxdomain"; blocked[$0] = 1 }
         END {
             for (a in allow)
                 for (p = a; index(p, "."); ) {
                     p = substr(p, index(p, ".") + 1)
-                    if (p in blocked) { print "local-zone: \"" a ".\" transparent"; break }
+                    if (p in blocked) { print "local-zone: \"" a ".\" transparent"; through[a] = 1; break }
                 }
-        }' "$_dz_allow" "$DOH_LIST"
+            for (o in own)
+                for (p = o; p != ""; p = (index(p, ".") ? substr(p, index(p, ".") + 1) : ""))
+                    if (p in through) { if (!(o in through)) print "local-zone: \"" o ".\" " own_type; break }
+        }' "$_dz_allow" "$_dz_own" "$DOH_LIST"
 }
 
 write_options_conf() {
@@ -203,7 +211,6 @@ write_options_conf() {
         # forwarded, they get no answer anyway), also when custom.conf sets
         # private-address itself (without any, these lines do nothing).
         for _wo_pd in $LOCAL_FIXED; do echo "    private-domain: \"${_wo_pd%.}\""; done
-        doh_zones | sed 's/^/    /'
         if [ -s "$CA_IN_CHROOT" ]; then
             echo "    tls-cert-bundle: \"$CA_IN_CHROOT\""
         fi
@@ -220,6 +227,11 @@ write_options_conf() {
             echo "    forward-tls-upstream: yes"
             configured_forwarders | while read -r _f; do echo "    forward-addr: $_f"; done
         fi
+        # What the phone's own port has more than hotspot devices' (runtime.conf).
+        echo "view:"
+        echo '    name: "phone"'
+        echo "    view-first: yes"
+        doh_zones | sed 's/^/    /'
     } > "$OPTIONS_CONF.tmp.$$" && mv -f "$OPTIONS_CONF.tmp.$$" "$OPTIONS_CONF"
     chown 0:"$UB_UID" "$OPTIONS_CONF" 2>/dev/null
     chmod 0640 "$OPTIONS_CONF"

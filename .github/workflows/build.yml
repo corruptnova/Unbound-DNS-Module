@@ -171,10 +171,22 @@ jobs:
           name: module
           path: dist/
 
+  # On two Androids: 14, and 17, whose packet filter lets only those onto a
+  # local network that hold a permission.
   emulator:
+    name: emulator (Android ${{ matrix.android }})
     needs: package
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - android: 14
+            api: '34'
+          - android: 17
+            api: '37.2'
+            ram: 4096M
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
@@ -193,12 +205,13 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq busybox-static >/dev/null
           file /bin/busybox
-      - name: Smoke test on Android 14 (x86_64)
+      - name: Smoke test on Android ${{ matrix.android }} (x86_64)
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d  # v2.38.0
         with:
-          api-level: 34
+          api-level: ${{ matrix.api }}
           target: google_apis
           arch: x86_64
+          ram-size: ${{ matrix.ram }}
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot-save -dns-server 8.8.8.8,1.1.1.1
           script: bash tests/emulator/smoke.sh "$(ls dist/unbound-dns-*.zip)"

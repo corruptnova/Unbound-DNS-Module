@@ -1,0 +1,177 @@
+// Home and This network: the states, the warnings, the network's line and
+// details, the encrypted DNS check.
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+
+require('./harness.cjs')(async (t) => {
+  const { page, check } = t;
+  const status = (text, timeout = 20000) => t.is('#status-text', text, timeout);
+  const line = (text, timeout = 20000) => t.is('#net-line', text, timeout);
+  const lineEnds = (text, timeout = 6000) => t.until((x) => document.getElementById('net-line').textContent.endsWith(x), text, timeout);
+  const network = async () => { await t.tab('home'); await page.click('#net-link'); await t.idle(); };
+  const killUnbound = () => process.kill(Number(t.file('run/unbound.pid')));
+
+  check('status: the good state names the resolver', (await t.text('#status-sub')) === 'Recursive (on this phone)', await t.text('#status-sub'));
+  check('status: the switch is on', await page.isChecked('#redirect-switch'));
+  check('numbers: Blocked reads Off while recording is off', (await t.text('#num-blocked')) === 'Off');
+  check('recently blocked: not while recording is off', await page.isHidden('#recent'));
+  if (t.scheme === 'dark') return; // the rest is about the module's states: once
+
+  // Redirect off and on.
+  await page.click('label.switch:has(#redirect-switch)');
+  check('redirect turned off', await status('Redirect off') && !(await page.isChecked('#redirect-switch')));
+  await page.click('label.switch:has(#redirect-switch)');
+  check('redirect turned back on', await status('Protecting all DNS') && await page.isChecked('#redirect-switch'));
+
+  // The three latest blocked names, once recording is on.
+  await t.ctl('settings-apply', 'LOG_BLOCKED=1');
+  const blk = (n) => `Dec 07 12:04:${10 + n} unbound[4242:0] info: name${n}.example.net. always_nxdomain 127.0.0.1@41234 name${n}.example.net. A IN\n`;
+  fs.appendFileSync(path.join(t.data, 'log/unbound.log'), [1, 2, 3, 4].map(blk).join(''));
+  check('recently blocked: the three latest', await t.has('#recent-list', 'name4.example.net')
+    && (await page.locator('#recent-list li').count()) === 3 && !(await t.text('#recent-list')).includes('name1.'), await t.text('#recent-list'));
+  check('numbers: Blocked counts while recording', await t.is('#num-blocked', '4'), await t.text('#num-blocked'));
+  await page.click('#recent .action-row');
+  check('recently blocked: "See all" opens Activity', await t.is('h1', 'Activity') && await t.has('#blocked-list', 'name1.example.net'));
+  await t.tab('home');
+  await t.ctl('settings-apply', 'LOG_BLOCKED=0');
+  check('recently blocked: gone with recording off', await t.until(() => document.getElementById('recent').hidden) && await t.is('#num-blocked', 'Off'));
+
+  // The network: one line on Home, the details on its page.
+  check('network: one line when all is well', await line('Wi-Fi · all good') && await page.isVisible('#net-dot.ok'), await t.text('#net-line'));
+  check('network: what Unbound asks, on Home', (await t.text('#net-asks')).includes('Recursive'), await t.text('#net-asks'));
+  await network();
+  check('network page: what Unbound asks', await t.has('#net-kv', 'Unbound asks') && (await t.text('#net-kv')).includes('Recursive'), await t.text('#net-kv'));
+  check('network page: recent events', (await page.locator('#net-events li').count()) > 0);
+  check('network page: no encrypted check with Recursive', await page.isHidden('#net-check'));
+  await t.shot('network');
+  // An encrypted resolver on a network that cuts it by the server's name: the
+  // check says so, and offers Hide server name.
+  await t.ctl('settings-apply', 'RESOLVER=quad9');
+  fs.mkdirSync(path.join(t.STATE, 'tls'), { recursive: true });
+  t.setState('tls/dns.quad9.net', 'cut\n');
+  await network();
+  await page.click('#net-check-btn');
+  check('check: says what cuts it', await t.has('#net-verdict', "by the server's name", 20000), await t.text('#net-verdict'));
+  check('check: cut with the name', (await t.text('#net-checks')).includes("With the server's name: cut off"));
+  check('check: works without it', (await t.text('#net-checks')).includes('Without the name: works'));
+  check('check: the fix offered', await page.isVisible('#net-fix-btn'));
+  check('check: says it contacts 1.1.1.1', (await t.text('#net-check')).includes('also contacts 1.1.1.1 (Cloudflare) to read the time'));
+  await t.shot('network-check-sni', '#net-check');
+  await page.click('#net-fix-btn');
+  check('fix: works', await t.has('#net-verdict', 'gets through', 30000), await t.text('#net-verdict'));
+  check('fix: Hide server name turned on', t.file('settings.conf').includes('HIDE_SNI=1'));
+  check('fix: no longer offered', await page.isHidden('#net-fix-btn'));
+  await t.tab('settings'); await page.click('a[href="#settings/dns"]');
+  check('fix: Settings shows it', await t.until(() => document.querySelector('[name=HIDE_SNI]').checked) && await page.isHidden('#apply-bar'));
+  t.dropState('tls');
+  await t.ctl('settings-apply', 'RESOLVER=recursive', 'HIDE_SNI=0');
+  // A flood of forged replies made Unbound empty its cache.
+  fs.writeFileSync(path.join(t.data, 'run/unwanted.last'), `${Math.floor(Date.now() / 1000) - 60}\n`);
+  await network();
+  check('poisoning attempt: explained', await t.has('#net-notes', 'emptied the cache') && (await t.text('#net-notes')).includes('poison'));
+  await t.tab('home');
+  check('poisoning attempt: in the line', (await t.text('#net-line')).includes('possible cache poisoning attempt'), await t.text('#net-line'));
+  fs.rmSync(path.join(t.data, 'run/unwanted.last'));
+
+  // Unbound runs but cannot resolve on this network (most lookups fail and so
+  // does its probe): the redirect is held off, and Home says why until
+  // Unbound resolves again.
+  t.setState('probe', 'none\n');
+  t.setState('ub.miss', '50\n');
+  t.setState('ub.servfail', '50\n');
+  check('held off: status', await status('Not blocking'), await t.text('#status-text'));
+  check('held off shown in the status card', (await t.text('#status-sub')).includes('cannot resolve names on this network'));
+  check('held off: red dot', await page.isVisible('#status-dot.bad'));
+  await t.shot('cannot-resolve');
+  // The network's DNS servers appear (the supervisor looks within a pass):
+  // Unbound forwards to them and keeps blocking.
+  t.setState('dns-servers', ' /10.0.2.3 ');
+  check('network DNS fallback: status', await status('Network DNS fallback'), await t.text('#status-text'));
+  check('network DNS fallback: amber dot', await page.isVisible('#status-dot.warn'));
+  check('network DNS fallback: says blocking still works', (await t.text('#status-sub')).includes('Blocking still works'));
+  check('network: the fallback in its line', await t.until(() => document.getElementById('net-line').textContent.startsWith("Wi-Fi · network's DNS"), null, 25000)
+    && await page.isVisible('#net-dot.warn'), await t.text('#net-line'));
+  await t.shot('network-dns-fallback');
+  // Unbound resolves again; leaving that network is looked at at once.
+  t.setState('probe', '3\n');
+  t.dropState('dns-servers');
+  check('protecting again once Unbound resolves', await t.protecting(20000));
+
+  // The network's line follows the status at once, not at its own slower
+  // poll: Unbound stopping and starting (a hot install's takeover).
+  await line('Wi-Fi · all good');
+  await t.ctl('stop');
+  check('stopped: status', await status('Not running', 15000));
+  check('network: follows Unbound stopping', await lineEnds('Unbound is not running'), await t.text('#net-line'));
+  await t.ctl('start');
+  await t.protecting(20000);
+  check('network: follows Unbound starting', await line('Wi-Fi · all good', 6000), await t.text('#net-line'));
+
+  // Falling back off and Unbound down: the redirect stays, so Home says DNS
+  // is blocked (not that apps use the network's DNS). On a kernel without
+  // IPv6 NAT (the fake's ip6tables.nonat, from a fresh start) the module
+  // rejects IPv6 DNS instead: run/redirect.v6 says "blocked", written by the
+  // module, and the IPv6 tile shows it.
+  await t.ctl('stop');
+  await status('Not running', 15000);
+  t.setState('ip6tables.nonat', '');
+  await t.ctl('start');
+  await t.protecting(20000);
+  await t.ctl('settings-apply', 'NETWORK_FALLBACK=0');
+  t.setState('start-fails', '1000\n');
+  killUnbound();
+  check('fail closed: status says DNS is blocked', await status('DNS blocked'), await t.text('#status-text'));
+  check('fail closed: sub text', (await t.text('#status-sub')).includes("falling back to the network's DNS is off"), await t.text('#status-sub'));
+  check('fail closed: red dot', await page.isVisible('#status-dot.bad'));
+  check('fail closed: a notice says why IPv6 DNS is blocked', await t.has('#warnings', 'so IPv6 DNS is blocked'), await t.text('#warnings'));
+  check('fail closed: the network\'s line says DNS is blocked', await lineEnds('DNS blocked: Unbound is not running'), await t.text('#net-line'));
+  await t.shot('dns-blocked');
+  if (t.SHOTS) {
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await t.shot('dns-blocked-in-dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+  }
+  await network();
+  check('fail closed: This network says DNS is blocked', await t.has('#net-kv', 'DNS is blocked until Unbound runs'), await t.text('#net-kv'));
+  await t.tab('home'); await page.click('.nums a >> nth=0');
+  check('fail closed: IPv6 tile reads Blocked', await t.until(() => /IPv6 DNS\s*Blocked/.test(document.getElementById('stats').textContent)),
+    `${await t.text('#stats')} ${t.file('run/redirect.v6')}`);
+  await t.tab('home');
+  // A start with falling back still off: the redirect is there before Unbound
+  // answers, so lookups fail meanwhile. Not "Protecting".
+  t.dropState('start-fails');
+  t.setState('start-delay', '10\n');
+  await t.ctl('restart');
+  check('fail closed: a start says so, not "Protecting all DNS"', await status('Starting', 8000), await t.text('#status-text'));
+  check('fail closed: a start: lookups fail until it answers', (await t.text('#status-sub')).includes('lookups fail until it answers'), await t.text('#status-sub'));
+  check('fail closed: a start: the network\'s line', await lineEnds('DNS blocked: Unbound is starting'), await t.text('#net-line'));
+  check('fail closed: protecting once Unbound answers', await t.protecting(30000));
+  t.dropState('start-delay');
+  await t.ctl('settings-apply', 'NETWORK_FALLBACK=1');
+  t.dropState('ip6tables.nonat');
+  // Home already says "Protecting all DNS": wait for the restarted Unbound
+  // itself (a new pid), then for Home.
+  const pid = () => t.file('run/unbound.pid').trim();
+  const before = pid();
+  await t.ctl('restart');
+  for (let n = 0; n < 400 && ['', before].includes(pid()); n++) await page.waitForTimeout(100);
+  check('fail closed: protecting again after restoring', await t.protecting() && !['', before].includes(pid()), pid());
+
+  // Falling back on, Unbound down and its redirect still there (until the
+  // supervisor's next pass, or left by a supervisor that died): Home says what
+  // it always did, not that DNS is blocked.
+  t.setState('start-fails', '1000\n');
+  killUnbound();
+  t.statusPatch = { redirect_active: true };
+  check('falling back on, redirect left: not "DNS blocked"', await status('Starting… / not running'), await t.text('#status-text'));
+  check('falling back on, redirect left: apps use the network\'s DNS', (await t.text('#status-sub')).includes('Apps use the network\'s DNS while Unbound is down.'), await t.text('#status-sub'));
+  await network();
+  check('falling back on, redirect left: This network as before', await t.has('#net-kv', 'nothing: Unbound is not running'), await t.text('#net-kv'));
+  t.statusPatch = null;
+  t.dropState('start-fails');
+  await t.ctl('restart');
+  await t.tab('home');
+  check('falling back on: protecting again', await t.protecting());
+});

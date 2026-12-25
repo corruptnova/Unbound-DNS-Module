@@ -220,10 +220,11 @@ build_curl() {
     )
 }
 
-# The module's own small helpers: dropexec (drops root's rights) and approute
-# (the routing rules of apps left out of the blocking).
+# The module's own small helpers: dropexec (drops root's rights), approute
+# (the routing rules of apps left out of the blocking) and localnet (Android
+# 17's permission for local networks).
 build_helpers() {
-    for _h in dropexec approute; do
+    for _h in dropexec approute localnet; do
         log "[$ABI] building $_h"
         # shellcheck disable=SC2086  # flag lists
         "$CC" $CFLAGS -Wall -Wextra -Werror $LDFLAGS -o "$OUT/$_h" "$ROOT_DIR/src/$_h.c"
@@ -244,7 +245,7 @@ build_abi() {
     build_curl
     build_helpers
     "$STRIP" --strip-unneeded "$OUT/unbound" "$OUT/unbound-control" "$OUT/unbound-anchor" "$OUT/curl" \
-        "$OUT/dropexec" "$OUT/approute"
+        "$OUT/dropexec" "$OUT/approute" "$OUT/localnet"
     mkdir -p "$OUT/licenses"
     cp "$BUILD/src/unbound/LICENSE" "$OUT/licenses/unbound.txt"
     cp "$BUILD/src/openssl/LICENSE.txt" "$OUT/licenses/openssl.txt"
@@ -260,7 +261,7 @@ build_abi() {
         echo "ndk=$NDK_VERSION api=$ANDROID_API"
         echo "unbound=$UNBOUND_VERSION openssl=$OPENSSL_VERSION expat=$EXPAT_VERSION libevent=$LIBEVENT_VERSION curl=$CURL_VERSION"
     } > "$OUT/BUILDINFO"
-    log "[$ABI] done: $(cd "$OUT" && du -ch unbound unbound-control unbound-anchor curl dropexec approute | tail -1)"
+    log "[$ABI] done: $(cd "$OUT" && du -ch unbound unbound-control unbound-anchor curl dropexec approute localnet | tail -1)"
 }
 
 [ $# -eq 1 ] || die "usage: $0 <arm64-v8a|armeabi-v7a|x86_64|all>"

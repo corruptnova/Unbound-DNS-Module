@@ -9,6 +9,20 @@ for f in unbound.conf control.conf custom.conf runtime.conf blocklist.conf var/r
     [ -f "$D/$f" ] && pass || fail "setup created $f"
 done
 assert_contains "runtime has ::1" "interface: ::1@5335" "$(cat "$D/runtime.conf")"
+# Hotspot devices' port, with the lists alone; the phone's own also has the
+# zones for encrypted DNS servers (view "phone"). By port, as either may be
+# asked from any address: no line that allows every address, which would win.
+_r="$(cat "$D/runtime.conf")"
+for _l in "interface: 127.0.0.1@5339" "interface: ::1@5339" \
+        "interface-action: 127.0.0.1@5335 allow" "interface-view: 127.0.0.1@5335 phone" \
+        "interface-action: ::1@5335 allow" "interface-view: ::1@5335 phone" \
+        "interface-action: 127.0.0.1@5339 allow" "interface-action: ::1@5339 allow" \
+        "access-control: 127.0.0.0/8 allow" "access-control-view: 127.0.0.0/8 phone"; do
+    grep -qxF "    $_l" "$D/runtime.conf" && pass || fail "runtime: $_l"
+done
+assert_not_contains "runtime: no view on the hotspot's port" "@5339 phone" "$_r"
+grep -Eq '^ *access-control: .*/0 ' "$D/runtime.conf" "$D/unbound.conf" && fail "config: no line for every address" || pass
+grep -qxF '    name: "phone"' "$D/options.conf" && pass || fail "options: the phone's view"
 for _a in 127.53.53.7/32 ::1/128; do
     for _l in "access-control: $_a allow" "access-control-view: $_a apps"; do
         grep -qxF "    $_l" "$D/runtime.conf" && pass || fail "runtime: $_l"
@@ -16,7 +30,7 @@ for _a in 127.53.53.7/32 ::1/128; do
 done
 : > "$TMP/if_inet6"
 ctl setup
-assert_not_contains "no ::1 without loopback v6" "interface: ::1" "$(cat "$D/runtime.conf")"
+assert_not_contains "no ::1 without loopback v6" ": ::1@" "$(cat "$D/runtime.conf")"
 printf '00000000000000000000000000000001 01 80 10 80       lo\n' > "$TMP/if_inet6"
 # Unbound's config files are replaced whole, never rewritten in place: a
 # start, or a list update's reload, never reads one half-written.
@@ -85,6 +99,7 @@ assert_eq "update left the app's cgroups (acct)" "1" "$(grep -c . "$TMP/cg/acct/
 # A lock left by a killed update, its pid now used by another program, is
 # not an update in progress.
 /bin/sleep 30 & _other=$!   # a path, so not BusyBox's applet inside this test_ctl.sh shell
+wait_for 10 eval '! tr "\0" " " < "/proc/$_other/cmdline" | grep -q ctl.sh'    # it runs under its own name
 mkdir -p "$D/run/update.lock"; echo "$_other" > "$D/run/update.lock/pid"
 assert_contains "stale lock: not updating" '"updating":false' "$(ctl status)"
 assert_ok "stale lock taken over" ctl update-lists
@@ -771,7 +786,7 @@ grep -q 'include: ".*/test-runtime\.conf"' "$D/test.conf" && pass || fail "test 
 grep -q 'trust-anchor-file: ".*/test-root\.key"' "$D/test.conf" && ! grep -q 'auto-trust-anchor-file' "$D/test.conf" && pass || fail "test config: read-only anchor"
 grep -q '^    interface: 127\.0\.0\.1@5336$' "$D/test-runtime.conf" && pass || fail "test config: port 5336"
 grep -q '^    interface: ::1@5336$' "$D/test-runtime.conf" && pass || fail "test config: ::1 like the main one"
-grep -q 'access-control\|^view:' "$D/test-runtime.conf" && fail "test config: no view for apps" || pass
+grep -q 'access-control\|^view:\|interface-\|5339' "$D/test-runtime.conf" && fail "test config: no view, no port for hotspot devices" || pass
 assert_eq "test config: the main one's do-ip6" "$(grep 'do-ip6\|outgoing-interface' "$D/runtime.conf")" "$(grep 'do-ip6\|outgoing-interface' "$D/test-runtime.conf")"
 assert_eq "test config: anchor copied" "$(cat "$D/var/root.key")" "$(cat "$D/test-root.key")"
 assert_eq "test config: modes" "640 640 640" "$(stat -c %a "$D/test.conf" "$D/test-runtime.conf" "$D/test-root.key" | tr '\n' ' ' | sed 's/ $//')"

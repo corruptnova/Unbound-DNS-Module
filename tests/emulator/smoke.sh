@@ -70,6 +70,49 @@ net_diag() {
 # for www.wikipedia.org, so accept any name followed by an address.
 resolves() { sh_dev "ping -c 1 -W 2 $1 2>&1; true" | grep -qE '^PING [^ ]+ \([0-9a-fA-F.:]+\)'; }
 unresolvable() { sh_dev "ping -c 1 -W 2 $1 2>&1; true" | grep -qiE "unknown host|no address|name or service"; }
+# The phone's busybox, and a copy that others than root can run (its name must
+# begin with "busybox").
+hs_bb=/data/adb/ksu/bin/busybox
+any_bb=/data/local/tmp/busybox
+
+# A question over TCP, which no nslookup on the phone can: it is sent as it
+# is, and the answer read for its result (3: no such name). nc has a time limit
+# of its own: where the answer never comes, it would go on for minutes.
+# tcp_gets blocked|answered SERVER PORT NAME [phone]: by the hotspot's device,
+# or by the phone itself.
+push_dnstcp() {
+    sh_dev "cat > /data/local/tmp/dnstcp <<'X'
+{ $hs_bb printf \"\$3\"; sleep 2; } | $hs_bb timeout 7 $hs_bb nc -w 5 \$1 \$2 | $hs_bb xxd -p | tr -d '\\n'
+X"
+}
+tcp_query() {
+    local IFS=. l name=""
+    for l in $1; do name+="$(printf '\\%03o' "${#l}")$l"; done
+    printf '\\000\\%03o\\022\\064\\001\\000\\000\\001\\000\\000\\000\\000\\000\\000%s\\000\\000\\001\\000\\001' $((${#1} + 18)) "$name"
+}
+tcp_ask() {
+    local cmd
+    cmd="$hs_bb timeout 8 $hs_bb sh /data/local/tmp/dnstcp $1 $2 '$(tcp_query "$3")'"
+    if [ "${4:-}" = phone ]; then sh_dev "$cmd"; else hs_in "$cmd"; fi
+}
+hs_out=""
+tcp_gets() {
+    hs_out="$(tcp_ask "$2" "$3" "$4" "${5:-}")"
+    case "$1/${hs_out:11:1}/${hs_out:16:4}" in blocked/3/*) ;; answered/0/0000 | answered/0/) return 1 ;; answered/0/*) ;; *) return 1 ;; esac
+}
+
+# Android 17's packet filter lets only those onto a local network that hold a
+# permission; it keeps both in tables: the networks, and who may.
+lnp_dir=/sys/fs/bpf/netd_shared
+lnp_has() { [ "$(sh_dev "ls $lnp_dir/map_netd_$1_map 2>/dev/null")" = "$lnp_dir/map_netd_$1_map" ]; }
+lnp_diag() {
+    sh_dev "ls -lZ $lnp_dir | grep -E 'local_net|permission|migration'; ls -l /system/bin/bpftool
+        for m in permission_propagation_enabled uid_migration_enabled; do bpftool map dump pinned $lnp_dir/map_netd_\${m}_map; done
+        bpftool map show pinned $lnp_dir/map_netd_uid_permission_chunk_map
+        for c in 0 1 2; do echo \"block \$c\"; bpftool map lookup pinned $lnp_dir/map_netd_uid_permission_chunk_map key hex 0\$c 00 00 00; done
+        ip addr show wlan0; bpftool map dump pinned $lnp_dir/map_netd_local_net_access_map | tr -d ' \n'" 2>&1 | cut -c1-6000 | sed 's/^/     /'
+}
+
 # why_unresolved NAME: what Unbound knows of NAME: the servers it would ask and
 # how they answered so far, what it is working on, and its counters.
 why_unresolved() {
@@ -104,7 +147,9 @@ sh_dev setenforce 0
 sh_dev "settings put global private_dns_mode opportunistic"
 sh_dev "mkdir -p /data/adb/ksu/bin /data/adb/modules"
 adb push "$BUSYBOX" /data/adb/ksu/bin/busybox >/dev/null
-sh_dev "chmod 0755 /data/adb/ksu/bin/busybox"
+sh_dev "chmod 0755 /data/adb/ksu/bin/busybox; cp /data/adb/ksu/bin/busybox $any_bb; chmod 0755 $any_bb"
+push_dnstcp
+echo "     Android $(dev_prop ro.build.version.release), SDK $(sh_dev "getprop ro.build.version.sdk; getprop ro.build.version.sdk_full" | tr '\n' ' '), kernel $(sh_dev uname -r)"
 
 say "install like the KernelSU installer"
 work="$(mktemp -d)"
@@ -271,6 +316,37 @@ if ! wait_quietly 60 ln_asking && ! android_wifi; then
     net_diag
 elif wait_until 60 "local names: asking the Wi-Fi's DNS server" ln_asking; then
     ln_line
+    # Really asked, and by Unbound's user.
+    ln_srv="$(ln_line | sed -n 's/^local names: asking \([0-9.]*\).*/\1/p')"
+    user_reaches() {
+        ln_out="$(sh_dev "su 3003 $any_bb timeout 8 $any_bb nslookup www.google.com $ln_srv 2>&1")"
+        case "$ln_out" in *Name:*www.google.com*) ;; *) return 1 ;; esac
+    }
+    wait_until 20 "Unbound's user reaches the network's own DNS server ($ln_srv)" user_reaches || { echo "     lookup: $ln_out"; lnp_diag; }
+    # Android 17 opens a network's own DNS servers to everyone, but nothing
+    # else there: for a custom one, Unbound's user needs the permission the
+    # module gave it. Seen by a ping, which fails at once without it.
+    if lnp_has uid_permission_chunk; then
+        ln_other=10.0.2.2
+        user_pings() {
+            ln_out="$(sh_dev "su 3003 ping -c 1 -W 2 $ln_other 2>&1")"
+            case "$ln_out" in *"not permitted"*) return 1 ;; *"packets transmitted"*) ;; *) return 1 ;; esac
+        }
+        # Taken away each time: a maintenance pass at that moment gives it back.
+        user_kept_off() {
+            sh_dev "$MOD/bin/localnet remove 3003"; user_pings && return 1
+            case "$ln_out" in *"not permitted"*) ;; *) return 1 ;; esac
+        }
+        wait_until 20 "Unbound's user may reach others on that network ($ln_other)" user_pings || { echo "     ping: $ln_out"; lnp_diag; }
+        wait_until 40 "without Android's permission it may not" user_kept_off || echo "     ping: $ln_out"
+        out="$(sh_dev "$MOD/bin/localnet allow 3003; $MOD/bin/localnet check 3003; echo rc=\$?" | tail -n 1)"
+        [ "$out" = rc=0 ] && ok "the permission given to Unbound's user" || bad "localnet allow failed: $out"
+        wait_until 20 "and with it, it may again" user_pings || echo "     ping: $ln_out"
+    elif [ "$api" -ge 37 ]; then
+        bad "Android's table of permissions not found"
+    fi
+    wait_until 20 "a local name: that server is asked, and has none" tcp_gets blocked 127.0.0.1 5335 "r$RANDOM.lan" phone \
+        || echo "     answer: $hs_out"
     mobile=1; need_mobile || mobile=0
     sh_dev "svc wifi disable"
     wait_until 60 "local names: off once Wi-Fi is off" ln_off
@@ -347,6 +423,95 @@ wait_until 15 "own block applies (example.org)" unresolvable example.org
 ctl block-remove example.org >/dev/null
 wait_until 20 "removing it unblocks" resolves example.org
 
+say "hotspot devices (one behind the phone, asking 8.8.8.8 and the phone)"
+# Android's own tethering needs hardware the emulator lacks: a network of its
+# own at the end of a cable stands for the device, and what Android would set
+# (routing rule, route, forwarding) is set by hand. No IPv6 NAT here: IPv4
+# only; the rest: test_hotspot_kernel.sh.
+sh_dev "nohup $hs_bb unshare -n sleep 900 >/dev/null 2>&1 & echo \$! > /data/local/tmp/hs.pid"
+hs_pid="$(sh_dev "cat /data/local/tmp/hs.pid")"
+hs_in() { sh_dev "$hs_bb nsenter -t $hs_pid -n $* 2>&1"; }
+hs_apart() { [ -n "$hs_pid" ] && [ "$(sh_dev "readlink /proc/$hs_pid/ns/net")" != "$(sh_dev "readlink /proc/1/ns/net")" ]; }
+wait_quietly 10 hs_apart
+out="$(sh_dev "ip link add hs0 type veth peer name hs1 2>&1 && ip link set hs1 netns $hs_pid 2>&1 && echo made")"
+if hs_apart && [ "$out" = made ]; then
+    hs_in ip addr add 192.168.77.17/24 dev hs1; hs_in ip link set hs1 up; hs_in ip route add default via 192.168.77.1
+    ctl block-add hotspot.example.com >/dev/null
+    # hs_gets blocked|answered SERVER NAME: what the device gets. All of an
+    # output is read before looking (grep -q would cut adb off, see below).
+    hs_out=""
+    hs_gets() {
+        hs_out="$(hs_in "$hs_bb timeout 8 $hs_bb nslookup $3 $2")"
+        case "$1/$hs_out" in blocked/*NXDOMAIN*) ;; answered/*NXDOMAIN*) return 1 ;; answered/*Name:*"$3"*) ;; *) return 1 ;; esac
+    }
+    # tcp_trace SERVER NAME: a lookup over TCP on its way.
+    tcp_trace() {
+        local uc="$MOD/bin/unbound-control -c /data/adb/unbound/control.conf"
+        sh_dev "$uc verbosity 5; iptables -w -Z; iptables -w -t mangle -Z
+            command -v tcpdump && { $hs_bb timeout 6 tcpdump -i any -nn -v 'tcp port 53 or tcp port 5339' > /data/local/tmp/hs.cap 2>&1 & sleep 1; }
+            $hs_bb nsenter -t $hs_pid -n $hs_bb timeout 8 $hs_bb sh /data/local/tmp/dnstcp $1 53 '$(tcp_query "$2")' & sleep 1
+            grep -hE ':14DB ' /proc/net/tcp; grep -E 'tcp.*dport=(53|5339) ' /proc/net/nf_conntrack; wait
+            cat /data/local/tmp/hs.cap; $uc verbosity 1; $uc stats_noreset | grep -i tcp" | sed 's/^/     in flight: /'
+        sh_dev "tail -n 60 /data/adb/unbound/log/unbound.log" | sed 's/^/     log: /'
+        sh_dev "iptables-save -c -t filter; iptables-save -c -t mangle" | grep -v '\[0:0\]' | sed 's/^/     /'
+        sh_dev "ip rule; for u in 0 3003; do ip route get 192.168.77.17 from 127.0.0.1 uid \$u; done; p=\$(cat /data/adb/unbound/run/unbound.pid); grep -E 'Uid|Seccomp' /proc/\$p/status; ls -l /proc/\$p/fd | tail -n 40; cat /proc/\$p/attr/current; uname -r; getenforce; logcat -d | grep -iE 'avc.*unbound|netd' | tail -n 20; dmesg | grep -i avc | tail" | sed 's/^/     /'
+    }
+    hs_rules() { case "$(ctl diag)" in *"hotspot: on, rules for hs0"*) ;; *) return 1 ;; esac; }
+    hs_norules() {
+        hs_saved="$(sh_dev "iptables-save")"
+        case "$hs_saved" in *HOTSPOT*) return 1 ;; *UNBOUND_DNS*) ;; *) return 1 ;; esac
+    }
+    hs_norules && ok "no hotspot: no rule" || bad "hotspot rules without a hotspot"
+    # Android 17 has every hotspot's network in its list of local networks: this one too.
+    if lnp_has local_net_access; then
+        out="$(sh_dev "i=\$(cat /sys/class/net/hs0/ifindex); bpftool map update pinned $lnp_dir/map_netd_local_net_access_map \\
+            key hex 98 00 00 00 \$(printf '%02x %02x 00 00' \$((i % 256)) \$((i / 256))) 00 00 00 00 00 00 00 00 00 00 ff ff c0 a8 4d 00 00 00 00 00 value hex 00 2>&1; echo rc=\$?")"
+        [ "$out" = rc=0 ] && ok "the hotspot's network is in Android's list of local networks" || bad "the hotspot's network not listed: $out"
+    elif [ "$api" -ge 37 ]; then
+        bad "Android's list of local networks not found"
+    fi
+    # Its routes are in table 97, and since Android 17 in one of its own.
+    hs_table=97
+    [ "$api" -lt 37 ] || hs_table=$((1000 + $(sh_dev "cat /sys/class/net/hs0/ifindex")))
+    sh_dev "ip addr add 192.168.77.1/24 dev hs0; ip link set hs0 up; ip route add 192.168.77.0/24 dev hs0 table $hs_table; ip rule add pref 17000 iif lo oif hs0 lookup $hs_table
+        [ $hs_table = 97 ] || ip rule add pref 20000 fwmark 0x0/0x10000 lookup $hs_table; ip rule add pref 21000 iif hs0 lookup $hs_table; echo 1 > /proc/sys/net/ipv4/ip_forward"
+    wait_until 15 "a hotspot appears: its rules are there well before the next poll" hs_rules
+    hs_back() { out="$(sh_dev "ip rule show" | grep '^5339:')"; case "$hs_table/$out/" in "97/"*"from 127.0.0.1 lookup local_network"*/ | "$hs_table/"*"from 127.0.0.1 lookup $hs_table"[\ /]*) ;; *) return 1 ;; esac; }
+    wait_until 15 "the answers go back by the hotspot's own routes (table $hs_table)" hs_back || echo "     $out"
+    # IPv6 lookups need IPv6 NAT. What Android's firewall does to their answers,
+    # and that it takes our rule, can be seen without it.
+    out="$(sh_dev "$hs_bb ash -c 'UNBOUND_MODDIR=$MOD; for l in common redirect hotspot; do . $MOD/lib/\$l.sh; done; _hot_out hs0; echo rc=\$?; ip6tables -w -S; _hot_v6_del; echo gone; ip6tables -w -S' 2>&1")"
+    case "$out" in *"-A fw_OUTPUT -s ::1/128 ! -o lo -j DROP"*) ok "Android's firewall drops what leaves from ::1 (as test_hotspot_kernel.sh has it)" ;; *) bad "Android's rule for ::1 is another one: $out" ;; esac
+    case "$out" in
+        rc=0*"-A OUTPUT -j UNBOUND_HOTSPOT"*"-A OUTPUT -j fw_OUTPUT"*"-A UNBOUND_HOTSPOT -s ::1/128 -o hs0 "*"--sport 5339 "*gone*HOTSPOT*) bad "ip6tables: our rule for IPv6 answers stays: $out" ;;
+        rc=0*"-A OUTPUT -j UNBOUND_HOTSPOT"*"-A OUTPUT -j fw_OUTPUT"*"-A UNBOUND_HOTSPOT -s ::1/128 -o hs0 "*"--sport 5339 "*gone*) ok "ip6tables: our rule lets IPv6 answers out before that" ;;
+        *) bad "ip6tables: our rule for IPv6 answers: $out" ;;
+    esac
+    wait_until 20 "its device resolves www.example.com" hs_gets answered 8.8.8.8 www.example.com
+    wait_until 20 "its device, asking 8.8.8.8: a blocked name is blocked" hs_gets blocked 8.8.8.8 hotspot.example.com
+    wait_until 20 "its device, asking the phone: blocked" hs_gets blocked 192.168.77.1 hotspot.example.com
+    wait_until 20 "its device: a DNS-over-HTTPS server's name resolves (dns.google)" hs_gets answered 8.8.8.8 dns.google
+    wait_until 20 "over TCP, the phone itself, asking Unbound: answered" tcp_gets answered 127.0.0.1 5335 www.example.com phone
+    wait_until 20 "over TCP, the phone itself, asking 8.8.8.8: blocked" tcp_gets blocked 8.8.8.8 53 hotspot.example.com phone
+    for hs_s in 8.8.8.8 192.168.77.1; do
+        wait_until 20 "over TCP, its device, asking $hs_s: a blocked name is blocked" tcp_gets blocked "$hs_s" 53 hotspot.example.com || tcp_trace "$hs_s" hotspot.example.com
+        wait_until 20 "over TCP, its device, asking $hs_s: another name resolves" tcp_gets answered "$hs_s" 53 www.example.com
+    done
+    [ "$FAILS" = 0 ] || { echo "$hs_out"; ctl diag | sed -n '/hotspot/,/networks and/p'; sh_dev "ip rule; iptables -w -t nat -vnL PREROUTING; iptables -w -t mangle -vnL PREROUTING"; }
+    ctl settings-apply HOTSPOT=0 >/dev/null
+    wait_until 15 "turned off: no rule left" hs_norules
+    ctl settings-apply HOTSPOT=1 >/dev/null
+    wait_until 15 "and on again" hs_rules
+    sh_dev "ip rule del pref 21000; ip rule del pref 17000 iif lo oif hs0; [ $hs_table = 97 ] || ip rule del pref 20000 lookup $hs_table; echo 0 > /proc/sys/net/ipv4/ip_forward"
+    wait_until 15 "the hotspot is over: no rule left" hs_norules
+    [ "$(sh_dev "cat /proc/sys/net/ipv4/conf/hs0/route_localnet")" = 0 ] && ok "route_localnet off again" || bad "route_localnet still on"
+    sh_dev "ip link del hs0; ip route flush 192.168.77.0/24 table $hs_table" >/dev/null 2>&1
+    ctl block-remove hotspot.example.com >/dev/null
+else
+    bad "hotspot: no device could be set up: $out, pid '$hs_pid'"
+fi
+[ -z "$hs_pid" ] || sh_dev "kill $hs_pid"
+
 say "apps without blocking (one app's lookups skip the lists, told apart by the kernel)"
 if [ -n "$app_uid" ]; then
     # app_lookup leaves curl's exit code in $rc; 6 = could not resolve.
@@ -397,13 +562,19 @@ fi
 
 say "Wi-Fi login app (its lookups go to the network's own DNS server, past Unbound)"
 login_uid="$(sh_dev "$MOD/bin/approute list login" | head -n 1)"
-login_lookup() { uid_lookup "$login_uid" "$1"; }
+# Since Android 15 an app that is not open has no network, and Android's
+# resolver refuses its lookups before any packet is sent. The login app is open
+# when it asks; here it never was, so Android is told to let it.
+login_net() { sh_dev "cmd connectivity $1-background-networking-enabled-for-uid $login_uid ${2:-} 2>&1" | head -n 1; }
+login_lookup() { login_net set true; uid_lookup "$login_uid" "$1"; }
 login_rules() {
-    sh_dev "ip rule | head -n 5; ip route show table 533754; ip route show table local | grep 203.0.113
+    echo "     network for the login app: $(login_net get)"
+    sh_dev "logcat -d | grep -i 'network access blocked' | tail -n 3; ip rule | head -n 5; ip route show table 533754; ip route show table local | grep 203.0.113
         iptables -t mangle -vnL UNBOUND_LOGIN; iptables -t nat -vnL UNBOUND_LOGIN; iptables -t nat -vnL UNBOUND_DNS" | sed 's/^/     /'
 }
 if [ -n "$login_uid" ]; then
     [ "$login_uid" -ge 10000 ] && ok "a rule for the login app (uid $login_uid)" || bad "the login app's rule is for uid $login_uid"
+    [ "$api" -lt 35 ] || echo "     network while it is not open: $(login_net get)"
     ctl block-add '*.icann.org' >/dev/null
     # A name Unbound blocks: only the network's server gives its address.
     wait_until 15 "blocked for other apps (www.icann.org)" unresolvable www.icann.org

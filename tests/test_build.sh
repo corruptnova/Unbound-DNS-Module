@@ -9,6 +9,40 @@ grep -Eq '^LIBEVENT_VERSION=[0-9]+\.[0-9]+\.[0-9]+-stable$' "$V" && pass || fail
 grep -Eq '^LIBEVENT_SHA256=[0-9a-f]{64}$' "$V" && pass || fail "versions.env pins libevent's sha256"
 grep -q -- '--with-libevent="$DEPS"' "$REPO_DIR/scripts/build.sh" && pass || fail "Unbound is configured with libevent"
 grep -q 'LIBEVENT' "$REPO_DIR/scripts/update-versions.sh" && pass || fail "update-versions.sh keeps libevent current"
+
+# The revision after an update (update-versions.sh): back to 1 with a new
+# Unbound only; a new library alone raises it by one. The script itself, with
+# the projects' tags and downloads made up.
+_uv="$TMP/uv"; mkdir -p "$_uv/scripts" "$_uv/bin"
+cp "$REPO_DIR/scripts/update-versions.sh" "$REPO_DIR/scripts/lib.sh" "$_uv/scripts/"
+echo 'verify_signature() { :; }' >> "$_uv/scripts/lib.sh"
+cat > "$_uv/bin/git" <<'EOF'
+#!/bin/sh
+[ "$1" = ls-remote ] || exit 1
+for _u in "$@"; do :; done
+sed -n "s|^${_u##*/} |x refs/tags/|p" "$UV_TAGS"
+EOF
+printf '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && echo made-up > "$2"; shift; done\n' > "$_uv/bin/curl"
+chmod +x "$_uv/bin/git" "$_uv/bin/curl"
+# revision_after TAG...: 1.0.0 of everything and revision 7, and these new tags.
+revision_after() {
+    { printf 'UNBOUND_VERSION=1.0.0\nOPENSSL_SERIES=3.5\nOPENSSL_VERSION=3.5.0\nEXPAT_VERSION=1.0.0\n'
+      printf 'LIBEVENT_VERSION=1.0.0-stable\nCURL_VERSION=1.0.0\nMODULE_REVISION=7\n'
+      for _n in UNBOUND OPENSSL EXPAT LIBEVENT CURL; do echo "${_n}_SHA256=x"; done; } > "$_uv/versions.env"
+    printf '%s\n' 'unbound release-1.0.0' 'openssl openssl-3.5.0' 'libexpat R_1_0_0' \
+        'libevent release-1.0.0-stable' 'curl curl-1_0_0' "$@" > "$_uv/tags"
+    GITHUB_OUTPUT="" UV_TAGS="$_uv/tags" PATH="$_uv/bin:$PATH" bash "$_uv/scripts/update-versions.sh" >/dev/null 2>&1 || echo failed
+    sed -n 's/^MODULE_REVISION=//p' "$_uv/versions.env"
+}
+if command -v bash >/dev/null 2>&1; then
+    assert_eq "revision: nothing new" 7 "$(revision_after)"
+    assert_eq "revision: a new Unbound" 1 "$(revision_after 'unbound release-1.0.1')"
+    for _t in 'openssl openssl-3.5.1' 'libexpat R_1_0_1' 'libevent release-1.0.1-stable' 'curl curl-1_0_1'; do
+        assert_eq "revision: only a new ${_t%% *}" 8 "$(revision_after "$_t")"
+    done
+    assert_eq "revision: two libraries at once" 8 "$(revision_after 'libexpat R_1_0_1' 'curl curl-1_0_1')"
+    assert_eq "revision: a new Unbound and curl on one day" 1 "$(revision_after 'unbound release-1.0.1' 'curl curl-1_0_1')"
+fi
 [ -f "$REPO_DIR/keys/libevent.asc" ] && pass || fail "libevent's release key is pinned"
 
 # Releases attest both published files; each is verified before publishing.
