@@ -179,7 +179,8 @@ sh_dev "test -x $MOD/bin/unbound" && ok "binaries for $abi installed" || bad "bi
 say "baseline: emulator DNS works before the module starts"
 wait_until 120 "resolves www.google.com without the module" resolves www.google.com || net_diag
 
-# "Sign in to network" in the browser, as if Google had turned it on.
+# "Sign in to network" in the browser, as if Google had turned it on. (Play
+# services put their own values back after a minute or so.)
 tab_flag="captive_portal_login captive_portal_custom_tabs"
 sh_dev "device_config put $tab_flag 1" >/dev/null
 tab_is() { tab_now="$(sh_dev "device_config get $tab_flag" | tail -n 1)"; [ "$tab_now" = "$1" ]; }
@@ -1156,13 +1157,66 @@ case "$(sh_dev "cat /data/adb/unbound/log/module.log")" in
     *"inotifyd not available"*) bad "inotifyd watcher did not start" ;;
     *) ok "inotifyd watcher running" ;;
 esac
+# Google turns it on just now: the module's value still counts, until it is gone.
+sh_dev "device_config put $tab_flag 1" >/dev/null
+tab_is "$tab_on" && ok "sign-in pages: $tab_on, whatever Google's value" || bad "the flag for sign-in pages: $tab_now, not $tab_on"
 sh_dev "touch $MOD/disable"
 wait_until 5 "redirect removed when disabled" redirect_inactive
 wait_until 10 "module list shows the description alone once disabled" desc_plain
-wait_until 10 "sign-in pages: Google's value counts again" tab_is 1 || sh_dev "device_config list_local_overrides"
+wait_until 10 "sign-in pages: Google's value counts again" tab_is 1 || { echo "     it is $tab_now; the phone's own:"; sh_dev "device_config list_local_overrides"; }
 [ -z "$(sh_dev "grep LOGIN_TAB /data/adb/unbound/settings.conf")" ] && ok "sign-in pages: nothing left in the settings" || bad "LOGIN_TAB_OFF left in the settings"
 wait_until 10 "private dns restored" sh -c "[ \"\$(adb shell settings get global private_dns_mode | tr -d '\r')\" = opportunistic ]"
 resolves www.google.com && ok "DNS works after disable" || bad "DNS after disable"
+
+if [ "$api" -ge 36 ]; then
+    say "a Wi-Fi with a sign-in page: the login app or the browser"
+    # The phone answers Android's check itself, like such a Wi-Fi's page would.
+    sh_dev "cat > /data/local/tmp/portal.sh <<'X'
+IFS= read -r req; ua=
+while IFS= read -r h; do
+    h=\"\${h%?}\"; [ -n \"\$h\" ] || break
+    case \"\$h\" in [Uu]ser-[Aa]gent:*) ua=\"\$h\" ;; esac
+done
+echo \"\${req%?} | \$ua\" >> /data/local/tmp/portal.log
+case \"\$req\" in
+    *' /login '*) b='<html><title>Pretend page</title>Sign in here</html>'
+        printf 'HTTP/1.1 200 OK\\r\\nContent-Type: text/html\\r\\nContent-Length: %s\\r\\nConnection: close\\r\\n\\r\\n%s' \${#b} \"\$b\" ;;
+    *) printf 'HTTP/1.1 302 Found\\r\\nLocation: http://127.0.0.1:8765/login\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n' ;;
+esac
+X
+        : > /data/local/tmp/portal.log
+        $hs_bb setsid $hs_bb nc -ll -p 8765 -e $hs_bb sh /data/local/tmp/portal.sh >/dev/null 2>&1 </dev/null &
+        settings put global captive_portal_http_url http://127.0.0.1:8765/generate_204
+        settings put global captive_portal_https_url https://127.0.0.1:8766/generate_204"
+    top_app() { sh_dev "dumpsys activity activities" | sed -n 's/.*topResumedActivity=[^ ]* [^ ]* \([^ ]*\).*/\1/p' | head -n 1; }
+    # signin_open: the Wi-Fi anew, then a tap on Android's "Sign in" notification.
+    signin_open() {
+        local xy ui
+        sh_dev "am force-stop com.android.chrome; svc wifi disable; sleep 3; svc wifi enable; input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; logcat -c"
+        for _ in $(seq 20); do
+            sleep 2
+            sh_dev "cmd statusbar expand-notifications"; sleep 1
+            ui="$(sh_dev "uiautomator dump /data/local/tmp/ui.xml >/dev/null 2>&1; cat /data/local/tmp/ui.xml" | sed 's/<node/\n<node/g')"
+            xy="$(echo "$ui" | sed -n 's/.*text="[^"]*[Ss]ign in to[^"]*".*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p' | head -n 1)"
+            [ -n "$xy" ] && break
+        done
+        [ -n "$xy" ] || { echo "     no such notification; on the screen: $(echo "$ui" | sed -n 's/.*text="\([^"][^"]*\)".*/\1/p' | tr '\n' '|' | cut -c1-500)"; return 1; }
+        # shellcheck disable=SC2086  # four numbers
+        set -- $xy
+        sh_dev "input tap $((($1 + $3) / 2)) $((($2 + $4) / 2))"
+        sleep 12
+    }
+    signin_note() {
+        echo "note: $1: on top: $(top_app)"
+        sh_dev "tail -n 6 /data/local/tmp/portal.log; logcat -d | grep -iE 'CaptivePortalLogin|START u0.*(captive|chrome)' | tail -n 12; dumpsys connectivity | grep -oE 'ni\{WIFI[^}]*\}|CAPTIVE_PORTAL[A-Z_&]*' | sort | uniq -c" | cut -c1-260 | sed 's/^/     /'
+    }
+    sh_dev "device_config put $tab_flag 1" >/dev/null
+    signin_open; signin_note "module off, Google's value $(sh_dev "device_config get $tab_flag")"
+    sh_dev "input keyevent KEYCODE_HOME; rm -f $MOD/disable; ASH_STANDALONE=1 /data/adb/ksu/bin/busybox sh $MOD/service.sh"
+    wait_quietly 60 tab_is -1
+    sh_dev "device_config put $tab_flag 1" >/dev/null
+    signin_open; signin_note "module on, the flag $(sh_dev "device_config get $tab_flag")"
+fi
 
 if [ "$FAILS" -gt 0 ]; then
     net_diag
