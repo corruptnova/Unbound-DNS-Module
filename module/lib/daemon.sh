@@ -1313,6 +1313,7 @@ daemon_main() {
     _maint_every="${UNBOUND_MAINT:-300}"
     _child=""; _keeper=""; _applied=0; _pd_done=0; _backoff=5; _next_try=0; _bl_cleared=""
     _sf_last=""; _sf_count=0; _kept_said=""; _watch_new=0; _lnet=ask
+    _lt_done=0; _lt_said=""
     watch_start
     uptime_now; _next_maint="$_now"
     _cs_next=$((_now + ${UNBOUND_CACHE_SAVE:-1800})); _cs_count=""
@@ -1405,6 +1406,7 @@ daemon_main() {
         [ "$_applied" = 1 ] || { hotspot_clear; apps_clear; login_clear; linklocal_clear; }
         # The redirect is as this pass's setting wants: ctl.sh redirect may answer.
         [ -e "$RUN/redirect.seen" ] && rm -f "$RUN/redirect.seen"
+        logintab_tick
 
         [ "$_maint" = 1 ] && lists_late_check
         # Settings applied with a reload (ctl.sh): the resolver now in use.
@@ -1483,6 +1485,7 @@ daemon_exit() {
         all_down keep
     else
         all_down
+        logintab_restore
         if module_off; then
             module_status           # the description alone, as installed
             private_dns_restore

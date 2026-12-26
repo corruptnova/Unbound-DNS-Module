@@ -39,7 +39,8 @@ printf '0.0.0.0 local.example.org\n' > "$L/local/my list.txt"
 printf 'x\n' > "$L/local/.hidden"; printf 'odd.example.org\n' > "$L/local/odd;name"
 cp -R "$L/local" "$TMP/local.keep"; cp "$D/custom.conf" "$TMP/custom.keep"; cp "$L/sources.list" "$TMP/sources.keep"
 ctl redirect off >/dev/null
-printf 'PRIVATE_DNS_SAVED=hostname\n' >> "$D/settings.conf"
+: > "$STUB_STATE/device_config.fail"      # else the supervisor sees to LOGIN_TAB_OFF
+printf 'PRIVATE_DNS_SAVED=hostname\nLOGIN_TAB_OFF=1\n' >> "$D/settings.conf"
 
 _m="$(calls_mark)"
 out="$(ctl backup-save)"
@@ -55,7 +56,7 @@ _s="$(section settings "$B")"
 for _l in RESOLVER=custom CACHE_MIN_TTL=300 HIDE_SNI=1 REFRESH_HOURS=48 DNSSEC=1 LOG_BLOCKED=0 HOTSPOT=0 REBIND_ALLOW=nas.example.com,plex.direct; do
     printf '%s\n' "$_s" | grep -qx "$_l" && pass || fail "save: settings: $_l"
 done
-grep -qE 'REDIRECT=|PRIVATE_DNS|LAST_UPDATE' "$B" && fail "save: no state of this phone" || pass
+grep -qE 'REDIRECT=|PRIVATE_DNS|LAST_UPDATE|LOGIN_TAB' "$B" && fail "save: no state of this phone" || pass
 assert_eq "save: servers" "$F1
 9.9.9.11@853#dns11.quad9.net" "$(section servers "$B")"
 assert_eq "save: lists" "1${TAB:=$(printf '\t')}List one${TAB}https://lists.example.org/one.txt
@@ -139,7 +140,7 @@ other_choices() {
 other_choices
 # state: everything a restore changes, for comparing.
 state() {
-    grep -vE '^(LAST_|REDIRECT|PRIVATE)' "$D/settings.conf" | LC_ALL=C sort
+    grep -vE '^(LAST_|REDIRECT|PRIVATE|LOGIN_TAB)' "$D/settings.conf" | LC_ALL=C sort
     cat "$D/forwarders.list" "$L/sources.list" "$L/allow.list" "$L/block.list" "$L/apps.list" "$D/custom.conf"
     for _f in "$L/local"/*; do echo "== ${_f##*/}"; cat "$_f"; done
     cat "$D/blocklist.conf"
@@ -160,8 +161,8 @@ HIDE_SNI=1
 HOTSPOT=0
 REBIND_ALLOW=nas.example.com,plex.direct
 REFRESH_HOURS=48
-RESOLVER=custom" "$(grep -vE '^(LAST_|REDIRECT|PRIVATE)' "$D/settings.conf" | LC_ALL=C sort)"
-grep -qx REDIRECT=0 "$D/settings.conf" && grep -qx PRIVATE_DNS_SAVED=hostname "$D/settings.conf" && pass || fail "restore: this phone's state stays: $(cat "$D/settings.conf")"
+RESOLVER=custom" "$(grep -vE '^(LAST_|REDIRECT|PRIVATE|LOGIN_TAB)' "$D/settings.conf" | LC_ALL=C sort)"
+grep -qx REDIRECT=0 "$D/settings.conf" && grep -qx PRIVATE_DNS_SAVED=hostname "$D/settings.conf" && grep -qx LOGIN_TAB_OFF=1 "$D/settings.conf" && pass || fail "restore: this phone's state stays: $(cat "$D/settings.conf")"
 assert_eq "restore: servers" "$F1
 9.9.9.11@853#dns11.quad9.net" "$(cat "$D/forwarders.list")"
 assert_contains "restore: options.conf follows" "abc123.dns.nextdns.io" "$(cat "$D/options.conf")"
@@ -217,7 +218,7 @@ for _l in '"resolver_label":"Quad9 (encrypted)"' '"servers":["9.9.9.9#dns.quad9.
 done
 assert_eq "edited: restored; used at the next start" '{"ok":true,"applied":false}' "$(ctl backup-restore unbound-dns-backup-edited.txt)"
 assert_eq "edited: settings" "RESOLVER=quad9
-THREADS=2" "$(grep -vE '^(LAST_|REDIRECT|PRIVATE)' "$D/settings.conf" | LC_ALL=C sort)"
+THREADS=2" "$(grep -vE '^(LAST_|REDIRECT|PRIVATE|LOGIN_TAB)' "$D/settings.conf" | LC_ALL=C sort)"
 grep -qx LAST_UPDATE=5 "$D/settings.conf" && fail "edited: LAST_UPDATE from the file" || pass
 assert_eq "edited: allowlist" "good.example.com sub.example.org " "$(tr '\n' ' ' < "$L/allow.list")"
 assert_eq "edited: apps" com.bank.app "$(cat "$L/apps.list")"

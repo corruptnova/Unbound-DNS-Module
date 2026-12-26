@@ -684,7 +684,7 @@ cmd_diag() {
     echo "Wi-Fi login app (uids): $(login_app_uids | tr '\n' ' ')"
     echo "its rules: $("$BIN/approute" list login 2>&1 | tr '\n' ' ')"
     # Not null, 0 or -1: Android may open the page in the browser (login.sh).
-    echo "sign-in pages in the browser: $(device_config get captive_portal_login captive_portal_custom_tabs 2>/dev/null)"
+    echo "sign-in pages in the browser: $(device_config get captive_portal_login captive_portal_custom_tabs 2>/dev/null)$([ -n "$(setting_get LOGIN_TAB_OFF)" ] && echo ' (kept in the login app by the module)')"
     _sec "listening sockets (ports $UB_PORT and $HOT_PORT)"
     _hex="$(printf '(%04X|%04X)' "$UB_PORT" "$HOT_PORT")"
     for _f in /proc/net/udp /proc/net/udp6 /proc/net/tcp /proc/net/tcp6; do
@@ -832,6 +832,7 @@ cmd_stop() {
     stop_daemon 20
     # Whatever happened above, leave the phone with working DNS.
     all_down
+    logintab_restore
     rm -f "$RUN/daemon.pid"
     echo stopped
 }

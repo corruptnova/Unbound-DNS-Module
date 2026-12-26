@@ -42,7 +42,8 @@ lookups end at Unbound:
   (QPR2) opens the page in the login app. Found while building this. To cover
   it, the browser's uid would need the same rules, but only for the network
   that wants a sign-in, so the module would have to know at once which one
-  that is.
+  that is. (Since then the page is kept in the login app:
+  `2026-12-26-login-page-in-browser-design.md`.)
 - **Android's DNS cache** is one per network, for all apps. What the Wi-Fi's
   server told the login app, other apps on that Wi-Fi get from there until it
   runs out, as on a phone without the module.

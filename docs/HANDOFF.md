@@ -10,11 +10,9 @@ works; this file is about where things stand.
 - **main** has the release commit of **v1.26.3-r7** (`c31f243`), released
   2026-12-26: items 66 to 71 (PRs #52 and #53, then the r7 bump `2fa5de2` and
   the fix of item 71, which went to `main` without a PR on the owner's word).
-- **Waiting for a release** (on the working branch, no PR yet): items 72 and
-  73, the first two of what the owner picked from "What is left" on
-  2026-12-26 ("Work on 1 through 3"). The third, sign-in pages that open in
-  the browser, is a design waiting for their choice
-  (`docs/superpowers/specs/2026-12-26-login-page-in-browser-design.md`).
+- **Waiting for a release** (on the working branch, no PR yet): items 72 to
+  74, what the owner picked from "What is left" on 2026-12-26 ("Work on 1
+  through 3"). None of it has been tried on their phone.
 - **PR #53 on the owner's phone** (item 70): on a real network that blocks by
   name, the name was hidden and Unbound resolved again within 8 seconds, and
   it was sent again once they were on another network. Not seen there: the
@@ -586,8 +584,7 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     (a custom tab; Google's flag `captive_portal_custom_tabs`, or the Wi-Fi's
     own wish): the lookups are the browser's then and go to Unbound. "Use
     classic view" in the tab's menu goes back to the login app. The
-    diagnostics show the flag. What to do about it:
-    `2026-12-26-login-page-in-browser-design.md`, waiting for the owner.
+    diagnostics show the flag (kept in the login app since: item 74).
 64. **Review of items 61 and 63** (PR #50; a fresh reviewer, on real kernels;
     nothing critical). Fixed, each with a test that failed before: (a) an
     app's routing rule could outlive the redirect (a repair that failed, then
@@ -727,6 +724,16 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     once: output that came in two made the check fail (78 of 80 in a trial
     with that `tr`, none with the old one). `smoke.sh` uses `has` instead,
     which reads all of it.
+74. **Sign-in pages stay in Android's login app** (item 63, (b); the owner
+    chose A of `2026-12-26-login-page-in-browser-design.md`). Android's own
+    flag for opening them in the browser, at -1 as the phone's own value,
+    while DNS is redirected; see "Wi-Fi login pages" in `docs/DEVELOPMENT.md`.
+    No switch. Android can say yes and not do it, so it is read back; what
+    Android does not answer is asked again, with the note that it is ours
+    kept meanwhile. `test_ctl_logintab.sh`, and the emulator, with Google's
+    value at 1: -1 on Android 17, left alone on 14, and 1 again once the
+    module is disabled. **Not seen: a real sign-in page.** That -1 keeps the
+    page in the login app is read from Android's source.
 
 ## What is left
 ### Decided by the owner

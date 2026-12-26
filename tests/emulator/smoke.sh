@@ -179,11 +179,21 @@ sh_dev "test -x $MOD/bin/unbound" && ok "binaries for $abi installed" || bad "bi
 say "baseline: emulator DNS works before the module starts"
 wait_until 120 "resolves www.google.com without the module" resolves www.google.com || net_diag
 
+# "Sign in to network" in the browser, as if Google had turned it on.
+tab_flag="captive_portal_login captive_portal_custom_tabs"
+sh_dev "device_config put $tab_flag 1" >/dev/null
+tab_is() { tab_now="$(sh_dev "device_config get $tab_flag" | tail -n 1)"; [ "$tab_now" = "$1" ]; }
+tab_is 1 && ok "sign-in pages may open in the browser" || bad "the flag for sign-in pages: $tab_now"
+echo "note: with custom tabs here: $(sh_dev "cmd package query-services --brief -a android.support.customtabs.action.CustomTabsService" | grep / | tr -d ' ' | tr '\n' ' ')"
+
 say "start (service.sh)"
 sh_dev "ASH_STANDALONE=1 /data/adb/ksu/bin/busybox sh $MOD/service.sh"
 wait_until 90 "unbound running" status_has '"running":true' || fatal
 wait_until 20 "redirect active" redirect_active
 wait_until 20 "private dns switched off" sh -c "[ \"\$(adb shell settings get global private_dns_mode | tr -d '\r')\" = off ]"
+# Android has "override" since 15.
+tab_on=1; [ "$api" -lt 35 ] || tab_on=-1
+wait_until 20 "sign-in pages: Android's flag is $tab_on" tab_is "$tab_on" || sh_dev "device_config list_local_overrides"
 wait_until 20 "module list shows the status" desc_has "[Running · Recursive (on this phone) · "
 desc_has "] Private, DNSSEC-validating" && ok "the description follows the status" || bad "description: $(prop_desc)"
 [ "$(sh_dev "grep -c -e '^id=unbound-dns\$' -e '^versionCode=[0-9]*\$' -e '^updateJson=https://' $MOD/module.prop")" = 3 ] \
@@ -1149,6 +1159,8 @@ esac
 sh_dev "touch $MOD/disable"
 wait_until 5 "redirect removed when disabled" redirect_inactive
 wait_until 10 "module list shows the description alone once disabled" desc_plain
+wait_until 10 "sign-in pages: Google's value counts again" tab_is 1 || sh_dev "device_config list_local_overrides"
+[ -z "$(sh_dev "grep LOGIN_TAB /data/adb/unbound/settings.conf")" ] && ok "sign-in pages: nothing left in the settings" || bad "LOGIN_TAB_OFF left in the settings"
 wait_until 10 "private dns restored" sh -c "[ \"\$(adb shell settings get global private_dns_mode | tr -d '\r')\" = opportunistic ]"
 resolves www.google.com && ok "DNS works after disable" || bad "DNS after disable"
 

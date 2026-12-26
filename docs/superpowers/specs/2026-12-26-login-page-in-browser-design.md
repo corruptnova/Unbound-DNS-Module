@@ -1,6 +1,7 @@
 # Sign-in pages that open in the browser (design)
 
-Proposed 2026-12-26; waiting for the owner's choice. Nothing of it is built.
+Proposed 2026-12-26. The owner chose A the same day; it is built
+(`logintab_*` in `module/lib/login.sh`).
 
 ## Intent
 

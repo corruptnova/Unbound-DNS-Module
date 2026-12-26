@@ -7,6 +7,7 @@ user; the how and why belong in the commit message.
 ## Unreleased
 
 - Fix: "Sign in to network" pages could fail to load on a Wi-Fi that also has IPv6 DNS servers. Android's login app now asks that Wi-Fi's IPv4 DNS server there, not Unbound.
+- "Sign in to network" pages always open in Android's login app, not in the browser, where they could fail to load (Android 15 and later; undone when you turn the redirect off or remove the module).
 - Rebinding protection takes exceptions: domains that may point to local addresses, such as your NAS's or `plex.direct` (Settings, Privacy and security).
 
 ## v1.26.3-r7

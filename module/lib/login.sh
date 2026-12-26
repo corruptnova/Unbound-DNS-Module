@@ -12,9 +12,9 @@
 #     Android's resolver chose (our routing rule leaves out what has the bit);
 #   nat UNBOUND_DNS lets it past the redirect (redirect.sh, _login_return);
 #   nat UNBOUND_LOGIN (from POSTROUTING) gives it that network's own address.
-# Not covered: a page Android opens in the browser instead ("custom tab",
-# Android 16, when Google or the Wi-Fi turns it on), as the lookups are the
-# browser's then; "Use classic view" in its menu goes back to the login app.
+# A page opened in the browser instead ("custom tab", Android 16, when Google
+# or the Wi-Fi turns it on) would have the browser look it up, at Unbound: so
+# Android is told to keep to the login app (logintab_*, below).
 # IPv4 servers only. While IPv6 is redirected, the login app's lookups to the
 # network's IPv6 servers fail at once (approute, "login6"): Android asks those
 # first, and the IPv4 ones only then. On a network with IPv6 servers alone, the
@@ -101,4 +101,77 @@ _login_del() {
     done
     _ipt iptables -w -t "$1" -F "$LOGIN_CHAIN"; _ipt iptables -w -t "$1" -X "$LOGIN_CHAIN"
     return 0
+}
+
+# --- sign-in pages stay in the login app -------------------------------------
+# Android's flag for opening them in the browser, at -1: off in any case, also
+# where the Wi-Fi asks for it or Google turned it on for everyone. As the
+# phone's own value (an "override", Android 15 and later), which Google's
+# values do not replace; without it theirs counts again. Set while DNS is
+# redirected. LOGIN_TAB_OFF in the settings: the one there is ours.
+# uninstall.sh sources this file too, for logintab_drop.
+
+LOGIN_TAB="captive_portal_login captive_portal_custom_tabs"
+
+# logintab_now: the phone's own value for the flag, in $_ltv; empty: none.
+# Fails if Android does not answer.
+logintab_now() {
+    _ltv="$(device_config list_local_overrides 2>/dev/null)" || return 1
+    _ltv="$(printf '%s\n' "$_ltv" | sed -n "s|^${LOGIN_TAB% *}/${LOGIN_TAB#* }=||p")"
+}
+
+# logintab_drop: Google's value counts again; one other than ours stays.
+# Fails if ours may still be there.
+logintab_drop() {
+    logintab_now || return 1
+    [ "$_ltv" = -1 ] || return 0
+    # shellcheck disable=SC2086  # two words
+    device_config clear_override $LOGIN_TAB >/dev/null 2>&1
+    logintab_now && [ "$_ltv" != -1 ]
+}
+
+# logintab_restore: the same, if ours is there; else builtins only.
+logintab_restore() {
+    setting_var LOGIN_TAB_OFF
+    [ -n "$_sv" ] || return 0
+    logintab_drop || return 1
+    setting_set LOGIN_TAB_OFF ""
+    log "wifi login: sign-in pages open as Android chooses again"
+}
+
+# logintab_set: ours, unless there is one already. Android can answer that all
+# is well and not have done it, so it is read back. Android's rescue mode can
+# empty such values: hence on every maintenance pass.
+logintab_set() {
+    [ "$(getprop ro.build.version.sdk 2>/dev/null)" -ge 35 ] 2>/dev/null || return 0
+    logintab_now || return 0
+    setting_var LOGIN_TAB_OFF; _lto="$_sv"
+    case "$_ltv" in
+        -1) return 0 ;;
+        ?*) [ -z "$_lto" ] || setting_set LOGIN_TAB_OFF ""; return 0 ;;     # someone else's by now
+    esac
+    [ -n "$_lto" ] || setting_set LOGIN_TAB_OFF 1       # first, so it is never left there unknown
+    # shellcheck disable=SC2086  # two words
+    device_config override $LOGIN_TAB -1 >/dev/null 2>&1
+    logintab_now || return 0
+    if [ "$_ltv" = -1 ]; then
+        log "wifi login: sign-in pages open in Android's login app, not in the browser"
+    else
+        setting_set LOGIN_TAB_OFF ""
+        [ "$_lt_said" = 1 ] || log "wifi login: sign-in pages cannot be kept out of the browser here"
+        _lt_said=1
+    fi
+}
+
+# logintab_tick: on each pass of the supervisor. Once Android has started, and
+# then on maintenance passes.
+# shellcheck disable=SC2154  # _applied and _maint are the supervisor's (daemon.sh)
+logintab_tick() {
+    setting_var REDIRECT 1
+    if [ "$_sv" != 1 ]; then logintab_restore; _lt_done=0; return 0; fi
+    [ "$_applied" = 1 ] || return 0
+    [ "$_lt_done" = 0 ] || [ "$_maint" = 1 ] || return 0
+    [ "$(getprop sys.boot_completed 2>/dev/null)" = 1 ] || return 0
+    _lt_done=1
+    logintab_set
 }

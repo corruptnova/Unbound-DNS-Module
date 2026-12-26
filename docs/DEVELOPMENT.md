@@ -335,6 +335,20 @@ unreachable), and Android goes on to the IPv4 server. On a Wi-Fi that hands out
 IPv6 servers alone, the login app then gets no answer. Without IPv6 NAT nothing
 is redirected, and it asks the IPv6 server itself.
 
+Since Android 16 the page can open in the default browser instead (a "custom
+tab"): when Google turned that on for the phone or for everyone, or the Wi-Fi
+asks for it. The lookups would be the browser's then, and go to Unbound. So
+while DNS is redirected the module has Android's flag for it at -1, which is
+"off in any case" to the login app (`isFeatureNotChickenedOut` in
+`CaptivePortalLoginActivity`): `device_config override captive_portal_login
+captive_portal_custom_tabs -1` (`logintab_*` in `lib/login.sh`). An override,
+which Android has since 15, is the phone's own value: Google's are kept beside
+it and count again after `clear_override`, which is done when the redirect is
+turned off, on Stop, and when the module is disabled or removed.
+`LOGIN_TAB_OFF` in `settings.conf` notes that the override is ours; someone
+else's stays, and is not taken back. Android's rescue mode can empty such
+values, so maintenance passes look again (one short call).
+
 Android's DNS cache is one per network, for all apps: what the Wi-Fi's server
 told the login app, other apps get from there until it runs out (the server
 says how long) or the phone leaves that Wi-Fi. That is so without the module
@@ -603,4 +617,5 @@ is one. Before the restart, `options.conf` is written again if it lacks the
 - `log/`: the module's and Unbound's logs, and `blocked`, the record of
   looked-up blocked names.
 
-Removing the module deletes the folder and restores Private DNS.
+Removing the module deletes the folder, restores Private DNS, and lets Android
+choose again where sign-in pages open.
