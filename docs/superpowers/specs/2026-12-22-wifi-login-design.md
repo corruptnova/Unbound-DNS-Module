@@ -30,7 +30,8 @@ lookups end at Unbound:
   mobile data. The catch: without mobile data and with falling back off, the
   sign-in prompt may not appear unless the check's answer is in the cache.
 - IPv4 DNS servers only. IPv6 would need an address on the phone that apps
-  can see, and IPv6 NAT.
+  can see, and IPv6 NAT. (Since 2026-12-26 the login app's IPv6 lookups fail
+  at once, so that Android asks the IPv4 server where there is one.)
 - Android 11 and Linux 4.17 or later, as `approute`; before, as today.
 - **The page in the browser.** On Android 16 the login app may open the page
   as a custom tab of the default browser, on the Wi-Fi's network

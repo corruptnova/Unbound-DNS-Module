@@ -10,7 +10,11 @@ works; this file is about where things stand.
 - **main** has the release commit of **v1.26.3-r7** (`c31f243`), released
   2026-12-26: items 66 to 71 (PRs #52 and #53, then the r7 bump `2fa5de2` and
   the fix of item 71, which went to `main` without a PR on the owner's word).
-  Nothing is waiting for a release.
+- **Waiting for a release** (on the working branch, no PR yet): items 72 and
+  73, the first two of what the owner picked from "What is left" on
+  2026-12-26 ("Work on 1 through 3"). The third, sign-in pages that open in
+  the browser, is a design waiting for their choice
+  (`docs/superpowers/specs/2026-12-26-login-page-in-browser-design.md`).
 - **PR #53 on the owner's phone** (item 70): on a real network that blocks by
   name, the name was hidden and Unbound resolved again within 8 seconds, and
   it was sent again once they were on another network. Not seen there: the
@@ -57,7 +61,7 @@ works; this file is about where things stand.
   (PRs #34, #38 to #44), `claude/doh-block` (PR #47),
   `claude/app-exemptions` (PR #48) and `claude/wifi-login` (PR #49) are fully
   merged; `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33, #35, #45,
-  #46, #50 to #53) is merged up to r7 and holds only this file's update.
+  #46, #50 to #54) is merged up to r7 and holds what is waiting.
 - No scheduled tasks are left running.
 
 ## What was done
@@ -578,11 +582,12 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     blocked name, and any name while Unbound is down with falling back off).
     **Not tried on a real login page yet.** Left out: (a) IPv6 DNS servers. A
     Wi-Fi that gives those too may have the login app ask them first, and
-    Unbound answers. (b) Android 16 may open the page in the default browser
+    Unbound answers (fixed since: item 72). (b) Android 16 may open the page in the default browser
     (a custom tab; Google's flag `captive_portal_custom_tabs`, or the Wi-Fi's
     own wish): the lookups are the browser's then and go to Unbound. "Use
     classic view" in the tab's menu goes back to the login app. The
-    diagnostics show the flag. The design says what covering it would take.
+    diagnostics show the flag. What to do about it:
+    `2026-12-26-login-page-in-browser-design.md`, waiting for the owner.
 64. **Review of items 61 and 63** (PR #50; a fresh reviewer, on real kernels;
     nothing critical). Fixed, each with a test that failed before: (a) an
     app's routing rule could outlive the redirect (a repair that failed, then
@@ -700,6 +705,19 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     of its own, seen under load only: it set failing lookups once, before the
     supervisor had taken its new count (`hides` waits for that), and looked
     for log lines a moment early.
+72. **Wi-Fi login pages with IPv6 DNS servers** (item 63, (a)). Android lists
+    a Wi-Fi's IPv6 servers first and stops at the first answer, so there the
+    login app always got Unbound's. The rule of item 65 that refuses it
+    link-local servers now covers all IPv6 ones, and Android goes on to the
+    IPv4 server. On a Wi-Fi with IPv6 servers alone the login app gets no
+    answer. A hot install may find r7's narrower rule: `approute` removes
+    it before it adds the new one, as the kernel takes the two for the same
+    (found by the test). `test_login_kernel.sh` has IPv6 on both networks now
+    (89 checks; needs IPv6: CI, or a virtual machine).
+73. **Exceptions from rebind protection** in Settings (`REBIND_ALLOW`): at
+    most 20 domains, a `private-domain` line each. Changing them empties the
+    cache: without that, real Unbound went on answering a domain's local
+    address after it was taken away.
 
 ## What is left
 ### Decided by the owner
@@ -1013,12 +1031,6 @@ rest of this list was done in item 54.
 ### Ideas suggested earlier, not started
 
 From the session's suggestion lists; none is in the code yet:
-- Rebinding protection: a `private-domain` exceptions field in Settings.
-  (The missing `127.0.0.0/8`, `0.0.0.0/8`, `::1/128` and `::/128` were
-  added after r3; until such a field exists, a name that must answer with
-  one of them, such as a developer's `localtest.me`, needs a
-  `private-domain` line in `custom.conf`.)
-- Later: one-tap suggested lists.
 - Blocklist merging already removes duplicates across lists and
   subdomains covered by a blocked parent. Per-list "adds N unique domains"
   was offered and declined.
