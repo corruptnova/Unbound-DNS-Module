@@ -946,6 +946,63 @@ out="$(ctl settings-apply RESOLVER=recursive)"
 echo "$out" | grep -q '"applied":true' && ok "back to recursive" || bad "back to recursive: $out"
 wait_until 30 "resolves recursively again" resolves www.kernel.org
 
+say "the server's name hidden by itself where the network cuts connections by it, and a warning where that does not help"
+# cut_name -I|-D: Unbound's connections to port 853 with Quad9's name in the
+# TLS hello are reset, as some firewalls do.
+cut_name() {
+    for i in iptables ip6tables; do
+        sh_dev "$i -w $1 OUTPUT -m owner --uid-owner 3003 -p tcp --dport 853 -m string --string quad9.net --algo kmp \
+            -j REJECT --reject-with tcp-reset 2>&1 && echo done"
+    done
+}
+# cut_dot -I|-D: nothing reaches port 853.
+cut_dot() {
+    for i in iptables ip6tables; do
+        sh_dev "$i -w $1 OUTPUT -m owner --uid-owner 3003 -p tcp --dport 853 -j DROP" >/dev/null 2>&1
+    done
+}
+failing_dot() {
+    for n in 1 2 3 4 5 6; do sh_dev "ping -c 1 -W 1 s$RANDOM$n.example.com >/dev/null 2>&1; true"; done
+}
+network_has() { case "$(ctl network)" in *"$1"*) return 0 ;; esac; return 1; }
+name_hidden() { failing_dot; network_has '"name_hidden":true'; }
+dot_blocked() { failing_dot; network_has '"dot_blocked":true'; }
+# The dump is large: read all of it before looking (see posted, below).
+notified_blocked() {
+    case "$(sh_dev "dumpsys notification --noredact")" in *"This network blocks encrypted DNS"*) return 0 ;; esac
+    return 1
+}
+out="$(cut_name -I)"
+case "$out" in
+    done*) ok "this kernel can cut connections by the server's name" ;;
+    *) bad "iptables -m string: $out" ;;
+esac
+out="$(ctl settings-apply RESOLVER=quad9)"
+echo "$out" | grep -q '"applied":true' && ok "Quad9 set" || bad "Quad9: $out"
+wait_until 240 "cut by name: the name is hidden by itself" name_hidden
+wait_until 30 "cut by name: resolves over DNS-over-TLS" resolves www.gnu.org
+status_has '"network_dns":""' && status_has '"health_error":""' && ok "cut by name: Unbound itself answers, nothing reported" \
+    || bad "cut by name: $(ctl status)"
+wait_until 10 "cut by name: module list says running" desc_has "[Running · Quad9"
+notified_blocked && bad "cut by name: a notification, though hiding helped" || ok "cut by name: no notification"
+cut_dot -I
+wait_until 240 "port 853 blocked too: said to block encrypted DNS" dot_blocked
+wait_until 10 "port 853 blocked: module list says so" desc_has "[⚠ Network DNS fallback · This network blocks encrypted DNS · "
+status_has "hiding the server's name did not help, so the network's DNS servers answer" && ok "port 853 blocked: status says why" \
+    || bad "port 853 blocked: status: $(ctl status)"
+wait_until 20 "port 853 blocked: a notification" notified_blocked
+wait_until 30 "port 853 blocked: ordinary names resolve through the network's DNS" resolves www.python.org
+cut_dot -D
+cut_name -D >/dev/null
+ctl redirect on >/dev/null
+wait_until 60 "nothing cut: back to DNS-over-TLS" status_has '"network_dns":""'
+network_has '"name_hidden":false,"dot_blocked":false' && ok "nothing cut: the name is sent again, nothing said" \
+    || bad "nothing cut: $(ctl network)"
+sh_dev "grep -E 'health:|network check:|notify:' /data/adb/unbound/log/module.log | tail -n 14" || true
+out="$(ctl settings-apply RESOLVER=recursive)"
+echo "$out" | grep -q '"applied":true' && ok "back to recursive" || bad "back to recursive: $out"
+wait_until 30 "resolves recursively again" resolves www.kernel.org
+
 # The same with an Unbound just restarted (settings changes reload it).
 ctl restart >/dev/null
 wait_until 30 "redirect back after a restart" redirect_active

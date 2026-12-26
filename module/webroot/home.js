@@ -141,6 +141,13 @@
     if (n.spoof_last && Date.now() / 1000 - n.spoof_last < 86400) {
       note('warn', `At ${clockTime(n.spoof_last)}, Unbound got a flood of forged replies, a sign that someone tried to poison its cache. It emptied the cache (and the saved copy) to be safe. If this keeps happening on one network, avoid it or use an encrypted resolver.`);
     }
+    if (n.name_hidden) note('', 'This network blocks encrypted DNS by the server\'s name, so the name is hidden here and your lookups stay encrypted. Servers that need it, such as NextDNS and ControlD, don\'t answer until you are on another network.');
+    if (n.dot_blocked) {
+      note('warn', `This network blocks encrypted DNS, and hiding the server's name did not help. ${{
+        network: 'The network\'s own DNS answers for now: your blocklists still work, but the network can see your lookups.',
+        held: 'Apps use the network\'s DNS for now, without blocking.',
+      }[u.now] || 'Lookups fail here, because falling back to the network\'s DNS is off.'}`);
+    }
     if (net.vpn) note('', 'A VPN is on. Apps whose traffic goes through it may use the VPN\'s DNS instead of Unbound.');
     if (net.nat64) note('', 'IPv6-only network: IPv4 reaches the internet through NAT64.');
 
@@ -165,7 +172,7 @@
     $('net-check-when').textContent = n.check_running ? 'Checking…'
       : (c ? `Checked ${ago(c.time)}${n.check_current ? '' : ', on an earlier network'}` : '');
     $('net-check-btn').disabled = n.check_running;
-    $('net-fix').hidden = !(c && n.check_current && c.verdict === 'sni' && !n.hide_sni);
+    $('net-fix').hidden = !(c && n.check_current && c.verdict === 'sni' && !n.hide_sni && !n.name_hidden && !n.dot_blocked);
 
     $('net-events').replaceChildren(...(n.events.length
       ? n.events.map((e) => el('li', { title: e.time }, `${e.time.slice(11, 16)} · ${e.text}`))
