@@ -941,7 +941,8 @@ failing_lookups() {
     held_off
 }
 wait_until 180 "redirect held off while Unbound cannot resolve" failing_lookups
-redirect_inactive && ok "redirect rules removed meanwhile" || bad "redirect still in place"
+# The status says so a moment before the rules go.
+wait_until 10 "redirect rules removed meanwhile" redirect_inactive
 ctl status | has '"health_error":"Unbound cannot resolve' && ok "status says why" || bad "status: $(ctl status)"
 wait_until 10 "module list says Unbound cannot resolve" desc_has "[⚠ Not blocking · Unbound cannot resolve on this network, so apps use the network's DNS] "
 wait_until 30 "apps resolve through the network's DNS meanwhile" resolves www.debian.org
@@ -1191,8 +1192,9 @@ X
     top_app() { sh_dev "dumpsys activity activities" | sed -n 's/.*topResumedActivity=[^ ]* [^ ]* \([^ ]*\).*/\1/p' | head -n 1; }
     # signin_open: the Wi-Fi anew, then what a tap on Android's "Sign in to
     # network" notification sends: a broadcast with a name of its own for each
-    # network. (Tapping itself did not always arrive.) $on_top: what is on top
-    # some seconds later, as the login app opens first in either case.
+    # network, both numbers in it sometimes negative. (Tapping itself did not
+    # always arrive.) $on_top: what is on top some seconds later, as the login
+    # app opens first in either case.
     signin_open() {
         local a=""
         on_top="nothing: Android sees no sign-in page"
@@ -1201,7 +1203,7 @@ X
             svc wifi disable; sleep 3; : > /data/local/tmp/portal.log; logcat -c; svc wifi enable"
         for _ in $(seq 30); do
             sleep 1
-            a="$(sh_dev "dumpsys activity broadcasts" | grep -oE 'android\.net\.netmon\.launchCaptivePortalApp_[0-9]+_-?[0-9]+' | sort -u | tail -n 1)"
+            a="$(sh_dev "dumpsys activity broadcasts" | grep -aoE 'android\.net\.netmon\.launchCaptivePortalApp_-?[0-9]+_-?[0-9]+' | sort -u | tail -n 1)"
             [ -z "$a" ] || break
         done
         [ -n "$a" ] || return 1
@@ -1215,6 +1217,7 @@ X
     }
     signin_diag() {
         echo "     sent: ${signin_sent:-nothing}"
+        sh_dev "dumpsys activity broadcasts" | grep -a 'netmon' | sort -u | head -n 4 | cut -c1-200 | sed 's/^/     /' || true
         sh_dev "cat /data/local/tmp/portal.log; device_config get $tab_flag; dumpsys connectivity | grep -oE 'ni\{WIFI[^}]*\}|CAPTIVE_PORTAL' | sort | uniq -c
             logcat -d | grep -iE 'captive|ActivityTaskManager: (START|Background)|AndroidRuntime' | grep -v 'adbd' | tail -n 40" | cut -c1-330 | sed 's/^/     /'
     }
