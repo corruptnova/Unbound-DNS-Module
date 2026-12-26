@@ -1189,33 +1189,49 @@ X
         settings put global captive_portal_http_url http://127.0.0.1:8765/generate_204
         settings put global captive_portal_https_url https://127.0.0.1:8766/generate_204"
     top_app() { sh_dev "dumpsys activity activities" | sed -n 's/.*topResumedActivity=[^ ]* [^ ]* \([^ ]*\).*/\1/p' | head -n 1; }
-    # signin_open: the Wi-Fi anew, then a tap on Android's "Sign in" notification.
+    # signin_open: the Wi-Fi anew, then a tap on Android's "Sign in" notification,
+    # again if nothing opens (it may just be moving). $on_top: what is on top
+    # some seconds later, as the login app opens first in either case.
     signin_open() {
-        local xy ui
-        sh_dev "am force-stop com.android.chrome; svc wifi disable; sleep 3; svc wifi enable; input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; logcat -c"
-        for _ in $(seq 20); do
-            sleep 2
-            sh_dev "cmd statusbar expand-notifications"; sleep 1
+        local xy="" ui=""
+        sh_dev "am force-stop com.android.chrome; am force-stop com.google.android.captiveportallogin; input keyevent KEYCODE_HOME
+            svc wifi disable; sleep 3; : > /data/local/tmp/portal.log; svc wifi enable; input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; logcat -c"
+        for _ in $(seq 12); do
+            sh_dev "cmd statusbar expand-notifications"; sleep 3
             ui="$(sh_dev "uiautomator dump /data/local/tmp/ui.xml >/dev/null 2>&1; cat /data/local/tmp/ui.xml" | sed 's/<node/\n<node/g')"
             xy="$(echo "$ui" | sed -n 's/.*text="[^"]*[Ss]ign in to[^"]*".*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p' | head -n 1)"
-            [ -n "$xy" ] && break
+            [ -n "$xy" ] || continue
+            # shellcheck disable=SC2086  # four numbers
+            set -- $xy
+            sh_dev "input tap $((($1 + $3) / 2)) $((($2 + $4) / 2))"
+            for _ in 1 2 3 4 5; do
+                sleep 1
+                case "$(top_app)" in *captiveportallogin*|*chrome*) sleep 8; on_top="$(top_app)"; return 0 ;; esac
+            done
         done
-        [ -n "$xy" ] || { echo "     no such notification; on the screen: $(echo "$ui" | sed -n 's/.*text="\([^"][^"]*\)".*/\1/p' | tr '\n' '|' | cut -c1-500)"; return 1; }
-        # shellcheck disable=SC2086  # four numbers
-        set -- $xy
-        sh_dev "input tap $((($1 + $3) / 2)) $((($2 + $4) / 2))"
-        sleep 12
+        on_top="nothing (tapped at: ${xy:-no such notification}; on the screen: $(echo "$ui" | sed -n 's/.*text="\([^"][^"]*\)".*/\1/p' | tr '\n' '|' | cut -c1-400))"
+        return 1
     }
-    signin_note() {
-        echo "note: $1: on top: $(top_app)"
-        sh_dev "tail -n 6 /data/local/tmp/portal.log; logcat -d | grep -iE 'CaptivePortalLogin|START u0.*(captive|chrome)' | tail -n 12; dumpsys connectivity | grep -oE 'ni\{WIFI[^}]*\}|CAPTIVE_PORTAL[A-Z_&]*' | sort | uniq -c" | cut -c1-260 | sed 's/^/     /'
+    signin_diag() {
+        sh_dev "cat /data/local/tmp/portal.log; device_config get $tab_flag; logcat -d | grep -E 'CaptivePortalLoginActivity: |START u0.*(captive|chrome)' | tail -n 12; dumpsys connectivity | grep -oE 'ni\{WIFI[^}]*\}|CAPTIVE_PORTAL' | sort | uniq -c" | cut -c1-260 | sed 's/^/     /'
     }
+    page_seen() { sh_dev "cat /data/local/tmp/portal.log" | has '^GET /login .*; wv)'; }
+    # Without the module, to see that this Android does open the browser.
     sh_dev "device_config put $tab_flag 1" >/dev/null
-    signin_open; signin_note "module off, Google's value $(sh_dev "device_config get $tab_flag")"
-    sh_dev "input keyevent KEYCODE_HOME; rm -f $MOD/disable; ASH_STANDALONE=1 /data/adb/ksu/bin/busybox sh $MOD/service.sh"
-    wait_quietly 60 tab_is -1
+    signin_open
+    case "$on_top" in
+        *chrome*) ok "without the module: the browser opens it" ;;
+        *) echo "note: without the module the browser does not open it here either, so the next check says little: $on_top"; signin_diag ;;
+    esac
+    sh_dev "rm -f $MOD/disable; ASH_STANDALONE=1 /data/adb/ksu/bin/busybox sh $MOD/service.sh"
+    wait_until 60 "the module on again, the flag at -1" tab_is -1
     sh_dev "device_config put $tab_flag 1" >/dev/null
-    signin_open; signin_note "module on, the flag $(sh_dev "device_config get $tab_flag")"
+    signin_open
+    case "$on_top" in
+        *captiveportallogin*) ok "with the module: the login app keeps it" ;;
+        *) bad "with the module: on top: $on_top"; signin_diag ;;
+    esac
+    wait_until 10 "and shows the page" page_seen || signin_diag
 fi
 
 if [ "$FAILS" -gt 0 ]; then
