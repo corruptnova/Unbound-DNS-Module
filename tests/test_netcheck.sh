@@ -55,14 +55,67 @@ ctl settings-apply HIDE_SNI=1 >/dev/null
 j="$(ctl netcheck)"
 assert_contains "name hidden: Unbound's way gets through" '"verdict":"ok"' "$j"
 
-tls dns.quad9.net port; tls 9.9.9.9 port
+tls dns.quad9.net port; tls 9.9.9.9 port; tls 1.1.1.1 port
 assert_contains "nothing connects" '"verdict":"port"' "$(ctl netcheck)"
-tls dns.quad9.net cert; tls 9.9.9.9 cut
+tls dns.quad9.net cert; tls 9.9.9.9 cut; tls cloudflare-dns.com cert
 ctl settings-apply HIDE_SNI=0 >/dev/null
 j="$(ctl netcheck)"
 assert_contains "certificate not valid" '"verdict":"intercept"' "$j"
 assert_contains "intercepted: said" "intercepts encrypted connections" "$j"
 reset_tls
+
+# Servers of one provider only: that they do not answer may be their fault.
+# Cloudflare's 1.1.1.1 tells: where it works, the network does not block.
+tls dns.quad9.net port; tls 9.9.9.9 port
+: > "$STUB_STATE/calls.log"
+j="$(ctl netcheck)"
+assert_contains "one provider, down: not the network's doing" '"verdict":"servers"' "$j"
+assert_contains "one provider, down: said" "Encrypted DNS gets through on this network, but the servers you chose do not answer" "$j"
+assert_contains "one provider, down: 1.1.1.1 tried, with its name" "curl --connect-to cloudflare-dns.com:853:1.1.1.1:853" "$(cat "$STUB_STATE/calls.log")"
+assert_not_contains "one provider, down: 1.1.1.1 is not listed as a server" "cloudflare" "$j"
+tls dns.quad9.net cut; tls 9.9.9.9 cut
+assert_contains "one provider, handshake fails: the same" '"verdict":"servers"' "$(ctl netcheck)"
+tls dns.quad9.net cert; tls 9.9.9.9 ok
+assert_contains "one provider, its certificate not valid: the same" '"verdict":"servers"' "$(ctl netcheck)"
+tls cloudflare-dns.com cert
+assert_contains "certificates not valid here for others either: the name may do it" '"verdict":"sni"' "$(ctl netcheck)"
+tls cloudflare-dns.com ok; tls dns.quad9.net cut
+assert_contains "cut by name, not without it: the network's doing" '"verdict":"sni"' "$(ctl netcheck)"
+reset_tls
+: > "$STUB_STATE/calls.log"
+ctl netcheck >/dev/null
+assert_not_contains "works: 1.1.1.1 not tried" "cloudflare-dns.com" "$(cat "$STUB_STATE/calls.log")"
+ctl settings-apply RESOLVER=cloudflare >/dev/null
+tls cloudflare-dns.com port; tls 1.1.1.1 port
+: > "$STUB_STATE/calls.log"
+assert_contains "Cloudflare itself does not connect: blocked" '"verdict":"port"' "$(ctl netcheck)"
+assert_eq "Cloudflare itself: tried once" 1 "$(grep -c '^curl --connect-to cloudflare-dns.com:853' "$STUB_STATE/calls.log")"
+ctl settings-apply RESOLVER=quad9 >/dev/null
+reset_tls
+
+# What the supervisor starts tells it once it has ended, and logs only what
+# changed: it runs at each look while Unbound cannot resolve.
+rm -f "$D/run/netcheck.new"
+ctl netcheck >/dev/null
+[ -e "$D/run/netcheck.new" ] && pass || fail "a check that ended is marked for the supervisor"
+_n="$(grep -c 'network check: ok' "$D/log/module.log")"
+ctl netcheck auto >/dev/null
+assert_eq "the supervisor's, nothing new: not logged" "$_n" "$(grep -c 'network check: ok' "$D/log/module.log")"
+tls dns.quad9.net cut
+_n="$(grep -c 'network check: sni' "$D/log/module.log")"
+ctl netcheck auto >/dev/null; ctl netcheck auto >/dev/null
+assert_eq "the supervisor's, another answer: logged once" $((_n + 1)) "$(grep -c 'network check: sni' "$D/log/module.log")"
+
+# Hidden on this network by the module itself: Unbound's way is without it.
+echo "100 on" > "$D/run/hidename"
+j="$(ctl netcheck)"
+assert_contains "hidden here: Unbound's way gets through" '"verdict":"ok"' "$j"
+assert_contains "hidden here: said" "This network blocks encrypted DNS by the server's name, so the module hides the name here. Encrypted DNS gets through." "$j"
+echo "100 blocked" > "$D/run/hidename"
+j="$(ctl netcheck)"
+assert_contains "did not help: said" "This network blocks encrypted DNS, and hiding the server's name did not help." "$j"
+assert_not_contains "did not help: not suggested" "should get through" "$j"
+rm -f "$D/run/hidename"; reset_tls
 
 date -u -d @$(( $(date +%s) - 3600 )) '+%a, %d %b %Y %H:%M:%S GMT' > "$STUB_STATE/http-date" 2>/dev/null \
     || busybox date -u -d @$(( $(date +%s) - 3600 )) '+%a, %d %b %Y %H:%M:%S GMT' > "$STUB_STATE/http-date"
@@ -91,6 +144,17 @@ j="$(ctl netcheck)"
 assert_contains "custom: first IPv4 of the first name, its port" '{"addr":"192.0.2.1","port":8853,"name":"a.example"' "$j"
 assert_contains "custom: the second name" '{"addr":"192.0.2.2","port":853,"name":"b.example"' "$j"
 assert_not_contains "custom: two servers at most" "c.example" "$j"
+ctl settings-apply "FORWARDERS=45.90.28.0#one.dns.nextdns.io,45.90.30.0#two.dns.nextdns.io,9.9.9.11#dns11.quad9.net,1.1.1.1#cloudflare-dns.com" >/dev/null
+j="$(ctl netcheck)"
+assert_contains "two of one provider: the first of them" '"name":"one.dns.nextdns.io"' "$j"
+assert_not_contains "two of one provider: not both" "two.dns.nextdns.io" "$j"
+assert_contains "two of one provider: and another provider's" '"name":"dns11.quad9.net"' "$j"
+assert_not_contains "still two at most" '"cloudflare-dns.com"' "$j"
+# NextDNS answers nobody without the name; Quad9 does.
+tls one.dns.nextdns.io cut; tls 45.90.28.0 cut; tls dns11.quad9.net cut
+assert_contains "one of them gets through without the name: by name" '"verdict":"sni"' "$(ctl netcheck)"
+reset_tls
+ctl settings-apply "FORWARDERS=192.0.2.1@8853#a.example,192.0.2.2#b.example,192.0.2.3#c.example" >/dev/null
 tls a.example cut; tls b.example ok
 assert_contains "one server gets through: ok" '"verdict":"ok"' "$(ctl netcheck)"
 reset_tls
@@ -169,6 +233,30 @@ echo 100 > "$STUB_STATE/default-network"
 : > "$D/run/bypass"
 assert_contains "held off" '"summary":{"level":"bad","text":"Wi-Fi · not blocking: Unbound cannot resolve here"}' "$(ctl network)"
 rm -f "$D/run/bypass" "$D/run/netdns"
+
+# What the supervisor did about the server's name (hidename.sh), on this
+# network only.
+echo "100 blocked" > "$D/run/hidename"; echo "$UBP 192.0.2.53" > "$D/run/netdns"
+tls 9.9.9.9 cut; ctl netcheck >/dev/null
+j="$(ctl network)"
+assert_json "blocks: network json" "$j"
+assert_contains "blocks: the network's DNS" '"summary":{"level":"warn","text":"Wi-Fi · network'"'"'s DNS: encrypted DNS blocked"}' "$j"
+assert_contains "blocks: flagged" '"name_hidden":false,"dot_blocked":true,' "$j"
+rm -f "$D/run/netdns"; : > "$D/run/bypass"
+assert_contains "blocks: held off" '"summary":{"level":"bad","text":"Wi-Fi · not blocking: encrypted DNS blocked"}' "$(ctl network)"
+rm -f "$D/run/bypass"; echo "DNS fails" > "$D/run/health.error"
+assert_contains "blocks, falling back off" '"summary":{"level":"bad","text":"Wi-Fi · lookups fail: encrypted DNS blocked"}' "$(ctl network)"
+echo "101 blocked" > "$D/run/hidename"
+j="$(ctl network)"
+assert_contains "another network blocks: not said of this one" '"text":"Wi-Fi · lookups fail: Unbound cannot resolve here"' "$j"
+assert_contains "another network blocks: not flagged" '"name_hidden":false,"dot_blocked":false,' "$j"
+rm -f "$D/run/health.error"; echo "100 on" > "$D/run/hidename"
+j="$(ctl network)"
+assert_contains "hidden here: the line" '"summary":{"level":"ok","text":"Wi-Fi · server name hidden on this network"}' "$j"
+assert_contains "hidden here: flagged, the setting off" '"name_hidden":true,"dot_blocked":false,"hide_sni":false' "$j"
+assert_contains "diagnostics: hidden here" "server name: hidden on network 100" "$(ctl diag 2>/dev/null)"
+rm -f "$D/run/hidename"; reset_tls
+assert_contains "diagnostics: sent" "server name: sent" "$(ctl diag 2>/dev/null)"
 
 echo none > "$STUB_STATE/default-network"
 assert_contains "no network" '"text":"No network"' "$(ctl network)"

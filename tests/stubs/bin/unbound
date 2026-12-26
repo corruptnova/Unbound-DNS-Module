@@ -11,6 +11,8 @@
 # $STUB_STATE/unbound-test.pid and "listens" (a line in proc_net_udp), and
 # leaves the main one's state alone; with $STUB_STATE/test-start-fails, it
 # exits at once, as when something else has its port.
+# $STUB_STATE/ub.nosni (ub-test.nosni for the test Unbound) is there while it
+# sends no server name (tls-use-sni: no in the options file it was given).
 case "$*" in *test.conf*) test=1 ;; *) test=0 ;; esac
 if grep -q BROKEN "$UNBOUND_DATA/custom.conf" 2>/dev/null; then
     sleep 1   # the real one takes a moment to read its config before failing
@@ -46,6 +48,10 @@ if [ -s "$STUB_STATE/fail-if" ] && grep -q "$(cat "$STUB_STATE/fail-if")" "$UNBO
     exit 1
 fi
 if [ "$test" = 1 ]; then
+    rm -f "$STUB_STATE/ub-test.nosni"
+    # The file names in it are the phone's (/data/adb/unbound/...).
+    f="$(sed -n 's/^include: ".*\/\([^/]*options\.conf\)"$/\1/p' "$UNBOUND_DATA/test.conf")"
+    grep -q 'tls-use-sni: no' "$UNBOUND_DATA/$f" 2>/dev/null && : > "$STUB_STATE/ub-test.nosni"
     echo $$ > "$STUB_STATE/unbound-test.pid"
     echo "  12: 0100007F:14D8 00000000:0000 07 00000000:00000000 00:00000000 00000000  3003        0 4242 2 0000000000000000 0" \
         >> "$STUB_STATE/proc_net_udp"
@@ -53,7 +59,8 @@ if [ "$test" = 1 ]; then
     while :; do sleep 1; done
 fi
 # A new Unbound has the configured upstream, no local zone forwarded or lifted.
-rm -f "$STUB_STATE/ub.forward" "$STUB_STATE/ub.zones" "$STUB_STATE/ub.lifted"
+rm -f "$STUB_STATE/ub.forward" "$STUB_STATE/ub.zones" "$STUB_STATE/ub.lifted" "$STUB_STATE/ub.nosni"
+grep -q 'tls-use-sni: no' "$UNBOUND_DATA/options.conf" 2>/dev/null && : > "$STUB_STATE/ub.nosni"
 echo $$ > "$STUB_STATE/unbound.pid"
 echo "unbound started" >> "$STUB_STATE/calls.log"
 for k in queries hits miss servfail cached; do echo 0 > "$STUB_STATE/ub.$k"; done   # a fresh start: counters and cache empty

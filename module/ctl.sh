@@ -31,6 +31,7 @@ UNBOUND_MODDIR="${UNBOUND_MODDIR:-$(cd "${0%/*}" && pwd)}"
 . "$LIB_DIR/redirect.sh"
 . "$LIB_DIR/hotspot.sh"
 . "$LIB_DIR/settings.sh"
+. "$LIB_DIR/hidename.sh"
 . "$LIB_DIR/localnet.sh"
 . "$LIB_DIR/daemon.sh"
 . "$LIB_DIR/fallback.sh"
@@ -708,6 +709,7 @@ cmd_diag() {
     echo "private_dns_mode: $(settings get global private_dns_mode 2>/dev/null)"
     localnames_info
     localnet_info
+    hidename_info
     _sec "NAT64 / 464XLAT (IPv6-only networks)"
     dumpsys connectivity 2>/dev/null | grep -oE 'Nat64Prefix: [^ ]+|v4-[a-z0-9_]+' | sort -u
     ip -4 addr 2>/dev/null | grep -E '^[0-9]+: v4-|inet 192\.0\.0\.' 
@@ -968,7 +970,9 @@ case "$cmd" in
     network) network_json ;;
     netcheck)
         lock_wait netcheck 60 || die "a network check is still running"
-        netcheck_run; unlock netcheck
+        netcheck_run "${1:-}"; unlock netcheck
+        # Unbound cannot resolve: the supervisor acts on it (hidename.sh).
+        [ -f "$RUN/health.error" ] && wake_daemon
         netcheck_json; echo ;;
     stats-reset) stats_reset && printf '{"ok":true}\n' ;;
     cache-clear) run_locked apply 60 _do_cache_clear ;;

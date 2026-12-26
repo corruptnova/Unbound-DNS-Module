@@ -247,8 +247,9 @@ upstream_restore() {
 # of the trust anchor it reads but never writes back. It is stopped after
 # every check.
 
-# write_test_conf: test.conf, test-runtime.conf and test-root.key, from the
-# main configuration as it is now.
+# write_test_conf [hide]: test.conf, test-runtime.conf and test-root.key, from
+# the main configuration as it is now. "hide": with options that hide the
+# server's name (test-options.conf), whatever the main one does.
 write_test_conf() {
     _tk="$(ub_read root.key 2>/dev/null)"
     # Without an anchor it would not validate, and so pass where the main
@@ -256,9 +257,19 @@ write_test_conf() {
     [ -n "$_tk" ] || _tk="$(cat "$MODDIR/conf/root.key" 2>/dev/null)"
     printf '%s\n' "$_tk" > "$DATA/test-root.key" || return 1
     write_runtime_conf "$TEST_PORT" "$DATA/test-runtime.conf" || return 1
+    _wt_o=options.conf
+    if [ "${1:-}" = hide ]; then
+        _wt_o=test-options.conf
+        awk '/^[ \t]*tls-use-sni:/ { next }
+            { print }
+            /^server:$/ && !d { print "    tls-use-sni: no"; d = 1 }' "$OPTIONS_CONF" > "$DATA/$_wt_o" || return 1
+        chown 0:"$UB_UID" "$DATA/$_wt_o" 2>/dev/null
+        chmod 0640 "$DATA/$_wt_o"
+    fi
     sed -e '/^include: "[^"]*\/control\.conf"$/d' \
         -e '/^include: "[^"]*\/blocklist\.conf"$/d' \
         -e 's|^include: "\(.*\)/runtime\.conf"$|include: "\1/test-runtime.conf"|' \
+        -e 's|^include: "\(.*\)/options\.conf"$|include: "\1/'"$_wt_o"'"|' \
         -e 's|^\([[:space:]]*\)auto-trust-anchor-file:[[:space:]]*"\(.*\)/var/root\.key"|\1trust-anchor-file: "\2/test-root.key"|' \
         "$CONF" > "$TEST_CONF.tmp" && mv -f "$TEST_CONF.tmp" "$TEST_CONF" || return 1
     chown 0:"$UB_UID" "$TEST_CONF" "$DATA/test-runtime.conf" "$DATA/test-root.key" 2>/dev/null
@@ -268,14 +279,15 @@ write_test_conf() {
 # test_unbound_nap: a short wait (whole seconds where sleep has no fractions).
 test_unbound_nap() { sleep 0.2 2>/dev/null || sleep 1; }
 
-# test_unbound_check: start the test Unbound, ask it once it listens (twice:
+# test_unbound_check [hide]: start the test Unbound ("hide": it hides the
+# server's name, see write_test_conf), ask it once it listens (twice:
 # one lost packet is no answer), and stop it. Returns 0 if it answered, 1 if
 # it did not, 2 if it never listened: it exited (its port taken, say), was
 # not listening within UNBOUND_TEST_START_TIMEOUT (10) s, or the supervisor
 # is stopping.
 test_unbound_check() {
     test_unbound_stop
-    write_test_conf || return 1
+    write_test_conf "${1:-}" || return 1
     "$BIN/unbound" -d -c "$TEST_CONF" > "$RUN/test-unbound.log" 2>&1 &
     _tu=$!
     echo "$_tu" > "$RUN/test-unbound.pid"

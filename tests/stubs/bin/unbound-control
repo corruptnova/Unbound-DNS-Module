@@ -37,8 +37,12 @@ line_drop() {
     [ -f "$STUB_STATE/$1" ] || return 0
     awk -v z="$2" '$1 != z' "$STUB_STATE/$1" > "$STUB_STATE/$1.new" && mv -f "$STUB_STATE/$1.new" "$STUB_STATE/$1"
 }
-# dropped: what a reload drops, switched while Unbound ran.
-dropped() { rm -f "$STUB_STATE/ub.forward" "$STUB_STATE/ub.zones" "$STUB_STATE/ub.lifted"; }
+# dropped: what a reload drops, switched while Unbound ran; and whether it
+# sends the server's name is read again (ub.nosni, see the fake unbound).
+dropped() {
+    rm -f "$STUB_STATE/ub.forward" "$STUB_STATE/ub.zones" "$STUB_STATE/ub.lifted" "$STUB_STATE/ub.nosni"
+    ! grep -q 'tls-use-sni: no' "$UNBOUND_DATA/options.conf" 2>/dev/null || : > "$STUB_STATE/ub.nosni"
+}
 unloadable() {
     # $STUB_STATE/reload-dies: the next reload ends Unbound (once).
     if [ -f "$STUB_STATE/reload-dies" ]; then

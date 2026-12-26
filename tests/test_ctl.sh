@@ -880,13 +880,13 @@ assert_not_contains "recursive: encrypted DNS not blamed" "encrypted DNS" "$st"
 ctl settings-apply RESOLVER=quad9 >/dev/null
 wait_for 10 sh -c "sh '$MOD/ctl.sh' status | grep -q 'the network may block encrypted DNS'" && pass \
     || fail "encrypted: the network may block encrypted DNS: $(ctl status)"
-assert_contains "encrypted: hiding the server name suggested" "Hide server name" "$(ctl status)"
+assert_contains "encrypted: Recursive suggested" "choosing Recursive" "$(ctl status)"
+assert_not_contains "encrypted: hiding the server name not suggested: the module tries it itself" "Hide server name" "$(ctl status)"
 wait_for 20 grep -q "network check: " "$D/log/module.log" && pass \
     || fail "encrypted and cannot resolve: the network is checked"
 ctl settings-apply HIDE_SNI=1 >/dev/null
-wait_for 10 sh -c "! sh '$MOD/ctl.sh' status | grep -q 'Hide server name'" && pass \
-    || fail "server name hidden: not suggested again: $(ctl status)"
-assert_contains "server name hidden: recursive suggested" "choosing Recursive" "$(ctl status)"
+wait_for 10 sh -c "sh '$MOD/ctl.sh' status | grep -q 'choosing Recursive'" && pass \
+    || fail "server name hidden: Recursive suggested: $(ctl status)"
 ctl settings-apply RESOLVER=recursive HIDE_SNI=0 >/dev/null
 bypassed && pass || fail "still held off after the resolver changes"
 # Falling back off: the redirect comes back, and the failure is reported.

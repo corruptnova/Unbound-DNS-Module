@@ -6,7 +6,10 @@
 # port 5336 (the test Unbound) only while the fake test Unbound runs; on
 # 5335 while it forwards to the network's servers (ub.forward "+i ..."), with
 # the code in $STUB_STATE/probe-network (default 3). $STUB_STATE/probe-delay:
-# seconds each probe takes. "prove" prints $STUB_STATE/prove.NAME (NAME, the
+# seconds each probe takes. With $STUB_STATE/name-cut, the network cuts what
+# names its server: an Unbound asking its own servers answers only while it
+# hides the name (ub.nosni, see the fake unbound); with name-cut-main, the
+# main one does not even then. "prove" prints $STUB_STATE/prove.NAME (NAME, the
 # 5th word after "prove") if that file exists, else "3 0"; with
 # $STUB_STATE/prove-dies, Unbound exits meanwhile and there is no answer
 # (once).
@@ -29,10 +32,13 @@ case "$mode" in
         r="$(cat "$STUB_STATE/probe" 2>/dev/null || echo 3)"
         if [ "$4" = 5336 ]; then
             tp="$(cat "$STUB_STATE/unbound-test.pid" 2>/dev/null)"
+            [ ! -f "$STUB_STATE/name-cut" ] || { [ -f "$STUB_STATE/ub-test.nosni" ] && r=3 || r=none; }
             [ -n "$tp" ] && kill -0 "$tp" 2>/dev/null || r=none
         else
             case "$(cat "$STUB_STATE/ub.forward" 2>/dev/null)" in
                 "+i "*) r="$(cat "$STUB_STATE/probe-network" 2>/dev/null || echo 3)" ;;
+                *) [ ! -f "$STUB_STATE/name-cut" ] || { [ -f "$STUB_STATE/ub.nosni" ] \
+                        && [ ! -f "$STUB_STATE/name-cut-main" ] && r=3 || r=none; } ;;
             esac
         fi
         [ "$r" = none ] && { echo "dropexec: no answer" >&2; exit 125; }

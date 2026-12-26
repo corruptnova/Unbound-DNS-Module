@@ -6,17 +6,22 @@ NETCHECK="$RUN/netcheck"        # the last check: key=value lines, "server=" one
 NETCHECK_CLOCK_URL="${UNBOUND_CLOCK_URL:-https://1.1.1.1/}"
 
 # _nc_targets: up to two encrypted servers to try, "ADDR PORT NAME" a line:
-# for each TLS name in the configured servers (in their order), its first
-# IPv4 address, else its first address.
+# of each provider in the configured servers (in their order; the last two
+# parts of the TLS name tell them apart), the first name, at its first IPv4
+# address, else its first address. Two names of one provider would say
+# nothing about the servers after them.
 _nc_targets() {
     configured_forwarders | awk '{
         a = $0; n = ""; p = 853
         i = index(a, "#"); if (i) { n = substr(a, i + 1); a = substr(a, 1, i - 1) }
         if (match(a, /@[0-9]+$/)) { p = substr(a, RSTART + 1); a = substr(a, 1, RSTART - 1) }
-        if (!(n in first)) { first[n] = a " " p; order[++k] = n }
+        c = split(tolower(n), l, "."); o = (c > 1) ? l[c - 1] "." l[c] : tolower(n)
+        if (!(o in name)) { name[o] = n; order[++k] = o }
+        if (n != name[o]) next
+        if (!(n in first)) first[n] = a " " p
         if (a !~ /:/ && !(n in four)) four[n] = a " " p
     }
-    END { for (i = 1; i <= k && i <= 2; i++) { n = order[i]; print ((n in four) ? four[n] : first[n]) " " n } }'
+    END { for (i = 1; i <= k && i <= 2; i++) { n = name[order[i]]; print ((n in four) ? four[n] : first[n]) " " n } }'
 }
 
 # _nc_curl ARG...: the module's curl as Unbound's user (whom the module's own
@@ -73,23 +78,35 @@ _nc_clock() {
 }
 
 # shellcheck disable=SC2154  # _nd_net is set by netdns_read (fallback.sh)
-# netcheck_run: check what the network lets through for the resolver in use,
-# and write NETCHECK. Verdicts, the first that holds: clock (more than 5
-# minutes off), ok (Unbound's way gets through to a server), sni (with the
-# name it fails, without it connects), port (nothing connects), intercept
-# (a certificate not valid for its name), fail. With Recursive there are no
+# netcheck_run [auto]: check what the network lets through for the resolver
+# in use, and write NETCHECK. Verdicts, the first that holds: clock (more
+# than 5 minutes off), ok (Unbound's way gets through to a server), servers
+# (none of the servers does, but 1.1.1.1 does: below), sni (with the name it
+# fails, without it connects), port (nothing connects), intercept (a
+# certificate not valid for its name), fail. With Recursive there are no
 # servers to try: "recursive", with the clock. Without a certificate bundle
 # no certificate is checked (ca=0), so no "intercept" either.
+#
+# Where the servers are all of one provider, it may be the provider that is
+# down, or a server of the user's own, not the network that blocks. Then
+# Cloudflare's 1.1.1.1 is tried too, unless it was the one: where that
+# works, the network lets encrypted DNS through (control=). Not for a server
+# that answers without its name only: that is the network's doing.
+#
+# It ends with run/netcheck.new, for the supervisor. "auto" (started by it):
+# only another verdict, or another network, is logged.
 netcheck_run() {
     netdns_read
-    _nc_res="$(opt RESOLVER)"; _nc_hide="$(opt HIDE_SNI)"
+    _nc_was="$(_nc_get net) $(_nc_get verdict)"
+    _nc_res="$(opt RESOLVER)"; _nc_hide=0; hide_sni && _nc_hide=1
     _nc_ca="$(ca_bundle 2>/dev/null)" || _nc_ca=""
     _nc_off="$(_nc_clock)"
-    _nc_lines=""; _nc_ok=0; _nc_sni=0; _nc_port=1; _nc_cert=0; _nc_any=0
+    _nc_lines=""; _nc_ok=0; _nc_sni=0; _nc_port=1; _nc_cert=0; _nc_any=0; _nc_first=""
     if [ "$_nc_res" != recursive ]; then
         while read -r _nc_a _nc_p _nc_n; do
             [ -n "$_nc_a" ] || continue
-            _nc_any=1
+            _nc_any=$((_nc_any + 1))
+            [ -n "$_nc_first" ] || _nc_first="$_nc_a"
             _nc_named="$(_nc_tls "$_nc_a" "$_nc_p" "$_nc_n")"
             _nc_bare=-
             if [ "$_nc_hide" = 1 ] || [ "$_nc_named" != ok ]; then
@@ -106,11 +123,18 @@ netcheck_run() {
 $(_nc_targets)
 EOF
     fi
+    _nc_ctl=-
+    if [ "$_nc_any" = 1 ] && [ "$_nc_ok" = 0 ] && [ "$_nc_first" != 1.1.1.1 ] \
+            && { [ "$_nc_sni" = 0 ] || [ "$_nc_cert" = 1 ]; }; then
+        if [ "$_nc_hide" = 1 ]; then _nc_ctl="$(_nc_tls 1.1.1.1 853)"
+        else _nc_ctl="$(_nc_tls 1.1.1.1 853 cloudflare-dns.com)"; fi
+    fi
     _nc_abs="${_nc_off#-}"
     if [ -n "$_nc_off" ] && [ "$_nc_abs" -gt 300 ]; then _nc_v=clock
     elif [ "$_nc_res" = recursive ]; then _nc_v=recursive
     elif [ "$_nc_any" = 0 ]; then _nc_v=fail
     elif [ "$_nc_ok" = 1 ]; then _nc_v=ok
+    elif [ "$_nc_ctl" = ok ]; then _nc_v=servers
     elif [ "$_nc_sni" = 1 ]; then _nc_v=sni
     elif [ "$_nc_port" = 1 ]; then _nc_v=port
     elif [ "$_nc_cert" = 1 ]; then _nc_v=intercept
@@ -123,25 +147,41 @@ EOF
         echo "hide=$_nc_hide"
         echo "clock=$_nc_off"
         echo "ca=$([ -n "$_nc_ca" ] && echo 1 || echo 0)"
+        echo "control=$_nc_ctl"
         echo "verdict=$_nc_v"
         printf '%s' "$_nc_lines"
     } > "$NETCHECK.tmp" && mv -f "$NETCHECK.tmp" "$NETCHECK"
-    log "network check: $_nc_v"
+    true > "$RUN/netcheck.new"
+    [ "${1:-}" = auto ] && [ "$_nc_was" = "$_nd_net $_nc_v" ] || log "network check: $_nc_v"
 }
 
 # netcheck_start: the check, in the background (it takes up to half a
-# minute), unless one runs. The supervisor starts it when Unbound cannot
-# resolve with an encrypted resolver.
+# minute), unless one runs. The supervisor starts it at each look that finds
+# Unbound cannot resolve with an encrypted resolver.
 netcheck_start() {
     locked netcheck && return 0
-    sh "$MODDIR/ctl.sh" netcheck >/dev/null 2>&1 &
+    sh "$MODDIR/ctl.sh" netcheck auto >/dev/null 2>&1 &
 }
 
 # _nc_get KEY: KEY's value in NETCHECK.
 _nc_get() { sed -n "s/^$1=//p" "$NETCHECK" 2>/dev/null | head -n 1; }
 
-# netcheck_verdict_text VERDICT: what it means, in a sentence.
+# netcheck_verdict_text VERDICT [NET]: what it means, in a sentence, with
+# what the supervisor found and did on that network since (hidename.sh).
+# shellcheck disable=SC2154  # _hn_net is set by hidename_read
 netcheck_verdict_text() {
+    if [ -n "${2:-}" ]; then
+        hidename_read
+        [ "$_hn_net" = "$2" ] || _hn_state=""
+        case "$_hn_state-$1" in
+            on-ok|on-sni|on-fail)
+                echo "This network blocks encrypted DNS by the server's name, so the module hides the name here. Encrypted DNS gets through."
+                return 0 ;;
+            blocked-sni|blocked-fail)
+                echo "This network blocks encrypted DNS, and hiding the server's name did not help. Recursive may work here."
+                return 0 ;;
+        esac
+    fi
     case "$1" in
         ok) echo "Encrypted DNS gets through on this network." ;;
         sni) if [ "$(opt HIDE_SNI)" = 1 ]; then
@@ -149,6 +189,7 @@ netcheck_verdict_text() {
              else
                  echo "This network blocks encrypted DNS by the server's name. Hide server name should get through."
              fi ;;
+        servers) echo "Encrypted DNS gets through on this network, but the servers you chose do not answer, or their certificate is not valid for their name." ;;
         port) echo "This network blocks encrypted DNS (port 853). Recursive may work here." ;;
         intercept) echo "Something on this network intercepts encrypted connections: the servers' certificates are not valid. Recursive may work here." ;;
         clock) echo "The phone's clock is wrong, so certificates and DNSSEC fail. Set the date and time to automatic." ;;
@@ -162,6 +203,7 @@ netcheck_short() {
     case "$1" in
         sni) echo "encrypted DNS blocked by name" ;;
         port) echo "encrypted DNS blocked" ;;
+        servers) echo "the servers you chose do not answer" ;;
         intercept) echo "encrypted connections intercepted" ;;
         clock) echo "the phone's clock is wrong" ;;
         *) echo "" ;;
@@ -172,7 +214,7 @@ netcheck_short() {
 # whether certificates were checked (a check from before "ca=" says yes).
 netcheck_json() {
     if [ ! -s "$NETCHECK" ]; then printf 'null'; return 0; fi
-    _ncj_v="$(_nc_get verdict)"; _ncj_t="$(netcheck_verdict_text "$_ncj_v")"
+    _ncj_v="$(_nc_get verdict)"; _ncj_t="$(netcheck_verdict_text "$_ncj_v" "$(_nc_get net)")"
     _ncj_c=1; [ "$(_nc_get ca)" = 0 ] && _ncj_c=0
     if [ "$_ncj_c" = 0 ] && [ "$(_nc_get resolver)" != recursive ]; then
         _ncj_t="$_ncj_t The certificates could not be checked: there is no certificate bundle."
@@ -248,6 +290,9 @@ network_json() {
     _nw_spoof="$(cat "$UNWANTED_LAST" 2>/dev/null)"; case "$_nw_spoof" in ''|*[!0-9]*) _nw_spoof=0 ;; esac
     _nw_check_net="$(_nc_get net)"
     _nw_check_v=""; [ -s "$NETCHECK" ] && [ "$_nw_check_net" = "$_nd_net" ] && _nw_check_v="$(_nc_get verdict)"
+    # What the supervisor did about the server's name here (hidename.sh).
+    hidename_read
+    _nw_hn=""; [ -n "$_nd_net" ] && [ "$_hn_net" = "$_nd_net" ] && [ "$(opt RESOLVER)" != recursive ] && _nw_hn="$_hn_state"
     # The one line: the first that applies.
     _nw_lv=ok
     # Falling back off (fail_closed overwrites $_sv): the redirect stays while
@@ -259,9 +304,13 @@ network_json() {
     elif [ "$_nw_type" = "No network" ]; then _nw_lv=warn; _nw_msg="no network"
     elif [ "$_nw_captive" = 1 ]; then _nw_lv=warn; _nw_msg="sign in to this network"
     elif [ "$_nw_now" = held ]; then _nw_lv=bad; _nw_msg="not blocking: Unbound cannot resolve here"
+         [ "$_nw_hn" = blocked ] && _nw_msg="not blocking: encrypted DNS blocked"
     elif [ "$_nw_now" = network ]; then _nw_lv=warn; _nw_msg="network's DNS"
-         _nw_why="$(netcheck_short "$_nw_check_v")"; [ -n "$_nw_why" ] && _nw_msg="$_nw_msg: $_nw_why"
+         _nw_why="$(netcheck_short "$_nw_check_v")"; [ "$_nw_hn" = blocked ] && _nw_why="encrypted DNS blocked"
+         [ -n "$_nw_why" ] && _nw_msg="$_nw_msg: $_nw_why"
     elif [ "$_nw_now" = off ]; then _nw_lv=warn; _nw_msg="redirect off: apps use the network's DNS"
+    elif [ -f "$RUN/health.error" ]; then _nw_lv=bad; _nw_msg="lookups fail: Unbound cannot resolve here"
+         [ "$_nw_hn" = blocked ] && _nw_msg="lookups fail: encrypted DNS blocked"
     else
         case "$_nw_pd" in
             ''|off|null) _nw_msg="all good" ;;
@@ -270,6 +319,7 @@ network_json() {
         if [ "$_nw_msg" = "all good" ] && [ "$_nw_spoof" -gt $(( $(now) - 86400 )) ]; then
             _nw_lv=warn; _nw_msg="possible cache poisoning attempt: cache emptied"
         fi
+        [ "$_nw_msg" = "all good" ] && [ "$_nw_hn" = on ] && _nw_msg="server name hidden on this network"
     fi
     if [ "$_nw_type" = "No network" ]; then _nw_line="No network"; [ "$_nw_msg" = "no network" ] || _nw_line="$_nw_line · $_nw_msg"
     else _nw_line="$_nw_type · $_nw_msg"
@@ -281,6 +331,8 @@ network_json() {
     printf '"upstream":{"now":"%s","since":%s,"want":"%s","network_dns":"%s"},' "$_nw_now" \
         "$(json_num "$_nw_since")" "$(json_esc "$_nw_want")" "$(json_esc "$(cat "$RUN/netdns" 2>/dev/null | cut -d' ' -f2-)")"
     printf '"spoof_last":%s,' "$_nw_spoof"
+    printf '"name_hidden":%s,"dot_blocked":%s,' "$(json_bool "$([ "$_nw_hn" = on ] && echo 1 || echo 0)")" \
+        "$(json_bool "$([ "$_nw_hn" = blocked ] && echo 1 || echo 0)")"
     printf '"hide_sni":%s,"private_dns":"%s","local_names":"%s",' "$(json_bool "$(opt HIDE_SNI)")" \
         "$(json_esc "$_nw_pd")" "$(json_esc "$(localnames_info | sed 's/^local names: //')")"
     printf '"check_running":%s,"check":' "$(locked netcheck && echo true || echo false)"

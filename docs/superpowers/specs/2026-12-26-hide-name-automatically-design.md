@@ -1,9 +1,10 @@
 # Hiding the server's name automatically (design)
 
-Not approved yet. Asked for by the owner on 2026-12-26: "Since blocking can be
-detected, can not sending the server name be done automatically?" and "I would
-also warn if the network continues to block even after automatically switching
-to not sending the server name".
+Asked for by the owner on 2026-12-26: "Since blocking can be detected, can not
+sending the server name be done automatically?" and "I would also warn if the
+network continues to block even after automatically switching to not sending the
+server name". Approved the same day, to go into r7: "Build it first, I want to
+release it under R7".
 
 ## Intent
 
@@ -42,6 +43,22 @@ switch of its own.
   and that hiding the server's name did not help. In the notification, the
   Network card and the module list.
 - By the "Notifications" setting, and not again within 6 hours, as the others.
+
+## Found while planning (my calls)
+
+- The check looks at two server names. Two NextDNS names would hide that Quad9,
+  third in the list, gets through: it takes two providers instead. And as
+  NextDNS answers nobody without the name, "fails with and without it" is tried
+  with the test Unbound too, which has all servers.
+- "Nothing connects" is also what a server that is down looks like. The warning
+  must not blame the network for it: where all servers are of one provider, the
+  check tries Cloudflare's 1.1.1.1 as well (it already asks it for the time).
+  Where that works, the verdict is that the servers do not answer. And without
+  a sign that the internet works at all, there is no warning.
+- The check runs again at each failing look (30 s at first, then up to every 5
+  minutes), as a network can let more through later: after a sign-in, say.
+- With falling back off, a new network was looked at after up to 5 minutes; now
+  within one pass (30 s) as with it on, or the warning would outlive its network.
 
 ## Limits
 

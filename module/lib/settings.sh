@@ -217,8 +217,9 @@ write_options_conf() {
         # Some networks cut TLS connections whose hello names a known DNS
         # server (SNI). Without it the certificate is still checked against
         # the name after "#"; servers that pick their certificate by the name
-        # (ControlD, NextDNS) then fail.
-        if [ "$_resolver" != recursive ] && [ "$(opt HIDE_SNI)" = 1 ]; then
+        # (ControlD, NextDNS) then fail. By the setting, or on this network
+        # only (hidename.sh).
+        if [ "$_resolver" != recursive ] && hide_sni; then
             echo "    tls-use-sni: no"
         fi
         if [ "$_resolver" != recursive ]; then
