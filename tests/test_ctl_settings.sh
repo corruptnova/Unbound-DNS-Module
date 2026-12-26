@@ -129,6 +129,33 @@ for want in "msg-cache-size: 32m" "rrset-cache-size: 64m" "num-threads: 3" "msg-
             "private-address: ::1/128" "private-address: ::/128"; do
     assert_contains "renders $want" "$want" "$opts"
 done
+# Exceptions from rebind protection: kept as one line, each domain once, as
+# the lists have them; a private-domain line for each.
+ctl settings-apply "REBIND_ALLOW=NAS.Example.com.,*.plex.direct, nas.example.com" >/dev/null
+assert_eq "rebind exceptions: kept in one form, each once" "REBIND_ALLOW=nas.example.com,plex.direct" "$(grep '^REBIND_ALLOW' "$D/settings.conf")"
+opts="$(cat "$D/options.conf")"
+assert_eq "rebind exceptions: one line each" 1 "$(printf '%s\n' "$opts" | grep -cFx '    private-domain: "nas.example.com"')"
+assert_contains "rebind exceptions: the second" 'private-domain: "plex.direct"' "$opts"
+assert_contains "rebind exceptions: the rest still protected" "private-address: 192.168.0.0/16" "$opts"
+assert_contains "rebind exceptions: in the JSON" '"REBIND_ALLOW":"nas.example.com,plex.direct"' "$(ctl settings)"
+# What is no domain is refused by name, and nothing is changed; a whole
+# top-level domain too.
+_s="$(cat "$D/settings.conf")"
+for _bad in 'com' '192.168.1.5' 'a b.example' 'x".example.com' 'http://nas.example.com'; do
+    assert_contains "rebind exceptions: refused: $_bad" "not a domain" "$(ctl settings-apply PREFETCH=1 "REBIND_ALLOW=ok.example.com,$_bad" 2>&1)"
+done
+_many="$(i=0; while [ $i -le 20 ]; do printf 'd%s.example.com,' $i; i=$((i + 1)); done)"
+assert_contains "rebind exceptions: 21 refused" "at most 20" "$(ctl settings-apply "REBIND_ALLOW=$_many" 2>&1)"
+assert_eq "rebind exceptions: nothing changed" "$_s" "$(cat "$D/settings.conf")"
+# One edited into settings.conf by hand must not break Unbound's config.
+printf 'REBIND_ALLOW=x".example.com,fine.example.com\n' >> "$D/settings.conf"; ctl setup
+assert_not_contains "rebind exceptions: edited by hand: a broken one left out" 'x"' "$(cat "$D/options.conf")"
+assert_contains "rebind exceptions: edited by hand: the other used" 'private-domain: "fine.example.com"' "$(cat "$D/options.conf")"
+# Named for custom.conf's own rebind protection too, as the local names are.
+ctl settings-apply REBIND_ALLOW=nas.example.com REBIND_PROTECT=0 >/dev/null
+assert_contains "rebind exceptions: named with the switch off" 'private-domain: "nas.example.com"' "$(cat "$D/options.conf")"
+ctl settings-apply REBIND_ALLOW= REBIND_PROTECT=1 >/dev/null
+assert_not_contains "rebind exceptions: emptied" "nas.example.com" "$(cat "$D/options.conf" "$D/settings.conf")"
 # IPv6 to DNS servers off: Unbound still listens on ::1, where the phone's
 # IPv6 DNS is redirected, and sends from IPv4 only.
 rt="$(cat "$D/runtime.conf")"
@@ -246,8 +273,19 @@ new_log_has "redirect: removed" && fail "settings reload: the redirect stays on"
 _m="$(calls_mark)"; ctl settings-apply REBIND_PROTECT=1 PREFETCH=1 >/dev/null
 assert_eq "rebind on: a plain reload" "unbound-control reload" "$(reloads)"
 assert_eq "rebind on: cache emptied" 0 "$(cat "$STUB_STATE/ub.cached")"
+# Its exceptions: one taken away must not be answered from the cache, and one
+# added must not be answered with what was left of it before.
+for _v in nas.example.com,plex.direct nas.example.com ""; do
+    echo 7 > "$STUB_STATE/ub.cached"; _m="$(calls_mark)"; ctl settings-apply "REBIND_ALLOW=$_v" >/dev/null
+    assert_eq "rebind exceptions '$_v': a plain reload" "unbound-control reload" "$(reloads)"
+    assert_eq "rebind exceptions '$_v': cache emptied" 0 "$(cat "$STUB_STATE/ub.cached")"
+done
+_m="$(calls_mark)"; ctl settings-apply PREFETCH=0 >/dev/null; ctl settings-apply PREFETCH=1 >/dev/null
+reloads | grep -qx "unbound-control reload" && fail "rebind on, another setting: keeps the cache" || pass
 _m="$(calls_mark)"; ctl settings-apply REBIND_PROTECT=0 >/dev/null
 assert_eq "rebind off: keeps the cache" "unbound-control reload_keep_cache" "$(reloads)"
+_m="$(calls_mark)"; ctl settings-apply REBIND_ALLOW=nas.example.com >/dev/null; ctl settings-apply REBIND_ALLOW= >/dev/null
+reloads | grep -qx "unbound-control reload" && fail "rebind off, exceptions changed: keeps the cache" || pass
 # A new block answer: the blocklist just loaded is the last good one.
 ctl settings-apply BLOCK_ANSWER=null >/dev/null
 assert_eq "block answer: last good blocklist" "$(stat -c %i "$D/blocklist.conf")" "$(stat -c %i "$D/run/blocklist.good")"

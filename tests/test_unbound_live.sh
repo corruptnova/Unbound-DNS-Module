@@ -335,7 +335,18 @@ assert_eq "live: rebind protection strips 0.0.0.0" "" "$(ub_ask zero)"
 assert_eq "live: rebind protection strips ::1" "" "$(ub_ask loop6 AAAA)"
 assert_eq "live: rebind protection strips ::" "" "$(ub_ask zero6 AAAA)"
 for z in loop. zero. loop6. zero6.; do ubctl forward_remove +i "$z" >/dev/null; ubctl flush_zone "$z" >/dev/null; done
-ubctl forward_remove +i corp. >/dev/null
+# An exception chosen in Settings. A private address answered while it was one
+# is still in the cache once it is taken away: ctl.sh has the reload empty it.
+corp() { q +short printer.corp A; }
+upd() { render_live "$@"; reload_unbound "${_fresh:-}"; ubctl forward_add +i corp. "127.0.0.1@$((PORT + 1))" >/dev/null; }
+_fresh=fresh upd REBIND_PROTECT=1 REBIND_ALLOW=printer.corp,other.example
+assert_eq "live: an exception from rebind protection answers with its local address" 192.168.1.51 "$(corp)"
+assert_eq "live: the others are still stripped" "" "$(ub_ask loop)"
+_fresh="" upd REBIND_PROTECT=1
+assert_eq "live: the exception taken away, cache kept: still answered" 192.168.1.51 "$(corp)"
+_fresh=fresh upd REBIND_PROTECT=1
+assert_eq "live: the exception taken away, cache emptied: stripped again" "" "$(corp)"
+for z in loop. corp.; do ubctl forward_remove +i "$z" >/dev/null; ubctl flush_zone "$z" >/dev/null; done
 cp "$T/custom.conf" "$TMP/custom.keep"
 printf 'server:\n    private-domain: "corp"\n' >> "$T/custom.conf"
 reload_unbound

@@ -11,7 +11,7 @@ LOCAL_FIXED="lan. home.arpa. internal. home. localdomain."
 # DNS-over-HTTPS servers' names (BLOCK_DOH): see doh_zones.
 DOH_LIST="$MODDIR/conf/doh.list"
 
-SETTING_KEYS="RESOLVER CACHE_SIZE CACHE_MIN_TTL CACHE_MAX_TTL PREFETCH SERVE_EXPIRED CACHE_KEEP THREADS DNSSEC DNSSEC_PERMISSIVE QNAME_MIN REBIND_PROTECT UPSTREAM_IPV6 BLOCK_ANSWER LOG_LEVEL NETWORK_FALLBACK NOTIFY LOG_BLOCKED LOCAL_NAMES HIDE_SNI BLOCK_DOH HOTSPOT"
+SETTING_KEYS="RESOLVER CACHE_SIZE CACHE_MIN_TTL CACHE_MAX_TTL PREFETCH SERVE_EXPIRED CACHE_KEEP THREADS DNSSEC DNSSEC_PERMISSIVE QNAME_MIN REBIND_PROTECT REBIND_ALLOW UPSTREAM_IPV6 BLOCK_ANSWER LOG_LEVEL NETWORK_FALLBACK NOTIFY LOG_BLOCKED LOCAL_NAMES HIDE_SNI BLOCK_DOH HOTSPOT"
 
 setting_default() {
     case "$1" in
@@ -56,8 +56,27 @@ setting_valid() {
         THREADS) num_in "$2" 1 4 && return 0 ;;
         BLOCK_ANSWER) case "$2" in nxdomain|null) return 0 ;; esac ;;
         LOG_LEVEL) num_in "$2" 0 3 && return 0 ;;
+        REBIND_ALLOW) _svr="$(rebind_allow_norm "$2")" && [ "$_svr" = "$2" ] && return 0 ;;
     esac
     return 1
+}
+
+# rebind_allow_norm LIST: the domains of a comma-separated list
+# (REBIND_ALLOW: let through rebind protection, with all under them) as they
+# are kept: each as normalise_domain has it, once. Or what is wrong with
+# them, and fails.
+rebind_allow_norm() {
+    _rn=""; _rn_n=0
+    while IFS= read -r _rn_l; do
+        [ -n "$_rn_l" ] || continue
+        _rn_d="$(normalise_domain "$_rn_l")" || { echo "not a domain: $_rn_l"; return 1; }
+        case ",$_rn," in *",$_rn_d,"*) continue ;; esac
+        _rn_n=$((_rn_n + 1)); _rn="${_rn:+$_rn,}$_rn_d"
+    done <<RNLIST
+$(printf '%s' "$1" | tr ', ' '\n\n')
+RNLIST
+    [ "$_rn_n" -le 20 ] || { echo "at most 20 domains may be let through rebind protection"; return 1; }
+    printf '%s' "$_rn"
 }
 
 is_setting_key() { case " $SETTING_KEYS " in *" $1 "*) return 0 ;; esac; return 1; }
@@ -209,8 +228,10 @@ write_options_conf() {
         fi
         # The fixed names always may, so the switch needs no reload (not
         # forwarded, they get no answer anyway), also when custom.conf sets
-        # private-address itself (without any, these lines do nothing).
+        # private-address itself (without any, these lines do nothing). So
+        # may the exceptions chosen in Settings.
         for _wo_pd in $LOCAL_FIXED; do echo "    private-domain: \"${_wo_pd%.}\""; done
+        opt REBIND_ALLOW | tr ',' '\n' | LC_ALL=C sed -n 's/^[A-Za-z0-9._-]\{1,\}$/    private-domain: "&"/p'
         if [ -s "$CA_IN_CHROOT" ]; then
             echo "    tls-cert-bundle: \"$CA_IN_CHROOT\""
         fi

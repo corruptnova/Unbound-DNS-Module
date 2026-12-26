@@ -4,7 +4,7 @@
 // and not applied yet stays as it is when the settings are read anew.
 const Settings = (() => {
   const KEYS = ['RESOLVER', 'CACHE_SIZE', 'CACHE_MIN_TTL', 'CACHE_MAX_TTL', 'PREFETCH', 'SERVE_EXPIRED',
-    'CACHE_KEEP', 'THREADS', 'DNSSEC', 'DNSSEC_PERMISSIVE', 'QNAME_MIN', 'REBIND_PROTECT', 'UPSTREAM_IPV6',
+    'CACHE_KEEP', 'THREADS', 'DNSSEC', 'DNSSEC_PERMISSIVE', 'QNAME_MIN', 'REBIND_PROTECT', 'REBIND_ALLOW', 'UPSTREAM_IPV6',
     'LOCAL_NAMES', 'LOG_LEVEL', 'NETWORK_FALLBACK', 'NOTIFY', 'HIDE_SNI'];
   // Settings only the supervisor reads apply without restarting Unbound.
   const NO_RESTART = ['NOTIFY', 'CACHE_KEEP', 'LOCAL_NAMES', 'NETWORK_FALLBACK'];
@@ -12,14 +12,22 @@ const Settings = (() => {
   const form = $('settings-form');
   const field = (k) => form.elements[k];
 
+  // One domain per line <-> ctl.sh's "a,b", in the form it keeps them.
+  const domains = (text) => [...new Set(text.toLowerCase().split(/[\s,]+/)
+    .map((d) => d.replace(/^\*\./, '').replace(/\.$/, '')).filter(Boolean))].join(',');
+  const domainLines = (list) => list.replaceAll(',', '\n');
+
   function get(k) {
     const f = field(k);
+    if (k === 'REBIND_ALLOW') return domains(f.value);
     if (f instanceof RadioNodeList) return f.value;
     return f.type === 'checkbox' ? (f.checked ? '1' : '0') : String(f.value).trim();
   }
   function put(k, v) {
     const f = field(k);
-    if (f instanceof RadioNodeList || f.type !== 'checkbox') f.value = v;
+    // As it is typed (an empty line, say) unless it says something else.
+    if (k === 'REBIND_ALLOW') { if (get(k) !== v) f.value = domainLines(v); }
+    else if (f instanceof RadioNodeList || f.type !== 'checkbox') f.value = v;
     else f.checked = v === '1';
   }
 
@@ -120,6 +128,7 @@ const Settings = (() => {
     field('DNSSEC_PERMISSIVE').disabled = get('DNSSEC') !== '1';
     field('HIDE_SNI').disabled = get('RESOLVER') === 'recursive';
     $('dnssec-off-warning').hidden = get('DNSSEC') === '1';
+    $('rebind-allow').hidden = get('REBIND_PROTECT') !== '1';
   }
 
   function renderAnchor(a) {
@@ -138,6 +147,7 @@ const Settings = (() => {
       custom: `Custom · ${count(forwarders.length, 'server')}` }[s.RESOLVER] || s.RESOLVER;
     $('line-dns').textContent = resolver + (s.RESOLVER !== 'recursive' && s.HIDE_SNI === '1' ? ' · server name hidden' : '');
     $('line-privacy').textContent = `DNSSEC ${s.DNSSEC === '1' && s.DNSSEC_PERMISSIVE === '1' ? 'only logs failures' : on('DNSSEC')} · rebinding protection ${on('REBIND_PROTECT')}`;
+    if (s.REBIND_PROTECT === '1' && s.REBIND_ALLOW) $('line-privacy').textContent += `, ${count(s.REBIND_ALLOW.split(',').length, 'exception')}`;
     $('line-networks').textContent = `IPv6 ${on('UPSTREAM_IPV6')} · local names ${on('LOCAL_NAMES')} · fallback ${on('NETWORK_FALLBACK')}`;
     $('line-cache').textContent = `${{ small: 'Small', medium: 'Medium', large: 'Large' }[s.CACHE_SIZE] || s.CACHE_SIZE} cache${s.CACHE_KEEP === '1' ? ', kept across restarts' : ''}`;
   }
@@ -213,7 +223,11 @@ const Settings = (() => {
     const restart = c.some((kv) => !NO_RESTART.includes(kv.split('=')[0]));
     const ok = await run(restart ? 'Applying…' : 'Saving…', ['settings-apply', ...c],
       (r) => (r.applied ? 'Applied' : 'Saved; used when Unbound starts'));
-    if (ok === true) { openRow = null; drawServers(); }
+    if (ok === true) {
+      openRow = null;
+      drawServers();
+      field('REBIND_ALLOW').value = domainLines(get('REBIND_ALLOW'));
+    }
   }
 
   // --- custom.conf ------------------------------------------------------------------------

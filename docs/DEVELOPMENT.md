@@ -398,8 +398,11 @@ A `custom.conf` that sets `username`, `chroot`, `directory`, `pidfile`,
 Unbound reload it, keeping the cache (`apply_reload` in `ctl.sh`); it
 restarts Unbound instead when it is not answering, when it would listen
 elsewhere, or while a list update runs. A change Unbound cannot load is
-rolled back, with Unbound's reason shown. Turning rebind protection on
-empties the cache.
+rolled back, with Unbound's reason shown. Turning rebind protection on, or
+changing its exceptions (`REBIND_ALLOW`, a comma-separated line in
+`settings.conf`; a `private-domain` each in `options.conf`, written also with
+the switch off, for `private-address` lines in `custom.conf`), empties the
+cache.
 
 **Health check and network DNS fallback.** While the redirect is on, the
 supervisor reads Unbound's counters every minute. When most lookups fail,

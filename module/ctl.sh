@@ -69,7 +69,9 @@ usage: ctl.sh <command> [args]
   settings-apply KEY=VALUE...
                              change settings and reload Unbound, keeping its
                              cache; roll back if it fails
-                             (FORWARDERS=addr[@port]#name,...)
+                             (FORWARDERS=addr[@port]#name,...;
+                             REBIND_ALLOW=domain,...: may answer with local
+                             addresses despite REBIND_PROTECT=1)
   settings-reset             all settings back to defaults
   custom-get | custom-set BASE64
                              read / replace custom.conf (rolled back on error)
@@ -218,7 +220,7 @@ APPLY_FILES="$SETTINGS $FORWARDERS $DATA/custom.conf"   # plus root.key, see bel
 # does not come up with it. Fails, with nothing kept, when a file could not
 # be copied whole: the change must not begin then (no_room says so).
 backup_files() {
-    _oldblock="$(opt BLOCK_ANSWER)"; _oldrebind="$(opt REBIND_PROTECT)"
+    _oldblock="$(opt BLOCK_ANSWER)"; _oldrebind="$(opt REBIND_PROTECT) $(opt REBIND_ALLOW)"
     rm -rf "$RUN/backup"; mkdir -p "$RUN/backup" || return 1
     _bk=0
     for _f in $APPLY_FILES; do
@@ -270,8 +272,9 @@ regenerate() {
 # apply_reload: have the running Unbound read the changed files again,
 # keeping its cache, as a list update does; a restart would empty it.
 # Unbound empties the cache itself where the change needs it (a new cache
-# size or thread count). Turning rebind protection on empties it too:
-# private addresses cached before must not be served. Returns 0 once
+# size or thread count). Turning rebind protection on, or changing its
+# exceptions, empties it too: private addresses cached before must not be
+# served, nor what was left of an answer that may now have them. Returns 0 once
 # Unbound has loaded them; 1 when it did not survive the reload, with what
 # it logged in $_err; 2 when a start is the way: Unbound is not answering
 # (still starting, say), it would listen elsewhere (only a start opens
@@ -319,11 +322,12 @@ apply_with_rollback() {
         printf '{"ok":false,"error":"%s"}\n' "$(json_esc "Not applied: $_err. The previous settings are back.")"
         return 1
     fi
-    # Rebind protection turned on: private addresses answered before must
-    # not come back, from memory (a plain reload empties it) or from the
-    # saved cache; nor may a restart's stop save them again.
+    # Rebind protection turned on, or its exceptions changed: private
+    # addresses answered before must not come back, from memory (a plain
+    # reload empties it) or from the saved cache; nor may a restart's stop
+    # save them again.
     _rebind_on=""
-    if [ "${_oldrebind:-0}" != 1 ] && [ "$(opt REBIND_PROTECT)" = 1 ]; then
+    if [ "$(opt REBIND_PROTECT)" = 1 ] && [ "$_oldrebind" != "1 $(opt REBIND_ALLOW)" ]; then
         _rebind_on=1; cache_forget; _cache_nosave=1
     fi
     if ! daemon_running; then
@@ -359,6 +363,14 @@ apply_with_rollback() {
 cmd_settings_apply() {
     [ $# -gt 0 ] || die "usage: settings-apply KEY=VALUE..."
     _fw=""; _fwset=0; _newres=""; _newmin=""; _newmax=""
+    for _kv in "$@"; do     # the same arguments, but the domains as they are kept
+        shift
+        case "$_kv" in
+            REBIND_ALLOW=*"$NL"*) ;;
+            REBIND_ALLOW=*) _v="$(rebind_allow_norm "${_kv#*=}")" || die "$_v"; _kv="REBIND_ALLOW=$_v" ;;
+        esac
+        set -- "$@" "$_kv"
+    done
     for _kv in "$@"; do
         case "$_kv" in *=*) ;; *) die "expected KEY=VALUE, got: $_kv" ;; esac
         _k="${_kv%%=*}"; _v="${_kv#*=}"
