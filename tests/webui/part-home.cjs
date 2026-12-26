@@ -57,7 +57,7 @@ require('./harness.cjs')(async (t) => {
   check('check: cut with the name', (await t.text('#net-checks')).includes("With the server's name: cut off"));
   check('check: works without it', (await t.text('#net-checks')).includes('Without the name: works'));
   check('check: the fix offered', await page.isVisible('#net-fix-btn'));
-  check('check: says it contacts 1.1.1.1', (await t.text('#net-check')).includes('also contacts 1.1.1.1 (Cloudflare) to read the time'));
+  check('check: says it contacts 1.1.1.1', (await t.text('#net-check')).includes('also contacts 1.1.1.1 (Cloudflare), to check the phone\'s clock'));
   await t.shot('network-check-sni', '#net-check');
   await page.click('#net-fix-btn');
   check('fix: works', await t.has('#net-verdict', 'gets through', 30000), await t.text('#net-verdict'));
@@ -65,8 +65,26 @@ require('./harness.cjs')(async (t) => {
   check('fix: no longer offered', await page.isHidden('#net-fix-btn'));
   await t.tab('settings'); await page.click('a[href="#settings/dns"]');
   check('fix: Settings shows it', await t.until(() => document.querySelector('[name=HIDE_SNI]').checked) && await page.isHidden('#apply-bar'));
+  await t.ctl('settings-apply', 'HIDE_SNI=0');
+  // What the supervisor does by itself (lib/hidename.sh): hidden here, or it
+  // did not help. The fix is not offered then.
+  const hidename = (state) => fs.writeFileSync(path.join(t.data, 'run/hidename'), `100 ${state}\n`);
+  hidename('on');
+  await t.tab('home');
+  check('hidden here: in the line', await line('Wi-Fi · server name hidden on this network') && await page.isVisible('#net-dot.ok'), await t.text('#net-line'));
+  await network();
+  await page.click('#net-check-btn');
+  check('hidden here: explained', await t.has('#net-notes', 'so the name is hidden here') && await t.has('#net-verdict', 'the module hides the name here', 20000), await t.text('#net-notes'));
+  check('hidden here: the fix not offered', await page.isHidden('#net-fix-btn'));
+  await t.shot('network-name-hidden');
+  hidename('blocked');
+  await t.tab('home'); await network();
+  check('did not help: a warning', await t.has('#net-notes .warn', "hiding the server's name did not help"), await t.text('#net-notes'));
+  check('did not help: the fix not offered', await page.isHidden('#net-fix-btn'));
+  await t.shot('network-blocks');
+  fs.rmSync(path.join(t.data, 'run/hidename'), { force: true });
   t.dropState('tls');
-  await t.ctl('settings-apply', 'RESOLVER=recursive', 'HIDE_SNI=0');
+  await t.ctl('settings-apply', 'RESOLVER=recursive');
   // A flood of forged replies made Unbound empty its cache.
   fs.writeFileSync(path.join(t.data, 'run/unwanted.last'), `${Math.floor(Date.now() / 1000) - 60}\n`);
   await network();

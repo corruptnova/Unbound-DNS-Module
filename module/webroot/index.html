@@ -54,7 +54,7 @@
           <ul class="checks" id="net-checks"></ul>
           <p class="small" id="net-verdict"></p>
           <div class="row gap wrap" id="net-fix" hidden><button type="button" class="btn" id="net-fix-btn">Turn on Hide server name</button></div>
-          <p class="muted small">It tries your encrypted DNS servers, and also contacts 1.1.1.1 (Cloudflare) to read the time and check the phone's clock.</p>
+          <p class="muted small">It tries your encrypted DNS servers. It also contacts 1.1.1.1 (Cloudflare), to check the phone's clock and, if yours don't answer, whether encrypted DNS gets through at all.</p>
           <div class="row">
             <span class="muted small" id="net-check-when"></span>
             <button type="button" class="btn text" id="net-check-btn">Check now</button>
@@ -249,7 +249,7 @@
           <button type="button" class="btn text" id="servers-mode">Edit as text</button>
         </section>
         <section class="rows" aria-label="Server name">
-          <label class="toggle"><span class="grow">Hide server name<span class="sub"><span class="short">For networks that block encrypted DNS.</span><span class="long" hidden>For networks that block encrypted DNS. When Unbound connects to the server, it normally says which one it wants by name (SNI), and some firewalls cut connections to known DNS servers by that name. With this on, the name isn't sent. The server's certificate is still checked, so it stays as secure. Works with Cloudflare and Quad9; ControlD and servers that need the name (NextDNS, for one) stop working.</span></span></span>
+          <label class="toggle"><span class="grow">Hide server name<span class="sub"><span class="short">On every network. Where one blocks encrypted DNS by the name, the module hides it by itself.</span><span class="long" hidden>On every network. When Unbound connects to the server, it normally says which one it wants by name (SNI), and some firewalls cut connections to known DNS servers by that name. The module finds that out and hides the name on such a network by itself, so you only need this to hide it always. The server's certificate is still checked, so it stays as secure. Works with Cloudflare and Quad9; ControlD and servers that need the name (NextDNS, for one) stop working.</span></span></span>
             <span class="switch"><input type="checkbox" name="HIDE_SNI"><span></span></span></label>
         </section>
         <p class="muted small intro">With a forwarder, your network no longer sees your lookups, but that provider sees all of them. DNSSEC is still checked on the phone.</p>

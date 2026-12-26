@@ -561,10 +561,12 @@ apply_timeout() {
 }
 
 # look_timeout: seconds one health look may take at the most. The longest
-# is in the network DNS fallback: the test Unbound's start and two probes
-# of it, then two probes of the network's servers.
+# is in the network DNS fallback, once a check points at the server's name:
+# the test Unbound's start and two probes of it, and two of Unbound itself
+# (hidename_try); then the test Unbound again with two, and two of the
+# network's servers.
 look_timeout() {
-    echo $(( ${UNBOUND_TEST_START_TIMEOUT:-10} + 4 * ${UNBOUND_PROBE_TIMEOUT:-10} ))
+    echo $(( 2 * ${UNBOUND_TEST_START_TIMEOUT:-10} + 8 * ${UNBOUND_PROBE_TIMEOUT:-10} ))
 }
 
 # redirect_settled: with Unbound up, the redirect is as it should be: on, off
@@ -654,16 +656,32 @@ health_network() {
 }
 
 # health_why: the likely causes, for the upstream in use. DNS-over-TLS can be
-# blocked on its own (port 853, or the server's name in the TLS hello) where
-# plain DNS gets through, so Recursive is suggested then.
+# blocked on its own (port 853) where plain DNS gets through, so Recursive is
+# suggested then. Whether the server's name is why, the module finds out
+# itself (hidename.sh).
 health_why() {
     if [ "$(opt RESOLVER)" = recursive ]; then
         echo "the network may let DNS through only to its own servers, or the phone's clock may be wrong"
-    elif [ "$(opt HIDE_SNI)" = 1 ]; then
-        echo "the network may block encrypted DNS, or the phone's clock may be wrong; choosing Recursive in Settings may help"
     else
-        echo "the network may block encrypted DNS, or the phone's clock may be wrong; turning on Hide server name in Settings, or choosing Recursive, may help"
+        echo "the network may block encrypted DNS, or the phone's clock may be wrong; choosing Recursive in Settings may help"
     fi
+}
+
+# shellcheck disable=SC2154  # set by netdns_read (fallback.sh)
+# health_netkey: in $_hnk, what a look at the network depends on: which one,
+# its DNS servers, and whether it waits for a sign-in.
+health_netkey() {
+    _hnk="$_nd_net $_nd_dns"
+    case "&$_nd_caps&" in *"&CAPTIVE_PORTAL&"*) _hnk="$_hnk captive" ;; esac
+}
+
+# health_over WHY: Unbound resolves again.
+health_over() {
+    health_clear
+    # What failed before does not count again.
+    ub_counters && { _h_m="$_uc_m"; _h_f="$_uc_f"; _h_e="$_uc_e"; }
+    log "health: $1"
+    uptime_now; _h_next=$((_now + ${UNBOUND_HEALTH:-60}))
 }
 
 # health_report: Unbound cannot resolve. As NETWORK_FALLBACK says now (it
@@ -671,14 +689,17 @@ health_why() {
 # servers, so blocking goes on (the network DNS fallback, run/netdns); where
 # that does not work either, the redirect is held off; or, with falling
 # back off, this is only reported. Also called at each check while in the
-# fallback, so the network's servers failing too is found then.
-# shellcheck disable=SC2154  # _nd_net and _nd_dns are set by netdns_read (fallback.sh)
+# fallback, so the network's servers failing too is found then. Each time, a
+# check of the network is started (netcheck.sh) that tells why, unless
+# "nocheck": one has just told (hidename_act).
+# shellcheck disable=SC2154,SC2120  # _nd_net and _nd_dns are set by netdns_read (fallback.sh); hidename.sh passes it
 health_report() {
     _hr_ok=0; _hr_why=""
+    [ "${_nd_fresh:-0}" = 1 ] || netdns_read
+    _nd_fresh=0
+    health_netkey; _h_netkey="$_hnk"
+    hidename_failed
     if [ "$(opt NETWORK_FALLBACK)" = 1 ]; then
-        [ "${_nd_fresh:-0}" = 1 ] || netdns_read
-        _nd_fresh=0
-        _h_netkey="$_nd_net $_nd_dns"
         if [ -z "$_nd_dns" ]; then
             _hr_why="no DNS servers found for this network"
         else
@@ -697,12 +718,19 @@ health_report() {
         stopping && return 0
         [ "$_hr_ok" = 1 ] || [ -n "$_hr_why" ] || _hr_why="the network's DNS servers do not answer either"
     fi
+    if hidename_is blocked; then
+        _hw="This network blocks encrypted DNS, and hiding the server's name did not help"
+        _hw_u="until Unbound can resolve again"
+    else
+        _hw="Unbound cannot resolve names on this network ($(health_why))"
+        _hw_u="until it can again"
+    fi
     if [ "$_hr_ok" = 1 ]; then
         rm -f "$RUN/bypass"
         _h_said=""
         # What failed before does not count again.
         ub_counters && { _h_m="$_uc_m"; _h_f="$_uc_f"; _h_e="$_uc_e"; }
-        _hm="Unbound cannot resolve names on this network ($(health_why)), so the network's DNS servers answer. Blocking still works, but DNSSEC is off and the network sees your lookups."
+        _hm="$_hw, so the network's DNS servers answer. Blocking still works, but DNSSEC is off and the network sees your lookups."
     elif [ "$(opt NETWORK_FALLBACK)" = 1 ]; then
         netdns_end
         echo "$_child" > "$RUN/bypass"
@@ -710,24 +738,24 @@ health_report() {
             log "health: $_hr_why; redirect held off"
             _h_said="$_hr_why"
         fi
-        _hm="Unbound cannot resolve names on this network ($(health_why)), so apps use the network's DNS, without blocking, until it can again."
+        _hm="$_hw, so apps use the network's DNS, without blocking, $_hw_u."
     else
         netdns_end
         rm -f "$RUN/bypass"
-        _hm="Unbound cannot resolve names on this network ($(health_why)). DNS fails until it can again, as falling back to the network's DNS is off in Settings."
+        _hm="$_hw. DNS fails $_hw_u, as falling back to the network's DNS is off in Settings."
     fi
     if [ "$(cat "$RUN/health.error" 2>/dev/null)" != "$_hm" ]; then
         printf '%s\n' "$_hm" > "$RUN/health.error"
         log "health: $_hm"
-        # Why encrypted DNS fails, for the Network card (netcheck.sh).
-        [ "$(opt RESOLVER)" = recursive ] || netcheck_start
     fi
+    [ "${1:-}" = nocheck ] || [ "$(opt RESOLVER)" = recursive ] || netcheck_start
 }
 
 # health_clear: nothing to report (it resolves again, or the redirect was
 # turned off). Unbound goes back to its own upstream.
 health_clear() {
     netdns_end
+    hidename_clear
     _h_down=0; _h_m=0; _h_f=0; _h_e=0; _h_said=""; _h_tusaid=""
     rm -f "$RUN/bypass" "$RUN/health.error" "$RUN/recheck" "$RUN/reloaded"
 }
@@ -741,12 +769,21 @@ health_tick() {
     else
         rm -f "$RUN/recheck"        # asked for just as it resolved again: nothing to look at
     fi
-    # Another network, or other servers: looked at within a pass, not at the
-    # next check (dumpsys once every UNBOUND_POLL seconds).
-    if [ "$_h_down" = 1 ] && [ "$_now" -ge "$_h_netlook" ] && [ "$(opt NETWORK_FALLBACK)" = 1 ]; then
+    # Another network, or other servers, or signed in: looked at within a
+    # pass, not at the next check (dumpsys once every UNBOUND_POLL seconds).
+    if [ "$_h_down" = 1 ] && [ "$_now" -ge "$_h_netlook" ]; then
         _h_netlook=$((_now + _poll))
-        netdns_read
-        [ -z "$_nd_net" ] || [ "$_nd_net $_nd_dns" = "$_h_netkey" ] || _h_next=0
+        netdns_read; health_netkey
+        [ -z "$_nd_net" ] || [ "$_hnk" = "$_h_netkey" ] || _h_next=0
+    fi
+    # A check of the network has ended, and says why it cannot resolve.
+    if [ "$_h_down" = 1 ] && [ -e "$RUN/netcheck.new" ]; then
+        if hidename_act; then
+            health_over "this network blocks encrypted DNS by the server's name; with the name hidden, Unbound resolves again"
+            return 0
+        fi
+        stopping && return 0
+        uptime_now
     fi
     [ "$_now" -ge "$_h_next" ] || return 0
     if [ "$_h_down" = 1 ]; then
@@ -781,11 +818,7 @@ health_tick() {
         fi
         stopping && return 0            # cut short: stopping
         if [ "$_ht" = 0 ]; then
-            health_clear
-            # What failed before does not count again.
-            ub_counters && { _h_m="$_uc_m"; _h_f="$_uc_f"; _h_e="$_uc_e"; }
-            log "health: Unbound resolves again; all DNS goes to it"
-            uptime_now; _h_next=$((_now + ${UNBOUND_HEALTH:-60}))
+            health_over "Unbound resolves again; all DNS goes to it"
         else
             health_report
             rm -f "$RUN/recheck"
@@ -809,6 +842,7 @@ health_tick() {
     # would wait for the next probe.
     health_network || return 0
     _h_down=1; _h_wait="${UNBOUND_HEALTH_RETRY:-30}"
+    rm -f "$RUN/netcheck.new"           # the user's own, from before
     health_report
     uptime_now; _h_next=$((_now + _h_wait)); _h_wait=$((_h_wait * 2))
 }
@@ -945,6 +979,10 @@ module_status_line() {
     elif [ -f "$RUN/bypass" ]; then
         _ms="⚠ Not blocking · Unbound cannot resolve on this network, so apps use the network's DNS"
         _pk=heldoff
+        if hidename_is blocked; then
+            _ms="⚠ Not blocking · This network blocks encrypted DNS, so apps use the network's DNS"
+            _pk=dotblocked
+        fi
     elif [ -f "$RUN/netdns" ]; then
         # Before health.error, which says why while in the fallback too.
         case "$_mbn" in
@@ -954,9 +992,17 @@ module_status_line() {
         esac
         _ms="⚠ Network DNS fallback · Unbound cannot resolve here · $_mb"
         _pk=netdns
+        if hidename_is blocked; then
+            _ms="⚠ Network DNS fallback · This network blocks encrypted DNS · $_mb"
+            _pk=dotblocked
+        fi
     elif [ -f "$RUN/health.error" ]; then
         _ms="⚠ Cannot resolve on this network · DNS lookups fail until Unbound can resolve"
         _pk=dnsfail
+        if hidename_is blocked; then
+            _ms="⚠ DNS lookups fail · This network blocks encrypted DNS"
+            _pk=dotblocked
+        fi
     elif [ "$_applied" != 1 ]; then
         _ms="Running · Applying the redirect"
     else
@@ -983,12 +1029,13 @@ module_status_line() {
 # A problem the module list shows that lasts UNBOUND_NOTIFY_AFTER seconds
 # (10 minutes) is posted as an Android notification as well: Unbound not
 # starting, DNS failing, held off or going through the network's DNS
-# servers on a network, a blocklist that did not
-# load, and lists that have failed to download for a day. Once per problem,
-# and the same kind again only after UNBOUND_NOTIFY_AGAIN seconds (6
-# hours), so a network that keeps failing does not keep notifying. Android
-# lets no script take a notification back: it stays until dismissed, and
-# the module list shows how things are now.
+# servers on a network, a blocklist that did not load, and lists that have
+# failed to download for a day. That the network blocks encrypted DNS is
+# certain once it is shown (hidename.sh), so it is posted at once, in place
+# of the general one. Once per problem, and the same kind again only after
+# UNBOUND_NOTIFY_AGAIN seconds (6 hours), so a network that keeps failing
+# does not keep notifying. Android lets no script take a notification back:
+# it stays until dismissed, and the module list shows how things are now.
 
 NOTIFY_TAG=unbound-dns
 
@@ -1036,6 +1083,15 @@ notify_problem() {
             _nx="Unbound cannot resolve names on this network, so apps use the network's DNS without blocking until it can again." ;;
         dnsfail) _nt="DNS fails on this network"
             _nx="Unbound cannot resolve names on this network, and falling back to the network's DNS is off in the module's settings." ;;
+        dotblocked) _nt="This network blocks encrypted DNS"
+            _nx="Hiding the server's name did not help."
+            if [ -f "$RUN/bypass" ]; then
+                _nx="$_nx Apps use the network's DNS for now, without blocking."
+            elif [ -f "$RUN/netdns" ]; then
+                _nx="$_nx The network's own DNS answers for now: your blocklists still work, but the network can see your lookups."
+            else
+                _nx="$_nx Lookups fail here, as falling back to the network's DNS is off in the module's settings. Choosing Recursive there may help."
+            fi ;;
         blocklist) _nt="The blocklist did not load"
             _nx="$(cat "$RUN/blocklist.error" 2>/dev/null)"
             [ -n "$_nx" ] || _nx="Unbound runs with an older blocklist or none. The module's WebUI shows why." ;;
@@ -1062,7 +1118,7 @@ problem_tick() {
         _pk_cur="$_pk"; _pk_since="$_now"; _pk_done=0
     fi
     [ -n "$_pk" ] && [ "$_pk_done" = 0 ] || return 0
-    [ $((_now - _pk_since)) -ge "${UNBOUND_NOTIFY_AFTER:-600}" ] || return 0
+    [ "$_pk" = dotblocked ] || [ $((_now - _pk_since)) -ge "${UNBOUND_NOTIFY_AFTER:-600}" ] || return 0
     # Off: looked at again on each pass, so turning notifications on while
     # the problem lasts still posts it.
     setting_var NOTIFY 1
@@ -1243,6 +1299,7 @@ daemon_main() {
     # fallback had not changed blocklist.conf yet.
     rm -f "$RUN/blocklist.starting" "$RUN/blocklist.starting.count"
     cache_leftovers
+    hidename_start
     if [ -f "$RUN/blocklist.held" ] && lock update; then
         if [ -f "$RUN/blocklist.held" ] && [ -f "$RUN/blocklist.held.count" ]; then
             blocklist_install blocklist.held
@@ -1315,6 +1372,7 @@ daemon_main() {
         fi
 
         if child_alive; then
+            hidename_tick
             setting_var REDIRECT 1
             if [ "$_sv" = 1 ]; then
                 health_tick

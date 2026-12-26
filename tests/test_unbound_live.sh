@@ -49,6 +49,7 @@ printf 'B ads.example.com\nA ok.ads.example.com\nB other.test\n' | lists_merge "
 export UNBOUND_DATA="$T" UNBOUND_MODDIR="$REPO_DIR/module"
 . "$LIB_DIR/common.sh"
 . "$LIB_DIR/settings.sh"
+. "$LIB_DIR/hidename.sh"
 . "$LIB_DIR/apps.sh"
 . "$LIB_DIR/localnames.sh"                  # options.conf names the announced domains forwarded
 for b in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt; do
@@ -64,6 +65,9 @@ if [ -n "$CHECK" ]; then
     render CACHE_SIZE=large THREADS=4 DNSSEC=0 REBIND_PROTECT=1 QNAME_MIN=0 LOG_LEVEL=3 \
         CACHE_MIN_TTL=300 CACHE_MAX_TTL=7200 PREFETCH=0 SERVE_EXPIRED=0
     assert_ok "unbound-checkconf with many settings" "$CHECK" "$T/unbound.conf"
+    render RESOLVER=quad9 HIDE_SNI=1
+    assert_ok "unbound-checkconf with the server's name hidden" "$CHECK" "$T/unbound.conf"
+    assert_eq "the server's name hidden, as Unbound reads it" no "$("$CHECK" -o tls-use-sni "$T/unbound.conf")"
     render DNSSEC_PERMISSIVE=1 CACHE_SIZE=small THREADS=2
     assert_ok "unbound-checkconf with permissive DNSSEC" "$CHECK" "$T/unbound.conf"
 fi
@@ -411,7 +415,64 @@ EOT
     cp "$TLS/ca.pem" "$T/tls-ca.pem"
     restart_ub
     assert_eq "live: the right bundle again, after a restart" 192.0.2.80 "$(q +short c.tls.example A)"
-    cp "$TMP/custom.keep" "$T/custom.conf"; restart_ub
+    cp "$TMP/custom.keep" "$T/custom.conf"
+
+    # A network that cuts connections by the server's name (snicut.py), and
+    # the name hidden there (hidename.sh) with the module's own options.conf:
+    # the same server, behind the filter, as the custom resolver.
+    if command -v python3 >/dev/null 2>&1; then
+        python3 "$TESTS_DIR/snicut.py" $((PORT + 6)) $((PORT + 3)) tls.example "$TMP/snicut.log" &
+        CUTP=$!
+        trap 'kill $UB $NET $TLSU $CUTP 2>/dev/null; rm -rf "$TMP"' EXIT
+        cat >> "$T/custom.conf" <<EOT
+server:
+    tls-cert-bundle: "$T/tls-ca.pem"
+    domain-insecure: "tls.example."
+EOT
+        # to NAME: Unbound's server is the one behind the filter, its
+        # certificate checked against NAME.
+        to() { echo "127.0.0.1@$((PORT + 6))#$1" > "$T/forwarders.list"; render RESOLVER=custom; chmod 0644 "$T/options.conf"; }
+        # A reload that keeps the cache also keeps which servers did not
+        # answer, and asks them nothing: forgotten first, as health_probe does.
+        again() { : > "$TMP/snicut.log"; ubctl reload_keep_cache >/dev/null || fail "live: a reload"; ubctl flush_infra all >/dev/null; }
+        to tls.example; restart_ub; again
+        trap 'kill $UB $NET $TLSU $CUTP 2>/dev/null; rm -rf "$TMP"' EXIT
+        assert_contains "live: a network that cuts by name: nothing resolves" "status: SERVFAIL" "$(q d.tls.example A)"
+        assert_eq "live: with the name, every connection cut" cut "$(sort -u "$TMP/snicut.log")"
+        # The test Unbound tries it without the name, while the main one goes on.
+        # test_q CONF-ARG NAME: what it answers.
+        # shellcheck disable=SC2086  # none, or one word
+        test_q() {
+            write_test_conf $1; chmod 0644 "$T"/test*.conf "$T/test-root.key"
+            "$UNBOUND" -d -c "$T/test.conf" > "$TMP/test-unbound.out" 2>&1 &
+            TU=$!; i=0
+            until dig +time=1 +tries=1 @127.0.0.1 -p "$TEST_PORT" +short localhost. A 2>/dev/null | grep -q 127.0.0.1; do
+                i=$((i + 1)); [ $i -gt 50 ] && break; sleep 0.2
+            done
+            dig +time=3 +tries=1 @127.0.0.1 -p "$TEST_PORT" "$2" A
+            kill "$TU"; wait "$TU" 2>/dev/null
+        }
+        assert_contains "live: the test Unbound, as the main one: cut too" "status: SERVFAIL" "$(test_q "" e.tls.example)"
+        assert_contains "live: the test Unbound without the name: resolves" 192.0.2.80 "$(test_q hide e.tls.example)"
+        assert_eq "live: the main one still sends it" "" "$(grep tls-use-sni "$T/options.conf")"
+        # Hidden on this network: a reload is enough, with the cache kept.
+        echo "100 on" > "$HIDENAME"; to tls.example; again
+        assert_eq "live: the name hidden: resolves" 192.0.2.80 "$(q +short f.tls.example A)"
+        assert_eq "live: the name in no hello" passed "$(sort -u "$TMP/snicut.log")"
+        # The certificate is checked all the same.
+        to other.example; again
+        assert_contains "live: the name hidden, another server's certificate: refused" "status: SERVFAIL" "$(q g.tls.example A)"
+        assert_eq "live: refused by Unbound, not by the filter" passed "$(sort -u "$TMP/snicut.log")"
+        # Another network: sent again.
+        rm -f "$HIDENAME"; to tls.example; again
+        assert_contains "live: sent again: cut again" "status: SERVFAIL" "$(q h.tls.example A)"
+        assert_eq "live: sent again" cut "$(sort -u "$TMP/snicut.log")"
+        kill "$CUTP"; wait "$CUTP" 2>/dev/null
+        cp "$TMP/custom.keep" "$T/custom.conf"; rm -f "$T/forwarders.list"; render; chmod 0644 "$T/options.conf"
+    else
+        echo "note: no python3; the network that cuts by the server's name is skipped"
+    fi
+    restart_ub
     kill "$TLSU"; wait "$TLSU" 2>/dev/null
 else
     echo "note: no openssl; the DNS-over-TLS bundle check (read at a restart) is skipped"

@@ -430,6 +430,30 @@ To check a network by hand, as root (exit 35 means the name was cut off):
 --connect-to dns.quad9.net:853:9.9.9.9:853 https://dns.quad9.net:853/`,
 then the same with `example.com` as the name.
 
+**Hiding the name by itself** (`lib/hidename.sh`). `HIDE_SNI=0` does not mean
+the name is always sent. When the health check finds that Unbound cannot
+resolve with an encrypted resolver, it switches to the network's DNS as usual
+and starts `netcheck`; the end of that check (`run/netcheck.new`) wakes the
+supervisor (`hidename_act`). Where the check blames the name (`sni`) or could
+not tell (`fail`, `intercept`), the test Unbound is asked without it
+(`test_unbound_check hide`, `test-options.conf`), and if that resolves,
+`run/hidename` holds `NET on`, `write_options_conf` writes `tls-use-sni: no`
+and Unbound is reloaded, its cache kept. It is a guess that is proven, not a
+setting: it ends on another network (`hidename_tick`, noticed as local names
+notice one), when Unbound cannot resolve with it either (`hidename_failed`),
+at a new supervisor, and when the user hides the name or chooses Recursive.
+Where hiding does not help, or nothing connects (`port`), the file holds
+`NET blocked`: the network blocks encrypted DNS. That is only said where
+something else works there (1.1.1.1 told the time over HTTPS, or the
+network's DNS answers) and the network does not wait for a sign-in; it goes in
+the status, the module list and the Network page, and as a notification at
+once (`dotblocked` in `problem_tick`, without the ten minutes the others
+wait). Each failing look starts a new check, but a check that ends never
+starts a look of its own, so they cannot chase each other. Tests:
+`tests/test_ctl_hidename.sh`; `tests/test_unbound_live.sh` puts a real Unbound
+behind `tests/snicut.py`, which cuts TLS by the name; the emulator does it
+with `iptables -m string`.
+
 **WebUI.** One page, `module/webroot/index.html`: every tab and every page of
 one is a `section` in it, and `nav.js` shows the one named after `#`
 (`settings/dns`). The history holds Home, a tab and a page of it at most, so
@@ -452,14 +476,17 @@ transports and capabilities), run/netdns and run/bypass, module.log and
 the last check. `ctl.sh netcheck` (`lib/netcheck.sh`) checks the
 encrypted servers the way the by-hand check above does, as Unbound's
 user with the CA bundle on fd 3 and no ALPN (as a DNS-over-TLS client):
-at most two servers (one per TLS name, IPv4 first), with the name and,
-when that fails or Hide server name is on, without it. With no bundle the
+at most two servers, of two providers (the last two parts of the TLS name;
+IPv4 first), with the name and, when that fails or the name is hidden,
+without it. Where all servers are one provider's and none gets through,
+1.1.1.1 is tried too (`control=`): if that works, it is the server that does
+not answer, not the network that blocks (verdict `servers`). With no bundle the
 name is still sent but no certificate checked (`ca=0`, `"certs":false`,
 said in the verdict's text). Plus the phone's clock against the Date header of
 https://1.1.1.1/. It writes run/netcheck with the network id, and the
 page ignores a check from another network. The supervisor starts it in
-the background whenever the "cannot resolve" message changes with an
-encrypted resolver. Tests: `tests/test_netcheck.sh` (fake curl answers
+the background at each look that finds Unbound cannot resolve with an
+encrypted resolver, and acts on what it says (see above). Tests: `tests/test_netcheck.sh` (fake curl answers
 per host from `$STUB_STATE/tls/HOST`).
 
 **Local network names.** With `LOCAL_NAMES=1`, on Wi-Fi or Ethernet (not

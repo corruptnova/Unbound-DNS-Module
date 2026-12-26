@@ -80,8 +80,9 @@ need a WebUI host app such as KsuWebUI or MMRL.
   with a tap; statistics and Clear DNS cache; the logs with a diagnostics
   report.
 - **Settings** (used after Apply; what Unbound can't run with is undone):
-  - **DNS servers:** recursive, or an encrypted forwarder, yours included;
-    hide the server's name on networks that block it.
+  - **DNS servers:** recursive, or an encrypted forwarder, yours included.
+    Some networks block encrypted DNS by the server's name: the module then
+    hides the name on that network by itself, or you can hide it everywhere.
   - **Privacy and security:** validate DNSSEC (on), log failures but don't
     block, update or reset the trust anchor; query-name minimisation;
     DNS-rebinding protection (no private or local addresses, such as
@@ -110,8 +111,9 @@ the fallback turned off).
 
 **Notifications** (Android 10+, from the Shell app): when a problem lasts,
 such as Unbound failing to start, DNS failing on a network for 10 minutes,
-a blocklist that didn't load, or a list failing to download for a day.
-Settings can turn them off.
+a blocklist that didn't load, or a list failing to download for a day; and
+as soon as it is clear that a network blocks encrypted DNS. Settings can turn
+them off.
 
 **Action button:** turns the redirect off and on, for example when a hotel
 Wi-Fi's login page doesn't load.

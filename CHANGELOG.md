@@ -9,6 +9,10 @@ user; the how and why belong in the commit message.
 - New WebUI with four tabs: Home, Blocking, Activity and Settings. Each setting has a short explanation, the full one is behind "More", and custom servers are a list.
 - New: "Allow" beside each blocked name in Activity stops it from being blocked.
 - New: "Filter hotspot devices" (on by default): devices on the phone's hotspot get your blocklists also when they have a DNS server of their own set. Their own encrypted DNS works; in r6, a device with Private DNS set to a known server could be without internet on the hotspot.
+- New: on a network that blocks encrypted DNS by the server's name, the module now hides the name by itself, on that network only, so your lookups stay encrypted. "Hide server name" in Settings hides it everywhere. NextDNS and ControlD need the name, so they don't answer on such a network.
+- New: if a network still blocks encrypted DNS after that, or blocks it altogether, you get a notification right away, and the module list and the Network card say so.
+- The Network card's check no longer blames the network when it is your DNS server that doesn't answer. If all your servers are one provider's and none answers, it also tries Cloudflare (1.1.1.1).
+- Fix: with "Fall back to the network's DNS" off, the Network card said "all good" while lookups failed.
 - Fix: on Android 17, Unbound couldn't use a custom DNS server on your home network, unless it is the one your Wi-Fi hands out: Android asks for a permission there now. The module gives Unbound that permission while it runs.
 - "Allowlist" and "My blocklist" are now called "Never block" and "Always block". "Stop apps using their own encrypted DNS" and what blocked names answer apply at once.
 
