@@ -732,8 +732,13 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     Android does not answer is asked again, with the note that it is ours
     kept meanwhile. `test_ctl_logintab.sh`, and the emulator, with Google's
     value at 1: -1 on Android 17, left alone on 14, and 1 again once the
-    module is disabled. **Not seen: a real sign-in page.** That -1 keeps the
-    page in the login app is read from Android's source.
+    module is disabled. On Android 17 the emulator also gets a Wi-Fi with a
+    pretend sign-in page: without the module Chrome opens it, with it the
+    login app does, and shows it (run 51953033971). The login app in that
+    image, taken apart, reads -1 as "never the browser". **Not seen: a real
+    sign-in page, and a tap on the notification.** The test sends what the tap
+    sends: taps had opened nothing with the module on, twice, for a reason not
+    found.
 75. **A wake could be lost** (seen once, in the emulator on Android 14: a
     hotspot's rules came with the next poll, 30 s later). The supervisor ended
     its new sleep with SIGTERM when a wake had come since its last look, but

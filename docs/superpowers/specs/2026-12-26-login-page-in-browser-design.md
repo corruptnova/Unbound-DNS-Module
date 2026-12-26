@@ -64,9 +64,10 @@ login app (Android 16 QPR2 and later), for who knows it.
 
 ## Not known
 
-- That -1 keeps the page in the login app is read from the source, not seen
-  on a phone. The emulator can show it only as far as the value goes, unless
-  its image has a browser that can open such a tab: to be looked at first.
+- That -1 keeps the page in the login app is seen in the Android 17 emulator
+  with a pretend sign-in page (its Chrome opens the page without the module),
+  not on a phone, nor by tapping the notification: see item 74 of the
+  handoff.
 
 ## Tests (A)
 
