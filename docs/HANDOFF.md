@@ -9,19 +9,16 @@ works; this file is about where things stand.
 
 - **main** has v1.26.3-r6 (`2961d63`, released 2026-12-23: items 57 to 65,
   PRs #45 to #51) and, not released yet, **PR #52** (`df6430c`, merged
-  2026-12-25): the WebUI with tabs, hotspot filtering and the Android 17
-  fixes, items 66 to 69. An upstream update of a bundled library would
-  release it by itself (the daily `check-updates` job).
-- **PR #53 is open** (2026-12-26, asked for by the owner): hiding the
-  server's name by itself (item 70), on
-  `claude/unbound-dns-kernelsu-module-0d5kfl`. The test build works on their
-  phone. Merging it is the owner's word.
-- **r7 is prepared but not bumped.** It is `main` with PR #53. What is left,
-  on the owner's word: one commit with `MODULE_REVISION=7` in `versions.env`
-  and `## Unreleased` renamed to `## v1.26.3-r7` in `CHANGELOG.md`, then the
-  `release` workflow. Tried on 2026-12-26 with CI's binaries: the package and
-  the notes come out right. The bump is not in the PR on purpose: once it is
-  on `main`, the daily `check-updates` job publishes r7 by itself.
+  2026-12-25: the WebUI with tabs, hotspot filtering and the Android 17
+  fixes, items 66 to 69) and **PR #53** (`499fd0f`, merged 2026-12-26: the
+  server's name hidden by itself, item 70).
+- **v1.26.3-r7** is prepared (2026-12-26: `MODULE_REVISION=7` and its
+  `CHANGELOG.md` section), as the commit after `499fd0f` on
+  `claude/unbound-dns-kernelsu-module-0d5kfl`. The owner decides when it goes
+  out: `main` is then moved to that commit and the `release` workflow run.
+  Not before: once the bump is on `main`, the daily check publishes it even
+  with no new upstream version. If an upstream update comes first, the daily
+  check releases `main` as r7 by itself, and this commit is to be dropped.
 - **PR #52 on the owner's phone:**
   - The tabs: they used it as a test build first, "The design of the UI looks
     good". Not heard about: Back in the root manager, the keyboard, and the
@@ -61,7 +58,7 @@ works; this file is about where things stand.
   (PRs #34, #38 to #44), `claude/doh-block` (PR #47),
   `claude/app-exemptions` (PR #48) and `claude/wifi-login` (PR #49) are fully
   merged; `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33, #35, #45,
-  #46, #50, #51 and #52) is merged up to item 69 and holds item 70 (PR #53).
+  #46, #50 to #53) is merged up to item 70 and holds the r7 commit.
 - No scheduled tasks are left running.
 
 ## What was done
