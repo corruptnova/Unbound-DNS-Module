@@ -15,8 +15,8 @@ works; this file is about where things stand.
 - **Being tried: hiding the server's name by itself** (item 70), on
   `claude/unbound-dns-kernelsu-module-0d5kfl`, no PR yet. The owner wants it
   in **r7** with what is on `main` ("Build it first, I want to release it
-  under R7"). They get a test build first; the PR and the release are their
-  word.
+  under R7"). The test build works on their phone (item 70); the PR and the
+  release are their word.
 - **PR #52 on the owner's phone:**
   - The tabs: they used it as a test build first, "The design of the UI looks
     good". Not heard about: Back in the root manager, the keyboard, and the
@@ -684,7 +684,11 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     with falling back off, the Network card said "all good" while lookups
     failed. All three are fixed. Where the name has to be hidden, NextDNS and
     ControlD do not answer, so NextDNS's own filters do not apply there: the
-    owner knows.
+    owner knows. Confirmed on the owner's phone on 2026-12-26, on a real
+    network that cuts by name: the name was hidden and Unbound resolved again
+    8 seconds after the lookups were found failing. Before, the same finding
+    ("sni") left it on the network's DNS for up to 70 minutes. Not heard
+    about: the name sent again after leaving that network, and the warning.
 
 ## What is left
 ### Decided by the owner
