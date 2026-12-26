@@ -1,18 +1,23 @@
 # Handoff: state of the work, and what is left
 
-Updated 2026-12-24 for the next agent working on this repository. It covers
-the working sessions of 2026-12-02 to 2026-12-24. Read the README for what
+Updated 2026-12-26 for the next agent working on this repository. It covers
+the working sessions of 2026-12-02 to 2026-12-26. Read the README for what
 the module does and `docs/DEVELOPMENT.md` for how it is built and how it
 works; this file is about where things stand.
 
 ## Where things stand
 
-- **main** has the release commit of **v1.26.3-r6** (`2961d63`), released
-  2026-12-23: items 57 to 65 (PRs #45 to #51).
-- **PR #52 is open** (2026-12-24, asked for by the owner): the WebUI with
-  tabs, hotspot filtering and the Android 17 fixes, items 66 to 69, on
-  `claude/unbound-dns-kernelsu-module-0d5kfl`. Merging it and a release are
-  the owner's word.
+- **main** has v1.26.3-r6 (`2961d63`, released 2026-12-23: items 57 to 65,
+  PRs #45 to #51) and, not released yet, **PR #52** (`df6430c`, merged
+  2026-12-24): the WebUI with tabs, hotspot filtering and the Android 17
+  fixes, items 66 to 69. An upstream update of a bundled library would
+  release it by itself (the daily `check-updates` job).
+- **Being tried: hiding the server's name by itself** (item 70), on
+  `claude/unbound-dns-kernelsu-module-0d5kfl`, no PR yet. The owner wants it
+  in **r7** with what is on `main` ("Build it first, I want to release it
+  under R7"). They get a test build first; the PR and the release are their
+  word.
+- **PR #52 on the owner's phone:**
   - The tabs: they used it as a test build first, "The design of the UI looks
     good". Not heard about: Back in the root manager, the keyboard, and the
     bar next to the gesture bar.
@@ -51,7 +56,7 @@ works; this file is about where things stand.
   (PRs #34, #38 to #44), `claude/doh-block` (PR #47),
   `claude/app-exemptions` (PR #48) and `claude/wifi-login` (PR #49) are fully
   merged; `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33, #35, #45,
-  #46, #50 and #51) is merged up to r6 and holds items 66 to 69 (PR #52).
+  #46, #50, #51 and #52) is merged up to item 69 and holds item 70.
 - No scheduled tasks are left running.
 
 ## What was done
@@ -670,6 +675,16 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     rules only. Confirmed on the owner's phone on 2026-12-24: the PC, asking
     2001:4860:4860::8888, gets NXDOMAIN for a blocked name and another one
     resolves. Not tried there: a VPN on the phone.
+70. **The server's name hidden by itself, and a warning** (2026-12-26, design
+    `2026-12-26-hide-name-automatically-design.md`, asked for by the owner).
+    `lib/hidename.sh`; how it works is in "Hiding the name by itself" in
+    `docs/DEVELOPMENT.md`. Found on the way: the check tried two names of the
+    first servers, which could both be NextDNS, and said nothing about the
+    Quad9 after them; it blamed the network for a server that was down; and
+    with falling back off, the Network card said "all good" while lookups
+    failed. All three are fixed. Where the name has to be hidden, NextDNS and
+    ControlD do not answer, so NextDNS's own filters do not apply there: the
+    owner knows.
 
 ## What is left
 ### Decided by the owner
