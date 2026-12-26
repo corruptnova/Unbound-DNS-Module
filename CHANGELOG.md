@@ -4,6 +4,10 @@ Notes for module revisions. Releases list the bundled versions on top of
 these notes. Keep each entry to a line or two about what changed for the
 user; the how and why belong in the commit message.
 
+## Unreleased
+
+- Fix: "Sign in to network" pages could fail to load on a Wi-Fi that also has IPv6 DNS servers. Android's login app now asks that Wi-Fi's IPv4 DNS server there, not Unbound.
+
 ## v1.26.3-r7
 
 - New WebUI with four tabs: Home, Blocking, Activity and Settings. Each setting has a short explanation, the full one is behind "More", and custom servers are a list.

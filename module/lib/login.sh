@@ -15,9 +15,10 @@
 # Not covered: a page Android opens in the browser instead ("custom tab",
 # Android 16, when Google or the Wi-Fi turns it on), as the lookups are the
 # browser's then; "Use classic view" in its menu goes back to the login app.
-# IPv4 servers only: a lookup to one with a global IPv6 address ends at
-# Unbound. One to a link-local server (redirect_linklocal in redirect.sh) fails
-# at once while IPv6 is redirected, so that Android asks the IPv4 server next.
+# IPv4 servers only. While IPv6 is redirected, the login app's lookups to the
+# network's IPv6 servers fail at once (approute, "login6"): Android asks those
+# first, and the IPv4 ones only then. On a network with IPv6 servers alone, the
+# login app gets no answer.
 # Any app can use the address, but none can set a mark: it ends at Unbound. So
 # does the login app where one of the first two is missing.
 

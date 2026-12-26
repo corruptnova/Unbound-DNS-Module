@@ -14,8 +14,11 @@
  * a table and an address: 4 and 6, the apps without blocking, whose lookups
  * the module's redirect takes to Unbound; and login (IPv4), Android's Wi-Fi
  * login app, whose lookups go on to the network's own server. A fourth,
- * login6, has no table: see linklocal below. Only rules with a kind's priority
- * and table are ever looked at, changed or removed.
+ * login6, has no table: the login app's lookups over IPv6 fail at once. They
+ * cannot be sent on that way (IPv6 takes no source address that no interface
+ * has), and Android asks a network's IPv6 servers first, and its IPv4 ones only
+ * where that fails; Unbound does not know what a Wi-Fi's own server does. Only
+ * rules with a kind's priority and table are ever looked at, changed or removed.
  *
  *   approute check
  *       Can this kernel do it? An older one takes such a rule but overlooks
@@ -39,10 +42,10 @@
  *       and finds no such route fails at once instead of going out. (From the
  *       network, the kernel takes nothing that is for ::1.) Off: neither.
  *
- *       Not for the apps without blocking and the login app: such a lookup
- *       comes from the interface's own address, so Unbound would take it for
- *       any app's. "set 6", beside its own rules, and "set login6" have theirs
- *       fail at once, and Android asks the network's next server.
+ *       Not for the apps without blocking: such a lookup comes from the
+ *       interface's own address, so Unbound would take it for any app's. "set
+ *       6", beside its own rules, has theirs fail at once, and Android asks the
+ *       network's next server.
  *
  * Exit status: 0 done (check: yes), 1 check: no, or something could not be
  * changed (what could be, was), 126 bad use or setup error.
@@ -79,7 +82,7 @@ static const struct kind kinds[] = {
     /* The firewall marks these lookups (LOGIN_MARK in lib/login.sh), and the
      * kernel then looks for their route again: that time not here. */
     { "login", AF_INET, 5336, 533754, "203.0.113.53", 1, 0x200000, NULL, 0 },
-    { "login6", AF_INET6, 5336, 0, NULL, 0, 0, "fe80::", 10 },
+    { "login6", AF_INET6, 5336, 0, NULL, 0, 0, "::", 0 },
 };
 /* Beside each rule of kind 6; and the one rule for everybody, any port. */
 static const struct kind refused6 = { "6", AF_INET6, 5337, 0, NULL, 0, 0, "fe80::", 10 };
@@ -103,6 +106,8 @@ struct rule {
     struct fib_rule_uid_range uid;
     int port;                   /* it matches port 53 alone */
     uint32_t unmarked;          /* the mark bits that must not be set */
+    unsigned char to_len;       /* how much of k->to it matches (up to r7,
+                                 * login6 was for link-local servers only) */
 };
 
 static void die(const char *what)
@@ -182,10 +187,12 @@ static int change_rule(const struct kind *k, int type, struct rule x)
     r.u.rule.table = RT_TABLE_UNSPEC;
     attr(&r, FRA_PRIORITY, &k->priority, sizeof k->priority);
     if (k->to) {
-        if (inet_pton(k->family, k->to, to) != 1)
+        /* As the rule has it, not the kind: to delete one of an older release. */
+        if (inet_pton(k->family, x.to_len == 10 ? "fe80::" : k->to, to) != 1)
             die("address");
-        r.u.rule.dst_len = k->to_len;
-        attr(&r, FRA_DST, to, sizeof to);
+        r.u.rule.dst_len = x.to_len;
+        if (x.to_len)
+            attr(&r, FRA_DST, to, sizeof to);
     } else {
         attr(&r, FRA_TABLE, &k->table, sizeof k->table);
     }
@@ -281,6 +288,7 @@ static int ours(const struct nlmsghdr *h, const struct kind *k, struct rule *out
         return 0;
     out->port = 0;
     out->unmarked = 0;
+    out->to_len = f->dst_len;
     for (; RTA_OK(a, left); a = RTA_NEXT(a, left)) {
         size_t len = RTA_PAYLOAD(a);
 
@@ -301,7 +309,8 @@ static int ours(const struct nlmsghdr *h, const struct kind *k, struct rule *out
         }
     }
     return prio == k->priority && table == k->table && uid == (k->name != NULL)
-        && f->dst_len == k->to_len && f->action == (k->to ? FR_ACT_UNREACHABLE : FR_ACT_TO_TBL);
+        && (f->dst_len == k->to_len || (k->to && f->dst_len == 10))
+        && f->action == (k->to ? FR_ACT_UNREACHABLE : FR_ACT_TO_TBL);
 }
 
 /* Every rule of kind k, in *out (malloced); returns how many. None on a
@@ -358,7 +367,8 @@ static size_t rules(const struct kind *k, struct rule **out)
 /* Does x do what a rule of kind k for uid should? */
 static int fits(const struct kind *k, struct rule x, uint32_t uid)
 {
-    return x.port && x.unmarked == k->unmarked && x.uid.start == uid && x.uid.end == uid;
+    return x.port && x.unmarked == k->unmarked && x.to_len == k->to_len
+        && x.uid.start == uid && x.uid.end == uid;
 }
 
 /* Set a rule that matches nobody and read it back. An older kernel keeps it
@@ -369,7 +379,7 @@ static int check(void)
     int yes = -1, tries;
 
     for (tries = 0; tries < 100 && yes < 0; tries++) {
-        struct rule probe = { { NOBODY, NOBODY }, 1, 0 }, *have;
+        struct rule probe = { { NOBODY, NOBODY }, 1, 0, 0 }, *have;
         int e = change_rule(kinds, RTM_NEWRULE, probe);
         size_t i, n;
 
@@ -410,16 +420,8 @@ static int set(const struct kind *k, uint32_t *uids, size_t count)
     if (bad && count)
         return 1;
     n = rules(k, &have);
-    for (i = 0; i < count; i++) {
-        struct rule want = { { uids[i], uids[i] }, 1, k->unmarked };
-
-        for (j = 0; j < n && !fits(k, have[j], uids[i]); j++)
-            ;
-        if (j < n || !(e = change_rule(k, RTM_NEWRULE, want)) || e == EEXIST)
-            continue;
-        fprintf(stderr, "approute: rule for %u: %s\n", uids[i], strerror(e));
-        bad = 1;
-    }
+    /* Away first: beside an older release's rule for the same uid, the kernel
+     * takes a wider one for that and says it is there already. */
     for (j = 0; j < n; j++) {
         for (i = 0; i < count && !fits(k, have[j], uids[i]); i++)
             ;
@@ -428,13 +430,23 @@ static int set(const struct kind *k, uint32_t *uids, size_t count)
         fprintf(stderr, "approute: remove the rule for %u: %s\n", have[j].uid.start, strerror(e));
         bad = 1;
     }
+    for (i = 0; i < count; i++) {
+        struct rule want = { { uids[i], uids[i] }, 1, k->unmarked, k->to_len };
+
+        for (j = 0; j < n && !fits(k, have[j], uids[i]); j++)
+            ;
+        if (j < n || !(e = change_rule(k, RTM_NEWRULE, want)) || e == EEXIST)
+            continue;
+        fprintf(stderr, "approute: rule for %u: %s\n", uids[i], strerror(e));
+        bad = 1;
+    }
     free(have);
     return bad;
 }
 
 static int linklocal(int on)
 {
-    struct rule *have, all = { { 0, 0 }, 0, 0 };
+    struct rule *have, all = { { 0, 0 }, 0, 0, loopback6.to_len };
     size_t n = rules(&loopback6, &have), i;
     uint32_t dev, scope, lo = if_nametoindex("lo");
     FILE *f;

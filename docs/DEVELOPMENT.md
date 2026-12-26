@@ -160,10 +160,11 @@ unanswered). So:
   the next pass (30 s). In between, a rule (priority 5338, "to `::1`:
   unreachable") has such a lookup fail at once: it stays on the phone, and
   Android asks the network's next server.
-- Apps without blocking and the Wi-Fi login app: their lookups could not be
-  told from others' (they come from the same address), so they fail at once
-  (rules to `fe80::/10`, port 53, for each of their uids, only while IPv6 is
-  redirected), and Android asks the next server.
+- Apps without blocking: their lookups could not be told from others' (they
+  come from the same address), so they fail at once (rules to `fe80::/10`,
+  port 53, for each of their uids, only while IPv6 is redirected), and Android
+  asks the next server. The Wi-Fi login app's fail too, whatever the IPv6
+  server's address: see "Wi-Fi login pages".
 - A socket that is not connected (`sendto`) still gets no answer from there.
   Android's resolver connects its sockets.
 
@@ -306,7 +307,7 @@ connection belongs to whoever accepted it.
 **Wi-Fi login pages** (`lib/login.sh`, `src/approute.c`). Often only the
 Wi-Fi's own DNS server knows the page to sign in on, so the login app's
 lookups go past Unbound, to the server Android asks on the network it asks
-on; IPv4 servers only. As above, a routing rule per uid (priority 5336,
+on; IPv4 servers only (IPv6: below). As above, a routing rule per uid (priority 5336,
 table 533754) has them sent from an address of ours, 203.0.113.53. It has to
 be one that may leave the phone, so not from 127.0.0.0/8: `approute` makes
 it local with a route in the `local` table, and no interface shows it. Then:
@@ -323,6 +324,16 @@ it local with a route in the `local` table, and no interface shows it. Then:
   redirect. An app may use the address but cannot set a mark, so it ends at
   Unbound; so does the login app when the marking rules are lost.
 - nat `UNBOUND_LOGIN`, from POSTROUTING, gives it the network's own address.
+
+Over IPv6 there is no such way: the kernel takes no source address there that
+no interface has, and one on an interface can be seen by apps. Android lists a
+Wi-Fi's IPv6 servers before its IPv4 ones (`IpClient.assembleLinkProperties`)
+and stops at the first answer (`res_send.cpp`), so on a Wi-Fi with both, the
+login app would always get Unbound's. While IPv6 is redirected, its lookups to
+any IPv6 server therefore fail at once (a rule per uid, priority 5336, port 53:
+unreachable), and Android goes on to the IPv4 server. On a Wi-Fi that hands out
+IPv6 servers alone, the login app then gets no answer. Without IPv6 NAT nothing
+is redirected, and it asks the IPv6 server itself.
 
 Android's DNS cache is one per network, for all apps: what the Wi-Fi's server
 told the login app, other apps get from there until it runs out (the server

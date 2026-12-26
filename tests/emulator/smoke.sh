@@ -378,6 +378,10 @@ if [ -n "$ll_if" ]; then
     case "$(ll_way)" in *unreachable*) ok "without the route, nothing for ::1 leaves the phone" ;; *) bad "::1 from $ll_if without the route: $(ll_way)" ;; esac
     out="$(sh_dev "$MOD/bin/approute linklocal on; $MOD/bin/approute linklocal off 2>&1; echo rc=\$?; ip -6 rule | grep 5338; ip -6 route show table local | grep '::1 dev $ll_if'")"
     [ "$out" = "rc=0" ] && ok "approute linklocal off: nothing left" || bad "approute linklocal off: $out"
+    # The Wi-Fi login app's IPv6 lookups (login.sh asks for this with IPv6 NAT
+    # only): they fail at once, its other traffic does not. For a uid no app has.
+    out="$(sh_dev "$MOD/bin/approute set login6 99999; for p in 53 443; do ip -6 route get 2001:4860:4860::8888 ipproto udp dport \$p uid 99999 2>&1 | grep -c -i unreachable; done; $MOD/bin/approute set login6; ip -6 rule | grep -c '^5336:'" | tr '\n' ' ')"
+    [ "$out" = "1 0 0 " ] && ok "approute login6: port 53 alone fails" || bad "approute login6: '$out' (expected '1 0 0 '): $(sh_dev "ip -6 rule; ip -6 route get 2001:4860:4860::8888 ipproto udp dport 443 uid 99999 2>&1")"
 else
     echo "note: no Wi-Fi or Ethernet interface with a link-local address here; skipped"
 fi
