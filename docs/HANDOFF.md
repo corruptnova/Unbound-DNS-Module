@@ -7,18 +7,14 @@ works; this file is about where things stand.
 
 ## Where things stand
 
-- **main** has v1.26.3-r6 (`2961d63`, released 2026-12-23: items 57 to 65,
-  PRs #45 to #51) and, not released yet, **PR #52** (`df6430c`, merged
-  2026-12-25: the WebUI with tabs, hotspot filtering and the Android 17
-  fixes, items 66 to 69) and **PR #53** (`499fd0f`, merged 2026-12-26: the
-  server's name hidden by itself, item 70).
-- **v1.26.3-r7** is prepared (2026-12-26: `MODULE_REVISION=7` and its
-  `CHANGELOG.md` section), as the commit after `499fd0f` on
-  `claude/unbound-dns-kernelsu-module-0d5kfl`. The owner decides when it goes
-  out: `main` is then moved to that commit and the `release` workflow run.
-  Not before: once the bump is on `main`, the daily check publishes it even
-  with no new upstream version. If an upstream update comes first, the daily
-  check releases `main` as r7 by itself, and this commit is to be dropped.
+- **main** has the release commit of **v1.26.3-r7** (`c31f243`), released
+  2026-12-26: items 66 to 71 (PRs #52 and #53, then the r7 bump `2fa5de2` and
+  the fix of item 71, which went to `main` without a PR on the owner's word).
+  Nothing is waiting for a release.
+- **PR #53 on the owner's phone** (item 70): on a real network that blocks by
+  name, the name was hidden and Unbound resolved again within 8 seconds, and
+  it was sent again once they were on another network. Not seen there: the
+  warning.
 - **PR #52 on the owner's phone:**
   - The tabs: they used it as a test build first, "The design of the UI looks
     good". Not heard about: Back in the root manager, the keyboard, and the
@@ -41,8 +37,11 @@ works; this file is about where things stand.
   day. With the rule (2026-12-17): one radio wake-up in a couple of hours.
 - **Hot install** works on the owner's phone with r4 (2026-12-16): the
   update went in without a reboot and the supervisor is idle (item 50).
-- The latest published release is **v1.26.3-r6** (2026-12-23, the
-  `release` workflow, run 51264702982). Before that: **v1.26.3-r5**
+- The latest published release is **v1.26.3-r7** (2026-12-26, the
+  `release` workflow, run 51924326776; checked afterwards: the zip holds
+  `module/` as on `main`, and the attestations of the zip and `update.json`
+  verify). Before that: **v1.26.3-r6** (2026-12-23, run 51264702982),
+  **v1.26.3-r5**
   (2026-12-17, run 50048414080: the wake-ups from closed DNS-over-TLS
   connections, item 52), **v1.26.3-r4**
   (2026-12-15, run 49640010271: the supervisor after a hot install, item
@@ -58,7 +57,7 @@ works; this file is about where things stand.
   (PRs #34, #38 to #44), `claude/doh-block` (PR #47),
   `claude/app-exemptions` (PR #48) and `claude/wifi-login` (PR #49) are fully
   merged; `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33, #35, #45,
-  #46, #50 to #53) is merged up to item 70 and holds the r7 commit.
+  #46, #50 to #53) is merged up to r7 and holds only this file's update.
 - No scheduled tasks are left running.
 
 ## What was done
@@ -689,8 +688,18 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     owner knows. Confirmed on the owner's phone on 2026-12-26, on a real
     network that cuts by name: the name was hidden and Unbound resolved again
     8 seconds after the lookups were found failing. Before, the same finding
-    ("sni") left it on the network's DNS for up to 70 minutes. Not heard
-    about: the name sent again after leaving that network, and the warning.
+    ("sni") left it on the network's DNS for up to 70 minutes. After they left
+    that network, the name was sent again. Not seen there: the warning.
+71. **The Network page read the last check twice** (`c31f243`, 2026-12-26).
+    The first release run of r7 (51919120392) failed in one WebUI check, "the
+    fix offered": `network_json` decided early on whether the last check is of
+    this network, and read the check itself at the end, so one that ended in
+    between was shown without the "Turn on Hide server name" button until the
+    page was read again. In r6 too. `netcheck_load` reads it once now, and
+    `test_netcheck.sh` has the race every time. `test_ctl_hidename.sh` had two
+    of its own, seen under load only: it set failing lookups once, before the
+    supervisor had taken its new count (`hides` waits for that), and looked
+    for log lines a moment early.
 
 ## What is left
 ### Decided by the owner
