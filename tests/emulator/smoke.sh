@@ -1203,10 +1203,13 @@ X
             svc wifi disable; sleep 3; : > /data/local/tmp/portal.log; logcat -c; svc wifi enable"
         for _ in $(seq 30); do
             sleep 1
-            a="$(sh_dev "dumpsys activity broadcasts" | grep -aoE 'android\.net\.netmon\.launchCaptivePortalApp_-?[0-9]+_-?[0-9]+' | sort -u | tail -n 1)"
-            [ -z "$a" ] || break
+            # Only what is listened for now ("Action:"): those of earlier
+            # networks stay in the list of what was sent.
+            a="$(sh_dev "dumpsys activity broadcasts" | sed -nE 's/^ *Action: "(android\.net\.netmon\.launchCaptivePortalApp_-?[0-9]+_-?[0-9]+)".*/\1/p' | tail -n 1)"
+            [ -z "$a" ] || [ "$a" = "$signin_last" ] || break
         done
-        [ -n "$a" ] || return 1
+        [ -n "$a" ] && [ "$a" != "$signin_last" ] || return 1
+        signin_last="$a"
         sleep 2
         signin_sent="$(sh_dev "am broadcast -a $a 2>&1" | tr '\n' ' ')"
         for _ in $(seq 20); do
@@ -1222,7 +1225,7 @@ X
             logcat -d | grep -iE 'captive|ActivityTaskManager: (START|Background)|AndroidRuntime' | grep -v 'adbd' | tail -n 40" | cut -c1-330 | sed 's/^/     /'
     }
     page_seen() { sh_dev "cat /data/local/tmp/portal.log" | has '^GET /login '; }
-    signin_sent=""
+    signin_sent=""; signin_last=""
     # Without the module, to see that this Android does open the browser.
     sh_dev "device_config put $tab_flag 1" >/dev/null
     signin_open
