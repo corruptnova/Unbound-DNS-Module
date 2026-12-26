@@ -193,13 +193,14 @@ child_of() {
 }
 
 # wake_daemon: ask the supervisor to look at everything now. The "wake" file
-# makes it start another pass, and its sleep, if it is in one, is cut short.
+# makes it start another pass, and its sleep, if it is in one, is cut short
+# (SIGKILL: see nap in daemon.sh).
 # No signal: see "supervisor" in daemon.sh. Returns 1 if none runs.
 wake_daemon() {
     daemon_running || return 1
     true > "$RUN/wake"
     _wk="$(cat "$RUN/daemon.sleep" 2>/dev/null)"
-    child_of "$_wk" "$(cat "$RUN/daemon.pid" 2>/dev/null)" && kill "$_wk" 2>/dev/null
+    child_of "$_wk" "$(cat "$RUN/daemon.pid" 2>/dev/null)" && kill -9 "$_wk" 2>/dev/null
     return 0
 }
 

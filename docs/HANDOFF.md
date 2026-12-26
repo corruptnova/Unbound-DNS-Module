@@ -11,8 +11,8 @@ works; this file is about where things stand.
   2026-12-26: items 66 to 71 (PRs #52 and #53, then the r7 bump `2fa5de2` and
   the fix of item 71, which went to `main` without a PR on the owner's word).
 - **Waiting for a release** (on the working branch, no PR yet): items 72 to
-  74, what the owner picked from "What is left" on 2026-12-26 ("Work on 1
-  through 3"). None of it has been tried on their phone.
+  75: what the owner picked from "What is left" on 2026-12-26 ("Work on 1
+  through 3"), and a bug found on the way. None of it has been tried on their phone.
 - **PR #53 on the owner's phone** (item 70): on a real network that blocks by
   name, the name was hidden and Unbound resolved again within 8 seconds, and
   it was sent again once they were on another network. Not seen there: the
@@ -734,6 +734,13 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     value at 1: -1 on Android 17, left alone on 14, and 1 again once the
     module is disabled. **Not seen: a real sign-in page.** That -1 keeps the
     page in the login app is read from Android's source.
+75. **A wake could be lost** (seen once, in the emulator on Android 14: a
+    hotspot's rules came with the next poll, 30 s later). The supervisor ended
+    its new sleep with SIGTERM when a wake had come since its last look, but
+    just after the fork the child still has the supervisor's own traps, and
+    the signal is lost: 591 of 600 in a trial with busybox. SIGKILL (`nap` in
+    `daemon.sh`, `wake_daemon`): none of 1900. In the releases since r4, at
+    least.
 
 ## What is left
 ### Decided by the owner

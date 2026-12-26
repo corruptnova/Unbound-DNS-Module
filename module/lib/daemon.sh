@@ -1230,6 +1230,19 @@ redirect_drop() {
     else log "redirect: off (turned off by user)"; fi
 }
 
+# nap SECONDS: the supervisor's sleep, which wake_daemon cuts short. Always
+# with SIGKILL: for a moment after the fork the child still has the
+# supervisor's traps, and a SIGTERM then is lost.
+nap() {
+    sleep "$1" &
+    _sl=$!
+    echo "$_sl" > "$RUN/daemon.sleep"
+    # A wake since the caller's last look found no sleep to cut short.
+    [ -f "$RUN/wake" ] && kill -9 "$_sl" 2>/dev/null
+    wait "$_sl" 2>/dev/null
+    rm -f "$RUN/daemon.sleep"
+}
+
 # watch_start [module]: run inotifyd (busybox or toybox) on the module folder;
 # it sleeps in the kernel until a file is created ("n") or renamed into it
 # ("y"). And on ip_forward, which Android writes ("c") as a hotspot starts or
@@ -1458,13 +1471,7 @@ daemon_main() {
             [ "$_wait" -gt "$_poll" ] && _wait="$_poll"
         fi
         [ "$_watch_new" = 0 ] || { _watch_new=0; [ "$_wait" -le 2 ] || _wait=2; }
-        sleep "$_wait" &
-        _sl=$!
-        echo "$_sl" > "$RUN/daemon.sleep"
-        # A wake since the look above found no sleep to cut short.
-        [ -f "$RUN/wake" ] && kill "$_sl" 2>/dev/null
-        wait "$_sl" 2>/dev/null
-        rm -f "$RUN/daemon.sleep"
+        nap "$_wait"
     done
     daemon_exit
 }
@@ -1509,7 +1516,7 @@ daemon_exit_cmd() {
         [ "$(cat "$_l/pid" 2>/dev/null)" = "$$" ] && rm -rf "$_l"
     done
     _sl="$(cat "$RUN/daemon.sleep" 2>/dev/null)"
-    child_of "$_sl" $$ && kill "$_sl" 2>/dev/null
+    child_of "$_sl" $$ && kill -9 "$_sl" 2>/dev/null
     _watch="$(cat "$RUN/daemon.watch" 2>/dev/null)"
     child_of "$_watch" $$ || _watch=""
     daemon_exit
