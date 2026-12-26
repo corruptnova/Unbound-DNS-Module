@@ -97,13 +97,14 @@ hidename_try() {
 # network's DNS servers answer). Returns 0 when Unbound resolves now.
 hidename_act() {
     rm -f "$RUN/netcheck.new"
+    netcheck_load
     netdns_read
     [ -n "$_nd_net" ] && [ "$(_nc_get net)" = "$_nd_net" ] || return 1
     _hc_net="$_nd_net"; _hc_v="$(_nc_get verdict)"; _hc_r=1; _hy_main=0
     # Something else works here ("sni": a server answered without its name).
     _hc_e=0
     if [ "$_hc_v" = sni ] || [ -n "$(_nc_get clock)" ] || [ -f "$RUN/netdns" ]; then _hc_e=1; fi
-    [ "$(opt RESOLVER)" != recursive ] && grep -q '^server=' "$NETCHECK" 2>/dev/null || _hc_v=none
+    [ "$(opt RESOLVER)" != recursive ] && [ -n "$(_nc_get server)" ] || _hc_v=none
     case "&$_nd_caps&" in *"&CAPTIVE_PORTAL&"*) _hc_v=none ;; esac
     case "$_hc_v" in
         sni|fail|intercept)

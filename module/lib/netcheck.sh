@@ -97,6 +97,7 @@ _nc_clock() {
 # only another verdict, or another network, is logged.
 netcheck_run() {
     netdns_read
+    netcheck_load
     _nc_was="$(_nc_get net) $(_nc_get verdict)"
     _nc_res="$(opt RESOLVER)"; _nc_hide=0; hide_sni && _nc_hide=1
     _nc_ca="$(ca_bundle 2>/dev/null)" || _nc_ca=""
@@ -151,6 +152,7 @@ EOF
         echo "verdict=$_nc_v"
         printf '%s' "$_nc_lines"
     } > "$NETCHECK.tmp" && mv -f "$NETCHECK.tmp" "$NETCHECK"
+    netcheck_load
     true > "$RUN/netcheck.new"
     [ "${1:-}" = auto ] && [ "$_nc_was" = "$_nd_net $_nc_v" ] || log "network check: $_nc_v"
 }
@@ -163,8 +165,13 @@ netcheck_start() {
     sh "$MODDIR/ctl.sh" netcheck auto >/dev/null 2>&1 &
 }
 
-# _nc_get KEY: KEY's value in NETCHECK.
-_nc_get() { sed -n "s/^$1=//p" "$NETCHECK" 2>/dev/null | head -n 1; }
+# netcheck_load: the last check, in $_nc_d ("" when there was none). Read once
+# for whatever is made of it: a check may end at any moment, and its result
+# replaces the file.
+netcheck_load() { _nc_d="$(cat "$NETCHECK" 2>/dev/null)"; }
+
+# _nc_get KEY: KEY's value in the check netcheck_load read.
+_nc_get() { printf '%s\n' "$_nc_d" | sed -n "s/^$1=//p" | head -n 1; }
 
 # netcheck_verdict_text VERDICT [NET]: what it means, in a sentence, with
 # what the supervisor found and did on that network since (hidename.sh).
@@ -213,7 +220,7 @@ netcheck_short() {
 # netcheck_json: the last check, as JSON (null when there is none). "certs":
 # whether certificates were checked (a check from before "ca=" says yes).
 netcheck_json() {
-    if [ ! -s "$NETCHECK" ]; then printf 'null'; return 0; fi
+    if [ -z "$_nc_d" ]; then printf 'null'; return 0; fi
     _ncj_v="$(_nc_get verdict)"; _ncj_t="$(netcheck_verdict_text "$_ncj_v" "$(_nc_get net)")"
     _ncj_c=1; [ "$(_nc_get ca)" = 0 ] && _ncj_c=0
     if [ "$_ncj_c" = 0 ] && [ "$(_nc_get resolver)" != recursive ]; then
@@ -231,7 +238,7 @@ netcheck_json() {
             "$(json_esc "$_ncj_named")" "$(json_esc "$_ncj_bare")"
         _ncj_s=,
     done <<EOF
-$(sed -n 's/^server=//p' "$NETCHECK" 2>/dev/null)
+$(printf '%s\n' "$_nc_d" | sed -n 's/^server=//p')
 EOF
     printf ']}'
 }
@@ -288,8 +295,9 @@ network_json() {
     # Unbound emptied its cache after a flood of forged replies (cachesave.sh):
     # in the line for a day.
     _nw_spoof="$(cat "$UNWANTED_LAST" 2>/dev/null)"; case "$_nw_spoof" in ''|*[!0-9]*) _nw_spoof=0 ;; esac
+    netcheck_load
     _nw_check_net="$(_nc_get net)"
-    _nw_check_v=""; [ -s "$NETCHECK" ] && [ "$_nw_check_net" = "$_nd_net" ] && _nw_check_v="$(_nc_get verdict)"
+    _nw_check_v=""; [ -n "$_nc_d" ] && [ "$_nw_check_net" = "$_nd_net" ] && _nw_check_v="$(_nc_get verdict)"
     # What the supervisor did about the server's name here (hidename.sh).
     hidename_read
     _nw_hn=""; [ -n "$_nd_net" ] && [ "$_hn_net" = "$_nd_net" ] && [ "$(opt RESOLVER)" != recursive ] && _nw_hn="$_hn_state"

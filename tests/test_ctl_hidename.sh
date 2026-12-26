@@ -32,7 +32,13 @@ open_net() {
     echo 3 > "$STUB_STATE/probe"; echo 3 > "$STUB_STATE/probe-network"
     printf ' /10.0.2.3,/10.0.2.4 ' > "$STUB_STATE/dns-servers"
 }
-fails() { counts 10 10; }       # what the supervisor looks for: failing lookups
+# fails: what the supervisor looks for, failing lookups. Set once, so it has to
+# be done with the look before: that ends with a count of what failed so far.
+fails() { _hid="$(times_hidden)"; counts 10 10; }
+times_hidden() { grep -c 'with the name hidden, Unbound resolves again' "$D/log/module.log"; }
+# hides [NET]: hidden on that network since "fails", and done with it.
+hides() { wait_for 20 hidden "${1:-100}" && wait_for 10 done_hiding; }
+done_hiding() { [ "$(times_hidden)" -gt "$_hid" ]; }
 open_net
 ctl settings-apply RESOLVER=quad9 >/dev/null
 
@@ -40,14 +46,14 @@ ctl settings-apply RESOLVER=quad9 >/dev/null
 health_daemon
 _ub="$(cat "$STUB_STATE/unbound.pid")"; _m="$(calls_mark)"; _p="$(posts)"
 by_name; fails
-wait_for 20 hidden 100 && pass || fail "by name: hidden on this network"
+hides 100 && pass || fail "by name: hidden on this network"
 wait_for 10 not_bypassed && pass || fail "by name: nothing to report"
 assert_eq "by name: Unbound's own servers, not the network's" "" "$(netdns)"
 jump_present && pass || fail "by name: the redirect stays"
 assert_eq "by name: the same Unbound, not restarted" "$_ub" "$(cat "$STUB_STATE/unbound.pid")"
 assert_eq "by name: one reload, emptying the network's answers" 1 "$(calls_after "$_m" | grep -c '^unbound-control reload$')"
 calls_after "$_m" | grep -q '^dropexec probe .* 5336 ' && pass || fail "by name: tried with the test Unbound first"
-new_log_has "health: this network blocks encrypted DNS by the server's name; with the name hidden, Unbound resolves again" && pass \
+wait_for 5 new_log_has "health: this network blocks encrypted DNS by the server's name; with the name hidden, Unbound resolves again" && pass \
     || fail "by name: logged"
 assert_eq "by name: no notification" "$_p" "$(posts)"
 wait_desc 5 "Running · Quad9 (encrypted) · $(blocked_now)" "by name: the module list says nothing is wrong"
@@ -63,7 +69,7 @@ _m="$(calls_mark)"; log_mark="$(wc -l < "$D/log/module.log")"
 open_net; echo 101 > "$STUB_STATE/default-network"
 printf 'fe80000000000000021122fffe334455 0c 40 20 80    wlan0\n' >> "$TMP/if_inet6"
 wait_for 10 sent && pass || fail "another network: the name is sent again"
-new_log_has "health: another network; the server's name is sent again" && pass || fail "another network: logged"
+wait_for 5 new_log_has "health: another network; the server's name is sent again" && pass || fail "another network: logged"
 assert_eq "another network: the cache is kept" 1 "$(calls_after "$_m" | grep -c '^unbound-control reload_keep_cache$')"
 assert_eq "another network: still the same Unbound" "$_ub" "$(cat "$STUB_STATE/unbound.pid")"
 
@@ -72,7 +78,7 @@ assert_eq "another network: still the same Unbound" "$_ub" "$(cat "$STUB_STATE/u
 export UNBOUND_MAINT=2
 health_daemon
 by_name; fails
-wait_for 20 hidden 100 || fail "hidden again (maintenance)"
+hides 100 || fail "hidden again (maintenance)"
 echo none > "$STUB_STATE/default-network"; sleep 3; passes 1
 hidden 100 && pass || fail "no network for a moment: still hidden"
 echo 102 > "$STUB_STATE/default-network"; rm -f "$STUB_STATE/name-cut"
@@ -82,13 +88,13 @@ unset UNBOUND_MAINT
 # Turned on in Settings, or Recursive chosen: the setting is what counts.
 health_daemon
 by_name; fails
-wait_for 20 hidden 100 || fail "hidden again (settings)"
+hides 100 || fail "hidden again (settings)"
 ctl settings-apply HIDE_SNI=1 >/dev/null
 wait_for 10 eval '[ ! -f "$D/run/hidename" ]' && grep -q 'tls-use-sni: no' "$O" && pass || fail "Hide server name on: hidden by the setting"
 echo 103 > "$STUB_STATE/default-network"; passes 2
 grep -q 'tls-use-sni: no' "$O" && pass || fail "Hide server name on: on every network"
 ctl settings-apply HIDE_SNI=0 >/dev/null
-fails; wait_for 20 hidden 103 && pass || fail "Hide server name off again: hidden on this network only"
+fails; hides 103 && pass || fail "Hide server name off again: hidden on this network only"
 rm -f "$STUB_STATE/name-cut"
 ctl settings-apply RESOLVER=recursive >/dev/null
 wait_for 10 sent && pass || fail "Recursive: nothing to hide"
@@ -102,7 +108,7 @@ by_name; fails
 wait_for 20 eval '[ "$(calls_after 0 | grep -c "^dropexec probe .* 5336 ")" -gt 0 ] && in_fallback' || fail "busy: into the fallback"
 sleep 3; [ ! -f "$D/run/hidename" ] && in_fallback && pass || fail "busy: nothing half done meanwhile"
 release_holder apply
-wait_for 20 hidden 100 && pass || fail "busy: hidden once it is done"
+hides 100 && pass || fail "busy: hidden once it is done"
 
 # A new supervisor (a reboot) knows no network: sent again from the start.
 ctl stop >/dev/null
@@ -114,7 +120,7 @@ sent && pass || fail "a new supervisor: the name is sent"
 # The test Unbound cannot start: Unbound itself is asked.
 : > "$STUB_STATE/test-start-fails"
 by_name; fails
-wait_for 20 hidden 100 && pass || fail "the test Unbound does not start: hidden all the same"
+hides 100 && pass || fail "the test Unbound does not start: hidden all the same"
 rm -f "$STUB_STATE/test-start-fails"
 
 # --- it stops helping -------------------------------------------------------------------
@@ -126,7 +132,7 @@ says "it stops helping: said" "This network blocks encrypted DNS, and hiding the
 wait_for 10 eval '[ "$(posts)" = '$((_p + 1))' ]' && pass || fail "it stops helping: one notification, at once ($(posts), was $_p)"
 assert_contains "the notification" "[-t] [This network blocks encrypted DNS] [unbound-dns] [Hiding the server's name did not help. The network's own DNS answers for now: your blocklists still work, but the network can see your lookups.]" "$(last_post)"
 wait_desc 5 "⚠ Network DNS fallback · This network blocks encrypted DNS · $(blocked_now | sed 's/ blocked$/ still blocked/')" "module list: this network blocks encrypted DNS"
-new_log_has "health: This network blocks encrypted DNS, and hiding the server's name did not help" && pass || fail "it stops helping: logged"
+wait_for 5 new_log_has "health: This network blocks encrypted DNS, and hiding the server's name did not help" && pass || fail "it stops helping: logged"
 # More looks find the same: said once.
 _n="$(new_log_count 'health: ')"; ctl redirect on >/dev/null; sleep 2; passes 2
 assert_eq "more looks: nothing said again" "$_n" "$(new_log_count 'health: ')"
@@ -196,13 +202,13 @@ health_daemon; rm -f "$D/run/netcheck"
 by_name; echo 'NOT_METERED&INTERNET&CAPTIVE_PORTAL' > "$STUB_STATE/caps"; fails
 quiet "a sign-in page"
 echo 'NOT_METERED&INTERNET&VALIDATED' > "$STUB_STATE/caps"
-wait_for 20 hidden 100 && pass || fail "signed in: hidden now"
+hides 100 && pass || fail "signed in: hidden now"
 
 # --- falling back off ------------------------------------------------------------------------
 open_net; ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
 health_daemon
 by_name; fails
-wait_for 20 hidden 100 && wait_for 5 not_bypassed && pass || fail "falling back off: hidden here too"
+hides 100 && wait_for 5 not_bypassed && pass || fail "falling back off: hidden here too"
 no_way; fails
 wait_for 30 blocked 100 && pass || fail "falling back off: blocks"
 says "falling back off: said" "This network blocks encrypted DNS, and hiding the server's name did not help. DNS fails until Unbound can resolve again, as falling back to the network's DNS is off in Settings."

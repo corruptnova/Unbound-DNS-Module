@@ -234,6 +234,31 @@ echo 100 > "$STUB_STATE/default-network"
 assert_contains "held off" '"summary":{"level":"bad","text":"Wi-Fi · not blocking: Unbound cannot resolve here"}' "$(ctl network)"
 rm -f "$D/run/bypass" "$D/run/netdns"
 
+# A check that ends while the answer is put together: the check and whether
+# it is for this network come from one reading, the older one or the newer.
+# meanwhile NET VERDICT: the answer, with a check of this network ending at
+# its last step before the check (localnames_info); NET empty: the first one.
+meanwhile() {
+    rm -f "$D/run/netcheck"
+    [ -z "$1" ] || printf 'time=1\nnet=%s\nresolver=quad9\nca=1\nverdict=%s\n' "$1" "$2" > "$D/run/netcheck"
+    # shellcheck disable=SC1090  # the module's own
+    ( for l in common settings hidename daemon fallback localnames netcheck; do . "$MOD/lib/$l.sh"; done
+      localnames_info() {
+          printf 'time=2\nnet=100\nresolver=quad9\nca=1\nverdict=sni\n' > "$NETCHECK"
+          echo "local names: off"
+      }
+      network_json )
+}
+j="$(meanwhile "" "")"
+assert_json "a check ends meanwhile: network json" "$j"
+assert_contains "the first check ends meanwhile: not half of it" '"check":null,"check_current":false' "$j"
+j="$(meanwhile 99 port)"
+assert_contains "another network's before it: that one, whole" '"net":"99","resolver":"quad9","clock":null,"certs":true,"verdict":"port"' "$j"
+assert_contains "another network's before it: not for this network" '"check_current":false' "$j"
+assert_contains "the next answer has the new one" '"verdict":"sni"' "$(ctl network)"
+assert_contains "the next answer: for this network" '"check_current":true' "$(ctl network)"
+rm -f "$D/run/netcheck"
+
 # What the supervisor did about the server's name (hidename.sh), on this
 # network only.
 echo "100 blocked" > "$D/run/hidename"; echo "$UBP 192.0.2.53" > "$D/run/netdns"
