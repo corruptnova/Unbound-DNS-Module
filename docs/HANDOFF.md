@@ -718,6 +718,15 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     most 20 domains, a `private-domain` line each. Changing them empties the
     cache: without that, real Unbound went on answering a domain's local
     address after it was taken away.
+    The first CI run of 72 and 73 failed on both emulators, each time in the
+    test: (a) its new check of 72 asked `ip route get` for a port, which
+    Android's `ip` does not know; (b) "a notification, though hiding helped"
+    found the one of the stage before, which cuts port 853 for longer or
+    shorter; (c) "DNS after disable": `... | grep -q` under `pipefail`. The
+    runners have Ubuntu 26.04 now, whose `tr` (Rust) passes on each piece at
+    once: output that came in two made the check fail (78 of 80 in a trial
+    with that `tr`, none with the old one). `smoke.sh` uses `has` instead,
+    which reads all of it.
 
 ## What is left
 ### Decided by the owner

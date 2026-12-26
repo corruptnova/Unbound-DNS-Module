@@ -21,6 +21,11 @@ FAILED=""
 bad() { echo "FAIL $*"; FAILS=$((FAILS + 1)); FAILED="$FAILED
   - $*"; }
 sh_dev() { adb shell "$@" | tr -d '\r'; }
+# has GREP-OPTIONS PATTERN: is it in what is piped in? All of that is read:
+# "grep -q" stops at the first match, and what still writes to it then fails,
+# and under pipefail the check with it. (Ubuntu 26.04's tr passes each piece
+# on at once: any output that came in two pieces could do it.)
+has() { grep "$@" | cat > /dev/null; }
 # dev_prop NAME: a system property, read until the device answers. Just
 # after boot a shell there can fail to start ("fork failed: Out of
 # memory"), and an empty answer must not pick another ABI's binaries.
@@ -68,8 +73,8 @@ net_diag() {
 # exit status from failing the pipeline under pipefail.
 # ping prints the canonical name, e.g. "PING dyna.wikimedia.org (1.2.3.4)"
 # for www.wikipedia.org, so accept any name followed by an address.
-resolves() { sh_dev "ping -c 1 -W 2 $1 2>&1; true" | grep -qE '^PING [^ ]+ \([0-9a-fA-F.:]+\)'; }
-unresolvable() { sh_dev "ping -c 1 -W 2 $1 2>&1; true" | grep -qiE "unknown host|no address|name or service"; }
+resolves() { sh_dev "ping -c 1 -W 2 $1 2>&1; true" | has -E '^PING [^ ]+ \([0-9a-fA-F.:]+\)'; }
+unresolvable() { sh_dev "ping -c 1 -W 2 $1 2>&1; true" | has -iE "unknown host|no address|name or service"; }
 # The phone's busybox, and a copy that others than root can run (its name must
 # begin with "busybox").
 hs_bb=/data/adb/ksu/bin/busybox
@@ -122,15 +127,15 @@ why_unresolved() {
         done" | grep -vE '^(histogram|thread[0-9]+|time|mem|num\.query\.(type|class|opcode|flags|edns)|key|msg|rrset|infra)\.' || true
 }
 # A function, as wait_until cannot run `ctl` inside `sh -c`.
-blocked_has() { ctl blocked | grep -q "\"name\":\"$1\""; }
-status_has() { ctl status | grep -q "$1"; }
-redirect_active() { sh_dev "iptables -w -t nat -C OUTPUT -j UNBOUND_DNS && echo yes" | grep -q yes; }
+blocked_has() { ctl blocked | has "\"name\":\"$1\""; }
+status_has() { ctl status | has "$1"; }
+redirect_active() { sh_dev "iptables -w -t nat -C OUTPUT -j UNBOUND_DNS && echo yes" | has yes; }
 redirect_inactive() { ! redirect_active; }
 # What the root manager's module list shows: the supervisor puts the status
 # in front of module.prop's description.
 prop_desc() { sh_dev "sed -n 's/^description=//p' $MOD/module.prop"; }
-desc_has() { prop_desc | grep -qF -- "$1"; }
-desc_plain() { prop_desc | grep -q '^Private, DNSSEC-validating'; }
+desc_has() { prop_desc | has -F -- "$1"; }
+desc_plain() { prop_desc | has '^Private, DNSSEC-validating'; }
 
 dump_logs() {
     say "logs"
@@ -194,9 +199,9 @@ root="$(sh_dev "readlink /proc/$pid/root")"
 # The Unbound user can write only var/, and nothing there but root.key.
 v="$(sh_dev "ls -A /data/adb/unbound/var" | grep -v '^root\.key\.')"
 [ "$v" = root.key ] && ok "var/ holds only root.key" || bad "var/ holds: $v"
-sh_dev "[ -S /data/adb/unbound/run/unbound.sock ] && echo yes" | grep -q yes \
+sh_dev "[ -S /data/adb/unbound/run/unbound.sock ] && echo yes" | has yes \
     && ok "control socket in the root-only run/ folder" || bad "no control socket in run/"
-sh_dev "grep -q 'start of service' /data/adb/unbound/log/unbound.log && echo yes" | grep -q yes \
+sh_dev "grep -q 'start of service' /data/adb/unbound/log/unbound.log && echo yes" | has yes \
     && ok "Unbound's log saved in log/" || bad "Unbound's log missing from log/"
 
 say "resolution goes through Unbound"
@@ -205,7 +210,7 @@ wait_until 30 "apps resolve www.wikipedia.org through the redirect" resolves www
 echo "     lookup: $(sh_dev "ping -c 1 -W 2 www.wikipedia.org 2>&1; true" | head -n 1)"
 q1="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
 [ "$q1" -gt "$q0" ] && ok "Unbound counted the queries ($q0 -> $q1)" || bad "query count did not grow ($q0 -> $q1)"
-ctl status | grep -q '"ipv6":"ok"' && ok "IPv6 DNS redirected" || echo "note: IPv6 NAT not available on this image"
+ctl status | has '"ipv6":"ok"' && ok "IPv6 DNS redirected" || echo "note: IPv6 NAT not available on this image"
 
 say "apps' own encrypted DNS (on by default): known DNS-over-HTTPS servers do not exist"
 wait_until 20 "dns.google answers no such domain" unresolvable dns.google
@@ -217,13 +222,13 @@ answers() { ctl status | sed -n 's/.*"cache_answers":\([0-9]*\).*/\1/p'; }
 before="$(answers)"
 [ "${before:-0}" -gt 0 ] && ok "cache holds answers ($before)" || bad "no cached answers: $(ctl status)"
 out="$(ctl cache-clear)"
-echo "$out" | grep -q '"ok":true' && ok "cache cleared" || bad "cache-clear: $out"
+echo "$out" | has '"ok":true' && ok "cache cleared" || bad "cache-clear: $out"
 after="$(answers)"
 [ "${after:-0}" -lt "${before:-0}" ] && ok "fewer cached answers after clearing ($after)" || bad "cache after clearing: $after (was $before)"
 wait_until 30 "resolves after clearing the cache" resolves www.wikipedia.org
 
 say "NAT64 discovery bypass (ipv4only.arpa goes to the network's DNS64)"
-if ctl status | grep -q '"nat64_bypass_v4":"ok"'; then
+if ctl status | has '"nat64_bypass_v4":"ok"'; then
     ok "bypass rule installed on this kernel"
     nat64_count() { sh_dev "iptables -w -t nat -L UNBOUND_DNS -v -n -x" | awk '/STRING|ipv4only/ { print $1; exit }'; }
     c0="$(nat64_count)"
@@ -270,8 +275,8 @@ say "local names follow Wi-Fi (the supervisor applies it on its next pass)"
 # The emulator's default network is Wi-Fi (wlan0). Whatever happens here,
 # Wi-Fi is turned back on at the end: later stages need the network.
 ln_line() { ctl diag | grep '^local names:'; }
-ln_asking() { ln_line | grep -q '^local names: asking [^ ]'; }
-ln_off() { ln_line | grep -q '^local names: off ('; }
+ln_asking() { ln_line | has '^local names: asking [^ ]'; }
+ln_off() { ln_line | has '^local names: off ('; }
 # android_wifi: Android itself (not the module) says the default network
 # is Wi-Fi: the "Active default network" and that network's transports.
 android_wifi() {
@@ -379,9 +384,21 @@ if [ -n "$ll_if" ]; then
     out="$(sh_dev "$MOD/bin/approute linklocal on; $MOD/bin/approute linklocal off 2>&1; echo rc=\$?; ip -6 rule | grep 5338; ip -6 route show table local | grep '::1 dev $ll_if'")"
     [ "$out" = "rc=0" ] && ok "approute linklocal off: nothing left" || bad "approute linklocal off: $out"
     # The Wi-Fi login app's IPv6 lookups (login.sh asks for this with IPv6 NAT
-    # only): they fail at once, its other traffic does not. For a uid no app has.
-    out="$(sh_dev "$MOD/bin/approute set login6 99999; for p in 53 443; do ip -6 route get 2001:4860:4860::8888 ipproto udp dport \$p uid 99999 2>&1 | grep -c -i unreachable; done; $MOD/bin/approute set login6; ip -6 rule | grep -c '^5336:'" | tr '\n' ' ')"
-    [ "$out" = "1 0 0 " ] && ok "approute login6: port 53 alone fails" || bad "approute login6: '$out' (expected '1 0 0 '): $(sh_dev "ip -6 rule; ip -6 route get 2001:4860:4860::8888 ipproto udp dport 443 uid 99999 2>&1")"
+    # only): they fail at once, its other traffic does not. As a uid no app has;
+    # this Android's ip cannot be asked for a route by port.
+    login6_out() { sh_dev "su 99999 $any_bb nc -w 1 2001:4860:4860::8888 $1 2>&1 </dev/null" | tr '\n' ' '; }
+    out="$(login6_out 53)"
+    case "$out" in
+        *unreachable*) echo "note: no way out over IPv6 here ($out); login6 not tried" ;;
+        *)
+            sh_dev "$MOD/bin/approute set login6 99999"
+            out="$(login6_out 53)"
+            case "$out" in *"Network is unreachable"*) ok "approute login6: port 53 fails at once" ;; *) bad "approute login6: port 53: '$out': $(sh_dev "ip -6 rule | grep 5336")" ;; esac
+            out="$(login6_out 443)"
+            case "$out" in *unreachable*) bad "approute login6: port 443 too: $out" ;; *) ok "approute login6: other ports do not ($out)" ;; esac
+            sh_dev "$MOD/bin/approute set login6"
+            [ -z "$(sh_dev "ip -6 rule | grep '^5336:'")" ] && ok "approute login6: nothing left" || bad "approute login6: left: $(sh_dev "ip -6 rule | grep '^5336:'")" ;;
+    esac
 else
     echo "note: no Wi-Fi or Ethernet interface with a link-local address here; skipped"
 fi
@@ -413,7 +430,7 @@ if [ -n "$store_file" ]; then
     sh_dev "mkdir -p /data/misc/user/0/cacerts-removed"
     adb push "$root_pem.der" "/data/misc/user/0/cacerts-removed/$root_hash.0" >/dev/null
     ctl update-lists --force >/dev/null 2>&1 && bad "list download still works with its root turned off" || ok "list download fails with its root turned off"
-    ctl lists | grep -qi certificate && ok "the lists page names the certificate" || bad "no message about the certificate in: $(ctl lists)"
+    ctl lists | has -i certificate && ok "the lists page names the certificate" || bad "no message about the certificate in: $(ctl lists)"
     sh_dev "rm -f /data/misc/user/0/cacerts-removed/$root_hash.0"
     ctl update-lists --force >/dev/null 2>&1 && ok "list download works again once it is turned on" || bad "update-lists still fails after turning it on"
 else
@@ -539,9 +556,9 @@ if [ -n "$app_uid" ]; then
     }
     ctl block-add '*.iana.org' >/dev/null
     wait_until 15 "blocked for the app (www.iana.org)" app_blocked www.iana.org
-    ctl apps | grep -q '"package":"com.google.android.gms",[^}]*"installed":true' && ok "the app is listed" \
+    ctl apps | has '"package":"com.google.android.gms",[^}]*"installed":true' && ok "the app is listed" \
         || bad "com.google.android.gms not in the app list: $(ctl apps | head -c 300)"
-    ctl apps | grep -q '"supported":true' && ok "this kernel can tell apps apart" || bad "apps: not supported on this kernel"
+    ctl apps | has '"supported":true' && ok "this kernel can tell apps apart" || bad "apps: not supported on this kernel"
     out="$(ctl app-add com.google.android.gms)"
     case "$out" in *'"applied":true'*) ok "the app left out of the blocking" ;; *) bad "app-add: $out" ;; esac
     app_rules
@@ -622,16 +639,16 @@ backup="$(echo "$out" | sed -n 's/.*"name":"\([^"]*\)".*/\1/p')"
 [ -n "$backup" ] && ok "saved ($backup)" || bad "backup-save: $out"
 # As an app sees it: through shared storage, not root's view of /data.
 wait_until 10 "readable in the phone's Download folder" eval \
-    'sh_dev "su shell cat /sdcard/Download/$backup" | grep -qx "CACHE_MIN_TTL=77"'
+    'sh_dev "su shell cat /sdcard/Download/$backup" | has -x "CACHE_MIN_TTL=77"'
 ctl settings-apply CACHE_MIN_TTL=0 >/dev/null
 ctl allow-remove kept.example.net >/dev/null
-ctl backups | grep -q "\"$backup\"" && ok "listed" || bad "not listed: $(ctl backups)"
+ctl backups | has "\"$backup\"" && ok "listed" || bad "not listed: $(ctl backups)"
 out="$(ctl backup-show "$backup")"
 case "$out" in *'"ok":true'*'"notes":[]'*) ok "shown, all of it usable" ;; *) bad "backup-show: $out" ;; esac
 out="$(ctl backup-restore "$backup")"
 case "$out" in *'"applied":true'*) ok "restored" ;; *) bad "backup-restore: $out" ;; esac
-ctl settings | grep -q '"CACHE_MIN_TTL":"77"' && ok "the setting is back" || bad "setting not restored"
-ctl lists | grep -q '"kept.example.net"' && ok "the allowlist is back" || bad "allowlist not restored"
+ctl settings | has '"CACHE_MIN_TTL":"77"' && ok "the setting is back" || bad "setting not restored"
+ctl lists | has '"kept.example.net"' && ok "the allowlist is back" || bad "allowlist not restored"
 wait_until 20 "still resolving" resolves www.wikipedia.org
 ctl allow-remove kept.example.net >/dev/null
 ctl settings-apply CACHE_MIN_TTL=0 >/dev/null
@@ -643,7 +660,7 @@ out="$(ctl settings-apply RESOLVER=quad9)"
 qb="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
 [ "${qb:-0}" -ge "${qa:-1}" ] && [ "${qa:-0}" -gt 0 ] && ok "query totals survive the change ($qa -> $qb)" \
     || bad "query totals dropped on the change ($qa -> $qb)"
-echo "$out" | grep -q '"applied":true' && ok "switched to Quad9" || bad "switch to Quad9: $out"
+echo "$out" | has '"applied":true' && ok "switched to Quad9" || bad "switch to Quad9: $out"
 q0="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
 wait_until 30 "resolves through Quad9 over TLS" resolves www.wikimedia.org
 q1="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
@@ -655,7 +672,7 @@ dot="$(sh_dev "cat /proc/net/tcp /proc/net/tcp6" | awk '$3 ~ /:0355$/ && $8 == 3
 for _f in iptables ip6tables; do
     # Built for both families, also without IPv6 NAT (as on this emulator):
     # it is a filter-table rule.
-    if ! sh_dev "test -f /data/adb/unbound/run/dot.$_f && $_f -w -C OUTPUT -j UNBOUND_DOT && echo yes" | grep -q yes; then
+    if ! sh_dev "test -f /data/adb/unbound/run/dot.$_f && $_f -w -C OUTPUT -j UNBOUND_DOT && echo yes" | has yes; then
         bad "$_f: no DNS-over-TLS block"
         continue
     fi
@@ -666,16 +683,16 @@ for _f in iptables ip6tables; do
     esac
 done
 out="$(ctl settings-apply RESOLVER=recursive)"
-echo "$out" | grep -q '"applied":true' && ok "back to recursive" || bad "back to recursive: $out"
+echo "$out" | has '"applied":true' && ok "back to recursive" || bad "back to recursive: $out"
 wait_until 30 "resolves recursively again" resolves www.mozilla.org
 
 say "DNSSEC off and on again (a settings reload that changes Unbound's modules)"
 pid0="$(ctl status | sed -n 's/.*"pid":\([0-9]*\).*/\1/p')"
 out="$(ctl settings-apply DNSSEC=0)"
-echo "$out" | grep -q '"applied":true' && ok "DNSSEC off" || bad "DNSSEC off: $out"
+echo "$out" | has '"applied":true' && ok "DNSSEC off" || bad "DNSSEC off: $out"
 wait_until 30 "resolves with DNSSEC off" resolves www.mozilla.org
 out="$(ctl settings-apply DNSSEC=1)"
-echo "$out" | grep -q '"applied":true' && ok "DNSSEC on again" || bad "DNSSEC on again: $out"
+echo "$out" | has '"applied":true' && ok "DNSSEC on again" || bad "DNSSEC on again: $out"
 wait_until 30 "resolves with DNSSEC on again" resolves www.wikimedia.org
 pid1="$(ctl status | sed -n 's/.*"pid":\([0-9]*\).*/\1/p')"
 [ -n "$pid0" ] && [ "$pid1" = "$pid0" ] && ok "the same Unbound throughout: reloaded, not restarted" \
@@ -687,27 +704,27 @@ say "the cache kept across a restart"
 n0="$(sh_dev "wc -l < /data/adb/unbound/log/module.log" | tr -dc 0-9)"
 ctl restart >/dev/null
 # Only what this restart logged counts.
-cache_kept() { sh_dev "tail -n +$(( ${n0:-0} + 1 )) /data/adb/unbound/log/module.log" | grep -q 'cache: [1-9][0-9]* answers kept from '; }
+cache_kept() { sh_dev "tail -n +$(( ${n0:-0} + 1 )) /data/adb/unbound/log/module.log" | has 'cache: [1-9][0-9]* answers kept from '; }
 wait_until 30 "saved cache loaded at the start" cache_kept
 wait_until 30 "redirect back after the restart" redirect_active
 
 say "four threads and back (Unbound built with libevent: no file descriptor limit)"
 # After the cache test: a reload that changes the thread count empties the
 # cache (reload_keep_cache refuses it).
-sh_dev "$MOD/bin/unbound -V" | grep -q 'libevent' && ok "Unbound is linked with libevent" \
+sh_dev "$MOD/bin/unbound -V" | has 'libevent' && ok "Unbound is linked with libevent" \
     || bad "Unbound not linked with libevent: $(sh_dev "$MOD/bin/unbound -V" | grep -i 'linked')"
 u0="$(sh_dev "wc -l < /data/adb/unbound/log/unbound.log" | tr -dc 0-9)"
 m0="$(sh_dev "wc -l < /data/adb/unbound/log/module.log" | tr -dc 0-9)"
 since() { sh_dev "tail -n +$(( ${2:-0} + 1 )) /data/adb/unbound/log/$1.log"; }
 pid0="$(ctl status | sed -n 's/.*"pid":\([0-9]*\).*/\1/p')"
 out="$(ctl settings-apply THREADS=4)"
-echo "$out" | grep -q '"applied":true' && ok "four threads" || bad "four threads: $out"
+echo "$out" | has '"applied":true' && ok "four threads" || bad "four threads: $out"
 wait_until 30 "resolves with four threads" resolves www.debian.org
-since unbound "$u0" | grep -q 'too many file descriptors' \
+since unbound "$u0" | has 'too many file descriptors' \
     && bad "Unbound still warns about file descriptors" || ok "no file descriptor warning with four threads"
 pid1="$(ctl status | sed -n 's/.*"pid":\([0-9]*\).*/\1/p')"
 out="$(ctl settings-apply THREADS=1)"
-echo "$out" | grep -q '"applied":true' && ok "back to one thread" || bad "back to one thread: $out"
+echo "$out" | has '"applied":true' && ok "back to one thread" || bad "back to one thread: $out"
 wait_until 30 "resolves with one thread again" resolves www.kernel.org
 pid2="$(ctl status | sed -n 's/.*"pid":\([0-9]*\).*/\1/p')"
 if [ -n "$pid0" ] && [ "$pid1" = "$pid0" ] && [ "$pid2" = "$pid0" ]; then
@@ -722,14 +739,14 @@ fi
 say "IPv6 to DNS servers off: Unbound still listens on ::1"
 # The phone's IPv6 DNS is redirected to [::1]:5335 (ip6tables), with IPv6
 # to servers off too. Port 5335 is 14D7; ::1 as /proc/net/udp6 shows it.
-listens_v6() { sh_dev "cat /proc/net/udp6" | awk '$2 == "00000000000000000000000001000000:14D7"' | grep -q .; }
-if sh_dev "grep -q '^0*1 .* lo\$' /proc/net/if_inet6 && echo yes" | grep -q yes; then
+listens_v6() { sh_dev "cat /proc/net/udp6" | awk '$2 == "00000000000000000000000001000000:14D7"' | has .; }
+if sh_dev "grep -q '^0*1 .* lo\$' /proc/net/if_inet6 && echo yes" | has yes; then
     out="$(ctl settings-apply UPSTREAM_IPV6=0)"
-    echo "$out" | grep -q '"applied":true' && ok "IPv6 to servers off" || bad "IPv6 to servers off: $out"
+    echo "$out" | has '"applied":true' && ok "IPv6 to servers off" || bad "IPv6 to servers off: $out"
     wait_until 30 "listens on [::1]:5335 with IPv6 to servers off" listens_v6
     wait_until 30 "resolves with IPv6 to servers off" resolves www.mozilla.org
     out="$(ctl settings-apply UPSTREAM_IPV6=1)"
-    echo "$out" | grep -q '"applied":true' && ok "IPv6 to servers on again" || bad "IPv6 to servers on again: $out"
+    echo "$out" | has '"applied":true' && ok "IPv6 to servers on again" || bad "IPv6 to servers on again: $out"
     wait_until 30 "listens on [::1]:5335 again" listens_v6
     wait_until 30 "redirect back after the IPv6 changes" redirect_active
 else
@@ -739,12 +756,12 @@ fi
 say "trust anchor"
 out="$(ctl anchor-update)"
 echo "     $out"
-echo "$out" | grep -q '"ok":true' && ok "trust anchor checked with IANA" || bad "trust anchor update: $out"
+echo "$out" | has '"ok":true' && ok "trust anchor checked with IANA" || bad "trust anchor update: $out"
 
 say "settings rollback"
 b64="$(printf 'server:\n    this-is-not-an-option: yes\n' | base64 | tr -d '\n')"
 out="$(ctl custom-set "$b64")"
-echo "$out" | grep -q '"ok":false' && ok "bad custom.conf refused" || bad "bad custom.conf: $out"
+echo "$out" | has '"ok":false' && ok "bad custom.conf refused" || bad "bad custom.conf: $out"
 wait_until 30 "Unbound running again after rollback" status_has '"running":true'
 sh_dev "grep -q this-is-not-an-option /data/adb/unbound/custom.conf" && bad "custom.conf not restored" || ok "custom.conf restored"
 wait_until 20 "redirect back after rollback" redirect_active
@@ -759,7 +776,7 @@ wait_until 30 "redirect removed while Unbound cannot start" redirect_inactive
 wait_until 30 "DNS keeps working with a broken config" resolves www.google.com
 # The error is recorded when the next start attempt fails, a moment after
 # the redirect is removed.
-status_has_error() { ctl status | grep -q '"error":"[^"]'; }
+status_has_error() { ctl status | has '"error":"[^"]'; }
 wait_until 20 "status reports the start error" status_has_error
 sh_dev "sed -i '/this-is-not-an-option/d' /data/adb/unbound/custom.conf"
 ctl restart >/dev/null
@@ -783,7 +800,7 @@ fc_kept_more() { [ "$(fc_kept)" -gt 0 ]; }
 v6_off=0
 status_has '"ipv6":"unsupported"' || v6_off=1
 out="$(ctl settings-apply NETWORK_FALLBACK=0)"
-echo "$out" | grep -q '"applied":true' && ok "falling back off" || bad "falling back off: $out"
+echo "$out" | has '"applied":true' && ok "falling back off" || bad "falling back off: $out"
 if [ "$v6_off" = 0 ]; then
     wait_until 30 "IPv6 DNS blocked where there is no IPv6 NAT" status_has '"ipv6":"blocked"'
     [ "$(sh_dev "cat /data/adb/unbound/run/redirect.v6")" = blocked ] && ok "run/redirect.v6 says blocked" \
@@ -831,7 +848,7 @@ fi
 wait_until 30 "resolves through Unbound again ($fc_name)" resolves "$fc_name"
 redirect_active && ok "the redirect is on" || bad "redirect gone after Unbound came back"
 out="$(ctl settings-apply NETWORK_FALLBACK=1)"
-echo "$out" | grep -q '"applied":true' && ok "falling back on again" || bad "falling back on again: $out"
+echo "$out" | has '"applied":true' && ok "falling back on again" || bad "falling back on again: $out"
 if [ "$v6_off" = 0 ]; then
     wait_until 30 "IPv6 DNS no longer blocked" status_has '"ipv6":"unsupported"'
 fi
@@ -914,7 +931,7 @@ failing_lookups() {
 }
 wait_until 180 "redirect held off while Unbound cannot resolve" failing_lookups
 redirect_inactive && ok "redirect rules removed meanwhile" || bad "redirect still in place"
-ctl status | grep -q '"health_error":"Unbound cannot resolve' && ok "status says why" || bad "status: $(ctl status)"
+ctl status | has '"health_error":"Unbound cannot resolve' && ok "status says why" || bad "status: $(ctl status)"
 wait_until 10 "module list says Unbound cannot resolve" desc_has "[⚠ Not blocking · Unbound cannot resolve on this network, so apps use the network's DNS] "
 wait_until 30 "apps resolve through the network's DNS meanwhile" resolves www.debian.org
 cut_unbound -D
@@ -928,7 +945,7 @@ wait_until 30 "resolves through Unbound again" resolves www.kernel.org
 say "network DNS fallback from DNS-over-TLS, and back (forward_add +t)"
 ubdev() { sh_dev "$MOD/bin/unbound-control -c /data/adb/unbound/control.conf $*"; }
 out="$(ctl settings-apply RESOLVER=quad9)"
-echo "$out" | grep -q '"applied":true' && ok "Quad9 set" || bad "Quad9: $out"
+echo "$out" | has '"applied":true' && ok "Quad9 set" || bad "Quad9: $out"
 wait_until 30 "resolves over DNS-over-TLS" resolves www.gnu.org
 ub_pid() { ctl status | sed -n 's/.*"pid":\([0-9]*\).*/\1/p'; }
 pid_dot="$(ub_pid)"
@@ -937,7 +954,7 @@ wait_until 180 "network DNS fallback from DNS-over-TLS: switched" netdns_lookups
 cut_unbound_except -D
 ctl redirect on >/dev/null
 wait_until 60 "back to DNS-over-TLS once Unbound resolves again" status_has '"network_dns":""'
-ubdev list_forwards | grep -q '9\.9\.9\.9' && ok "forwarding to Quad9 again" \
+ubdev list_forwards | has '9\.9\.9\.9' && ok "forwarding to Quad9 again" \
     || bad "forwards after the fallback: $(ubdev list_forwards)"
 [ "$(ubdev get_option val-permissive-mode)" = no ] && ok "DNSSEC failures no longer let through" \
     || bad "val-permissive-mode: $(ubdev get_option val-permissive-mode)"
@@ -947,7 +964,7 @@ ubdev list_forwards | grep -q '9\.9\.9\.9' && ok "forwarding to Quad9 again" \
     || bad "Unbound did not take forward_add +t and was restarted (pid $pid_dot -> $(ub_pid))"
 wait_until 30 "resolves over DNS-over-TLS after the fallback" resolves www.fsf.org
 out="$(ctl settings-apply RESOLVER=recursive)"
-echo "$out" | grep -q '"applied":true' && ok "back to recursive" || bad "back to recursive: $out"
+echo "$out" | has '"applied":true' && ok "back to recursive" || bad "back to recursive: $out"
 wait_until 30 "resolves recursively again" resolves www.kernel.org
 
 say "the server's name hidden by itself where the network cuts connections by it, and a warning where that does not help"
@@ -976,19 +993,24 @@ notified_blocked() {
     case "$(sh_dev "dumpsys notification --noredact")" in *"This network blocks encrypted DNS"*) return 0 ;; esac
     return 1
 }
+# Android lets no script take a notification back, and the stage before cuts
+# all of port 853: long enough for the module to say so, sometimes.
+said_blocked() { sh_dev "grep -cE \"notify: This network blocks|hiding the server's name did not help\" /data/adb/unbound/log/module.log"; }
 out="$(cut_name -I)"
 case "$out" in
     done*) ok "this kernel can cut connections by the server's name" ;;
     *) bad "iptables -m string: $out" ;;
 esac
 out="$(ctl settings-apply RESOLVER=quad9)"
-echo "$out" | grep -q '"applied":true' && ok "Quad9 set" || bad "Quad9: $out"
+echo "$out" | has '"applied":true' && ok "Quad9 set" || bad "Quad9: $out"
+said0="$(said_blocked)"
 wait_until 240 "cut by name: the name is hidden by itself" name_hidden
 wait_until 30 "cut by name: resolves over DNS-over-TLS" resolves www.gnu.org
 status_has '"network_dns":""' && status_has '"health_error":""' && ok "cut by name: Unbound itself answers, nothing reported" \
     || bad "cut by name: $(ctl status)"
 wait_until 10 "cut by name: module list says running" desc_has "[Running · Quad9"
-notified_blocked && bad "cut by name: a notification, though hiding helped" || ok "cut by name: no notification"
+said1="$(said_blocked)"
+[ "${said1:-0}" -le "${said0:-0}" ] && ok "cut by name: no warning" || bad "cut by name: a warning, though hiding helped ($said0 -> $said1 in the log)"
 cut_dot -I
 wait_until 240 "port 853 blocked too: said to block encrypted DNS" dot_blocked
 wait_until 10 "port 853 blocked: module list says so" desc_has "[⚠ Network DNS fallback · This network blocks encrypted DNS · "
@@ -1004,7 +1026,7 @@ network_has '"name_hidden":false,"dot_blocked":false' && ok "nothing cut: the na
     || bad "nothing cut: $(ctl network)"
 sh_dev "grep -E 'health:|network check:|notify:' /data/adb/unbound/log/module.log | tail -n 14" || true
 out="$(ctl settings-apply RESOLVER=recursive)"
-echo "$out" | grep -q '"applied":true' && ok "back to recursive" || bad "back to recursive: $out"
+echo "$out" | has '"applied":true' && ok "back to recursive" || bad "back to recursive: $out"
 wait_until 30 "resolves recursively again" resolves www.kernel.org
 
 # The same with an Unbound just restarted (settings changes reload it).
@@ -1040,7 +1062,7 @@ out="$(sh_dev "UNBOUND_MODDIR=$MOD /data/adb/ksu/bin/busybox sh -c '. $MOD/lib/c
 # The dump is large: read all of it before looking. grep -q stops reading at
 # the first match, and with pipefail the cut-off adb counts as a failure.
 notif_dump() { sh_dev "dumpsys notification --noredact"; }
-posted() { notif_dump | grep 'tag=unbound-dns' | grep -q 'pkg=com.android.shell'; }
+posted() { notif_dump | grep 'tag=unbound-dns' | has 'pkg=com.android.shell'; }
 wait_until 10 "Android shows it, from the Shell app, with the module's tag" posted
 nd="$(notif_dump)"
 case "$nd" in
@@ -1052,12 +1074,12 @@ esac
 say "rules removed by something else"
 # The supervisor looks with iptables-save (no xtables lock); make sure that
 # sees the jump on Android.
-sh_dev "iptables-save -t nat" | grep -qx -- "-A OUTPUT -j UNBOUND_DNS" \
+sh_dev "iptables-save -t nat" | has -x -- "-A OUTPUT -j UNBOUND_DNS" \
     && ok "iptables-save shows the redirect jump" || bad "iptables-save does not show the jump"
 sh_dev "iptables -w -t nat -D OUTPUT -j UNBOUND_DNS"
 redirect_inactive && ok "redirect jump deleted" || bad "could not delete the jump"
 wait_until 40 "redirect put back within a poll" redirect_active
-restore_logged() { sh_dev "grep -c 'put back our rules that were removed: iptables/UNBOUND_DNS' /data/adb/unbound/log/module.log" | grep -qv '^0'; }
+restore_logged() { sh_dev "grep -c 'put back our rules that were removed: iptables/UNBOUND_DNS' /data/adb/unbound/log/module.log" | has -v '^0'; }
 wait_until 10 "restore logged" restore_logged
 
 say "hot install (hotinstall.sh run as KernelSU runs it)"
