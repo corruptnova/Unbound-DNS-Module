@@ -204,6 +204,17 @@ _domain_verdict() {
 
 # --- inside ---------------------------------------------------------------------
 
+# One look works on three states, each a list of zones and the servers they go
+# to; the functions below hand them on in these variables:
+#   $saved_...    what run/localnames says, from the last look
+#   $current_...  what Unbound forwards now
+#   $wanted_...   what it should forward on this network (none: nothing)
+# and on what is known of the network ($zones_net, its id): the domains it
+# announced ($announced_domains), those asked about and what came out
+# ($checked_domains, "NAME:1" for a local one), the local ones among them
+# ($proven_domains), and why nothing is forwarded ($off_reason).
+# $zones_changed and $zones_failed say how the changes went.
+
 # _localnames_load: run/localnames in $saved_*, and as written in $saved_text.
 # Builtins only.
 _localnames_load() {
@@ -282,6 +293,9 @@ _leave_custom_conf_zones() {
     _without_custom_conf_zones "$wanted_zones"; wanted_zones="$zones_left"
     _without_custom_conf_zones "$current_zones"; current_zones="$zones_left"
 }
+
+# _without_custom_conf_zones ZONES: those that custom.conf does not set up
+# itself, in $zones_left.
 _without_custom_conf_zones() {
     local zone
     zones_left=""
@@ -363,7 +377,8 @@ _prove_domains_local() {
     glob_back
 }
 
-# _prove_domain DOMAIN: ask ("dropexec prove": NXDOMAIN with the AD bit, "3 1").
+# _prove_domain DOMAIN: ask ("dropexec prove": NXDOMAIN with the AD bit, "3 1");
+# what came out goes into $checked_domains, and $proven_domains if it is local.
 _prove_domain() {
     # Proven by Unbound's own resolving, not through a forward to the servers of
     # a network before. One that cannot be removed stays as it is, not proven

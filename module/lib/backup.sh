@@ -199,8 +199,8 @@ _backup_split() {
 # Each of the next reads one section of raw/, keeps what is valid here, and
 # notes what is not.
 
-# _backup_head: when it was saved and by which version; and the sections this
-# version does not know.
+# _backup_head: when it was saved and by which version ($backup_saved_at,
+# $backup_module); and the sections this version does not know.
 _backup_head() {
     local title
     backup_saved_at="$(json_num "$(sed -n 's/^saved=//p' "$restore_dir/raw/head" | head -n 1 | cut -c1-12)")"
@@ -212,6 +212,8 @@ _backup_head() {
     done < "$restore_dir/raw/other"
 }
 
+# _backup_settings: the settings a backup holds, those that are valid; and which
+# DNS servers it uses, in $backup_resolver.
 _backup_settings() {
     local line invalid key value valid default min_ttl max_ttl
     backup_resolver="$(setting_default RESOLVER)"
@@ -290,7 +292,7 @@ _backup_apps() {
 }
 
 # _backup_custom_conf: the module's own, all comments, when there is none to
-# use.
+# use; $custom_problem says what is wrong with the backup's.
 _backup_custom_conf() {
     custom_problem=""
     if _backup_decode "$restore_dir/raw/custom.conf" "$restore_dir/custom.conf"; then

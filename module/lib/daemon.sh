@@ -653,7 +653,8 @@ HEALTH_ZONE=com
 
 # health_suspect: since the last look, most lookups that needed the network
 # failed (at least UNBOUND_HEALTH_MIN, 5). Blocked names count as answered
-# from the cache, so they do not count here.
+# from the cache, so they do not count here. Unbound's counters are kept in
+# $misses_seen, $failures_seen and $expired_seen for the next look.
 health_suspect() {
     local misses failures expired
     ub_counters || return 1
@@ -693,7 +694,8 @@ health_probe() {
 
 # health_network: Android has a network that apps could use instead. Where
 # that cannot be told, it counts as yes. Its DNS servers are read with it
-# (netdns_read): health_report uses them if it comes right after.
+# (netdns_read): health_report uses them if it comes right after
+# ($net_just_read 1).
 health_network() {
     netdns_read
     net_just_read=1
@@ -816,7 +818,9 @@ health_tick() {
 }
 
 # _health_tick_up: it could resolve at the last look. Asked only when its own
-# counters look like trouble (health_suspect).
+# counters look like trouble (health_suspect). If it cannot any more,
+# $cannot_resolve becomes 1, and $health_wait is how long until it is asked
+# again: longer each time.
 _health_tick_up() {
     rm -f "$RUN/recheck"        # asked for just as it resolved again: nothing to look at
     [ "$uptime" -ge "$health_next" ] || return 0
@@ -1068,8 +1072,8 @@ module_status_line() {
     fi
 }
 
-# _status_line_running DOMAINS: the same where all works, or only a list does
-# not.
+# _status_line_running DOMAINS: the same ($status_line, and $problem) where all
+# works, or only a list does not.
 _status_line_running() {
     _blocking_text "$1" blocked
     if [ -f "$RUN/blocklist.error" ]; then
@@ -1408,19 +1412,34 @@ _supervisor_start() {
 
     poll_every="${UNBOUND_POLL:-30}"            # seconds, as all of these
     maintenance_every="${UNBOUND_MAINT:-300}"
+
+    # What the passes keep between them. "..._next" and "..._until" are times
+    # ($uptime, in seconds); "..._said" keeps a line from being logged again on
+    # every pass.
+    #
     # Unbound and its keeper; when to start it again after a failure, and the
     # wait after the next one.
     child_pid=""; keeper_pid=""
     next_start=0; start_backoff=5
+    # How often in a row it did not start with one blocklist, and which
+    # (blocklist_id); the one it did not start without either, so that is not
+    # why (blocklist_fallback).
     failed_starts=0; failed_blocklist=""; cleared_blocklist=""
+    # 1: our firewall rules are in; 1: Private DNS was seen to since the boot.
     redirect_applied=0; kept_said=""; private_dns_done=0
+    # The problem on hand (problem_tick), since when, and whether its
+    # notification is out; how many lists have not downloaded for a day.
     problem_timed=""; problem_since=0; problem_posted=0; late_lists=""
-    localnet_state=ask
-    tab_checked=0; tab_failure_said=""
-    watch_restarted=0
+    localnet_state=ask              # see localnet_tick
+    tab_checked=0; tab_failure_said=""          # see logintab_tick
+    watch_restarted=0               # 1: look soon whether the new one stays
     watch_start
     uptime_now; next_maintenance="$uptime"
+    # The next save of the cache, and how many answers the last one held.
     cache_save_next=$((uptime + ${UNBOUND_CACHE_SAVE:-1800})); cache_saved_count=""
+    # The health check: its next look; none before $health_quiet_until, after
+    # one that found nothing wrong. While Unbound cannot resolve: the next look
+    # at the network, and the network it was last asked on ($health_key).
     health_next=$((uptime + ${UNBOUND_HEALTH:-60})); health_quiet_until=0
     health_netlook_next=0; health_key_seen=""; health_said=""; test_start_said=""
 }

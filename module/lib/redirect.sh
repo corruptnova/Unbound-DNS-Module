@@ -329,7 +329,8 @@ redirect_remove() {
 # _has_jump IPT TABLE CHAIN [HOOK]: HOOK (OUTPUT) in TABLE still jumps to CHAIN.
 # Reads the rules with IPT-save, which (unlike "iptables -C") does not take the
 # xtables lock, so looking never makes another app's iptables command wait or
-# fail. Returns 0 yes, 1 no, 2 could not tell.
+# fail. Returns 0 yes, 1 no, 2 could not tell. The table's rules, as read, are in
+# $table_rules.
 _has_jump() {
     local status
     table_rules="$("$1-save" -t "$2" 2>/dev/null)"

@@ -49,7 +49,7 @@ _hot_ip() { "${UNBOUND_IP:-/system/bin/ip}" "$@" 2>/dev/null; }
 _hot_tc() { "${UNBOUND_TC:-/system/bin/tc}" "$@" 2>/dev/null; }
 
 # _hot_forwarding: the phone forwards for others (Android switches it on with
-# a hotspot). Builtins only.
+# a hotspot): $hot_forwarding is 1. Builtins only.
 _hot_forwarding() {
     hot_forwarding=""
     read -r hot_forwarding 2>/dev/null < "$SYSNET/ipv4/ip_forward"

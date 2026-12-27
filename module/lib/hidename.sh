@@ -33,7 +33,10 @@ hide_sni() { [ "$(opt HIDE_SNI)" = 1 ] || hidename_is on; }
 # settings change and a list update hold: while one runs, it waits.
 
 # hidename_start: a new supervisor (a reboot, an update) knows nothing about
-# the network it is on: the name is sent, unless the setting hides it.
+# the network it is on: the name is sent, unless the setting hides it. Two
+# variables last from pass to pass: $hidename_key, the addresses the network
+# gave the phone when the name was hidden (others: perhaps another network), and
+# $hidename_again, 1 while that is to be looked at once more.
 hidename_start() {
     rm -f "$HIDENAME" "$RUN/netcheck.new"
     hidename_key=""; hidename_again=0
@@ -73,6 +76,7 @@ hidename_apply() {
 # interrupted for nothing; where that one does not start, the main one.
 # Returns 0 when it does, and is hidden now; 1 when not; 2 when that could
 # not be found out (stopping, Unbound gone, or busy: tried again).
+# $hidename_asked_main is 1 once the main one was asked.
 hidename_try() {
     local result
     test_unbound_check hide; result=$?

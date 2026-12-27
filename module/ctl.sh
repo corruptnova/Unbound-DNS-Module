@@ -238,7 +238,9 @@ APPLY_FILES="$SETTINGS $FORWARDERS $DATA/custom.conf"   # plus root.key, see bel
 
 # backup_files: keep what a change may change, to put it back if Unbound
 # does not come up with it. Fails, with nothing kept, when a file could not
-# be copied whole: the change must not begin then (no_room says so).
+# be copied whole: the change must not begin then (no_room says so). What the
+# settings were is in $old_block_answer and $old_rebind, for
+# apply_with_rollback.
 backup_files() {
     local failed file
     old_block_answer="$(opt BLOCK_ANSWER)"; old_rebind="$(opt REBIND_PROTECT) $(opt REBIND_ALLOW)"

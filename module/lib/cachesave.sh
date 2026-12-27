@@ -169,7 +169,8 @@ unwanted_found() {
 }
 
 # _unwanted_scan_locked: the same for a caller that holds the unwanted lock
-# (the lock is not re-entrant). 0 when it found the warning, else 1.
+# (the lock is not re-entrant). 0 when it found the warning, else 1. Reads
+# whole lines only: $whole_bytes of them, as _blocked_count does.
 _unwanted_scan_locked() {
     local result new_lines
     ublog_state "$UNWANTED_POS"
