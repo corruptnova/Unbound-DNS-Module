@@ -131,10 +131,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args): pass
     def do_GET(self):
         away = self.path == '/away'
+        body = b'' if away else b'0.0.0.0 list-at-home.example\n'
         self.send_response(302 if away else 200)
         if away: self.send_header('Location', 'https://www.google.com/list')
+        # Python ends a TLS connection without saying so: without the length,
+        # curl takes the answer for one cut short.
+        self.send_header('Content-Length', str(len(body)))
         self.end_headers()
-        if not away: self.wfile.write(b'0.0.0.0 list-at-home.example\n')
+        self.wfile.write(body)
 server = http.server.ThreadingHTTPServer(('127.0.0.1', 18443), Handler)
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 context.load_cert_chain(sys.argv[1] + '/cert.pem', sys.argv[1] + '/key.pem')
@@ -158,7 +162,7 @@ X
         if lnp_has uid_permission_chunk; then
             id="$(ctl list-add $at/away home)"
             out="$(update_home)"
-            ctl lists | has '10\.0\.2\.2 port 443' && ok "that download reaches no other server, though it is sent to one" || bad "a redirect from a server at home: $out: $(ctl lists)"
+            ctl lists | has -E 'via 10\.0\.2\.2:443|10\.0\.2\.2 port 443' && ok "that download reaches no other server, though it is sent to one" || bad "a redirect from a server at home: $out: $(ctl lists)"
             ctl list-remove "$id" >/dev/null
         fi
     fi
