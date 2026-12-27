@@ -54,9 +54,9 @@ static const uint32_t holders[] = { 0, 1000, 1051, 1052 };
 static int table;
 static uint64_t block[WORDS];
 
-static long bpf(int cmd, union bpf_attr *a)
+static long bpf(int command, union bpf_attr *request)
 {
-    return syscall(__NR_bpf, cmd, a, sizeof *a);
+    return syscall(__NR_bpf, command, request, sizeof *request);
 }
 
 static void usage(void)
@@ -72,18 +72,18 @@ static int failed(const char *what)
 }
 
 /* Look up, write or delete the block with this number. 0, or -1 and errno. */
-static long entry(int cmd, uint32_t number, uint64_t flags)
+static long entry(int command, uint32_t number, uint64_t flags)
 {
-    union bpf_attr a;
+    union bpf_attr request;
 
-    memset(&a, 0, sizeof a);
-    a.map_fd = (uint32_t)table;
-    a.key = (uint64_t)(uintptr_t)&number;
-    if (cmd != BPF_MAP_DELETE_ELEM)
-        a.value = (uint64_t)(uintptr_t)block;
-    if (cmd == BPF_MAP_UPDATE_ELEM)
-        a.flags = flags;
-    return bpf(cmd, &a);
+    memset(&request, 0, sizeof request);
+    request.map_fd = (uint32_t)table;
+    request.key = (uint64_t)(uintptr_t)&number;
+    if (command != BPF_MAP_DELETE_ELEM)
+        request.value = (uint64_t)(uintptr_t)block;
+    if (command == BPF_MAP_UPDATE_ELEM)
+        request.flags = flags;
+    return bpf(command, &request);
 }
 
 /* The block of uid into "block"; no such block is one of zeros. Whether
@@ -109,37 +109,38 @@ static int holds(uint32_t uid)
 static int known(void)
 {
     struct bpf_map_info info;
-    union bpf_attr a;
+    union bpf_attr request;
     size_t i;
-    int is;
+    int answer;
 
-    memset(&a, 0, sizeof a);
+    memset(&request, 0, sizeof request);
     memset(&info, 0, sizeof info);
-    a.info.bpf_fd = (uint32_t)table;
-    a.info.info_len = sizeof info;
-    a.info.info = (uint64_t)(uintptr_t)&info;
-    if (bpf(BPF_OBJ_GET_INFO_BY_FD, &a))
+    request.info.bpf_fd = (uint32_t)table;
+    request.info.info_len = sizeof info;
+    request.info.info = (uint64_t)(uintptr_t)&info;
+    if (bpf(BPF_OBJ_GET_INFO_BY_FD, &request))
         return failed("what the table is");
-    if (info.type != BPF_MAP_TYPE_HASH || info.key_size != sizeof(uint32_t) || info.value_size != sizeof block) {
+    if (info.type != BPF_MAP_TYPE_HASH || info.key_size != sizeof(uint32_t)
+            || info.value_size != sizeof block) {
         fprintf(stderr, "localnet: Android's table has another form (type %u, %u and %u bytes)\n",
                 info.type, info.key_size, info.value_size);
         return 3;
     }
-    is = read_block(0);
-    if (is < 0)
+    answer = read_block(0);
+    if (answer < 0)
         return failed("read the table");
-    if (!is)
+    if (!answer)
         return 4;
     for (i = 0; i <= sizeof holders / sizeof *holders; i++) {
-        int all = i == sizeof holders / sizeof *holders;
-        uint32_t uid = all ? NOBODY : holders[i];
+        int is_nobody = i == sizeof holders / sizeof *holders;
+        uint32_t uid = is_nobody ? NOBODY : holders[i];
 
-        is = holds(uid);
-        if (is < 0)
+        answer = holds(uid);
+        if (answer < 0)
             return failed("read the table");
-        if (is == all) {
+        if (answer == is_nobody) {
             fprintf(stderr, "localnet: Android's table is not as expected: user %u %s local networks\n",
-                    uid, all ? "may reach" : "may not reach");
+                    uid, is_nobody ? "may reach" : "may not reach");
             return 3;
         }
     }
@@ -148,7 +149,7 @@ static int known(void)
 
 /* Give it to uid (on) or take it back. Android writes whole blocks as well,
  * but this one, of users no app ever has, only as it starts. */
-static int change(uint32_t uid, int on)
+static int change(uint32_t uid, int allowed)
 {
     int tries, there = 0, i;
 
@@ -156,8 +157,8 @@ static int change(uint32_t uid, int on)
         there = read_block(uid);
         if (there < 0)
             return failed("read the table");
-        if (!!(*word(uid) & bit(uid)) == on) {
-            if (tries && on)
+        if (!!(*word(uid) & bit(uid)) == allowed) {
+            if (tries && allowed)
                 puts("given");
             return fflush(stdout) ? 1 : 0;
         }
@@ -180,7 +181,7 @@ int main(int argc, char **argv)
 {
     int allow, change_it, status;
     unsigned long long uid;
-    union bpf_attr a;
+    union bpf_attr request;
     char *end;
 
     if (argc < 3 || argc > 4)
@@ -194,9 +195,9 @@ int main(int argc, char **argv)
     if (argv[2][0] < '0' || argv[2][0] > '9' || *end || errno || !uid || uid >= 10000)
         usage();
 
-    memset(&a, 0, sizeof a);
-    a.pathname = (uint64_t)(uintptr_t)(argc == 4 ? argv[3] : TABLE);
-    table = (int)bpf(BPF_OBJ_GET, &a);
+    memset(&request, 0, sizeof request);
+    request.pathname = (uint64_t)(uintptr_t)(argc == 4 ? argv[3] : TABLE);
+    table = (int)bpf(BPF_OBJ_GET, &request);
     if (table < 0) {
         /* No such file; or a kernel that has no such tables. */
         if (errno == ENOENT || errno == ENOTDIR || errno == ENOSYS || errno == EINVAL)
