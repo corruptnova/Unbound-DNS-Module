@@ -62,9 +62,17 @@
  *       means the resolver proved that NAME does not exist. Same waiting,
  *       matching and exit status as probe.
  *
- * Exit status: 0 done, 125 file refused (read), not everything removed
- * (clear) or no answer (probe, prove), 126 bad use or setup error, 127 PROG
- * could not be run.
+ *   dropexec local UID GID GROUPS HOST
+ *       Look up HOST (a name, or an address) as any program does, with
+ *       UID:GID's rights (GROUPS as for run), and print the first of its
+ *       addresses that is on a local network: 10.0.0.0/8, 172.16.0.0/12,
+ *       192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10 or fc00::/7. The module
+ *       asks before it downloads a blocklist from a server at home. A lookup
+ *       that takes over 20 s ends the program (SIGALRM).
+ *
+ * Exit status: 0 done, 1 HOST has no such address (local), 125 file refused
+ * (read), not everything removed (clear), no answer (probe, prove) or HOST
+ * not found (local), 126 bad use or setup error, 127 PROG could not be run.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -72,6 +80,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <stdio.h>
@@ -588,6 +597,51 @@ static int do_prove(char **a)  /* UID GID GROUPS PORT NAME SECONDS */
     return ask(a, 6, 1);                /* type SOA */
 }
 
+static int on_local_network(const struct sockaddr *sa)
+{
+    if (sa->sa_family == AF_INET) {
+        uint32_t ip = ntohl(((const struct sockaddr_in *)sa)->sin_addr.s_addr);
+
+        return (ip & 0xff000000) == 0x0a000000      /* 10.0.0.0/8 */
+            || (ip & 0xfff00000) == 0xac100000      /* 172.16.0.0/12 */
+            || (ip & 0xffff0000) == 0xc0a80000      /* 192.168.0.0/16 */
+            || (ip & 0xffff0000) == 0xa9fe0000      /* 169.254.0.0/16 */
+            || (ip & 0xffc00000) == 0x64400000;     /* 100.64.0.0/10 */
+    }
+    if (sa->sa_family == AF_INET6)                  /* fc00::/7 */
+        return (((const struct sockaddr_in6 *)sa)->sin6_addr.s6_addr[0] & 0xfe) == 0xfc;
+    return 0;
+}
+
+#define LOOKUP_SECONDS 20
+
+static int do_local(char **a)  /* UID GID GROUPS HOST */
+{
+    struct addrinfo want, *found, *ai;
+    char text[INET6_ADDRSTRLEN];
+    int err;
+
+    if (*a[3] == '\0')
+        fail(126, "bad HOST");
+    drop(a[0], a[1], a[2]);
+    alarm(LOOKUP_SECONDS);
+    memset(&want, 0, sizeof want);
+    want.ai_family = AF_UNSPEC;
+    want.ai_socktype = SOCK_STREAM;
+    err = getaddrinfo(a[3], NULL, &want, &found);
+    if (err != 0)
+        fail(125, gai_strerror(err));
+    for (ai = found; ai != NULL; ai = ai->ai_next) {
+        if (!on_local_network(ai->ai_addr))
+            continue;
+        if (getnameinfo(ai->ai_addr, ai->ai_addrlen, text, sizeof text, NULL, 0, NI_NUMERICHOST) != 0)
+            fail(126, "getnameinfo");
+        puts(text);
+        return 0;
+    }
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 6 && strcmp(argv[1], "run") == 0)
@@ -600,11 +654,14 @@ int main(int argc, char **argv)
         return do_probe(argv + 2);
     if (argc == 8 && strcmp(argv[1], "prove") == 0)
         return do_prove(argv + 2);
+    if (argc == 6 && strcmp(argv[1], "local") == 0)
+        return do_local(argv + 2);
     fprintf(stderr,
             "usage: dropexec run UID GID GROUPS PROG [ARG...]\n"
             "       dropexec read UID GID DIR NAME MAX\n"
             "       dropexec clear UID GID DIR\n"
             "       dropexec probe UID GID GROUPS PORT NAME SECONDS\n"
-            "       dropexec prove UID GID GROUPS PORT NAME SECONDS\n");
+            "       dropexec prove UID GID GROUPS PORT NAME SECONDS\n"
+            "       dropexec local UID GID GROUPS HOST\n");
     return 126;
 }

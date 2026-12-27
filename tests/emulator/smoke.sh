@@ -118,6 +118,54 @@ lnp_diag() {
         ip addr show wlan0; bpftool map dump pinned $lnp_dir/map_netd_local_net_access_map | tr -d ' \n'" 2>&1 | cut -c1-6000 | sed 's/^/     /'
 }
 
+# lists_at_home: a blocklist on a server of the phone's own network. The server
+# is this computer (10.0.2.2 to the emulator), with a certificate of its own.
+lists_at_home() {
+    local dir server id out ca=/data/local/tmp/home-ca.pem at=https://10.0.2.2:18443
+    dir="$(mktemp -d)"
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=home \
+        -addext subjectAltName=IP:10.0.2.2 -keyout "$dir/key.pem" -out "$dir/cert.pem" 2>/dev/null
+    cat > "$dir/server.py" <<'X'
+import http.server, ssl, sys
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self):
+        away = self.path == '/away'
+        self.send_response(302 if away else 200)
+        if away: self.send_header('Location', 'https://www.google.com/list')
+        self.end_headers()
+        if not away: self.wfile.write(b'0.0.0.0 list-at-home.example\n')
+server = http.server.ThreadingHTTPServer(('127.0.0.1', 18443), Handler)
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(sys.argv[1] + '/cert.pem', sys.argv[1] + '/key.pem')
+server.socket = context.wrap_socket(server.socket, server_side=True)
+server.serve_forever()
+X
+    python3 "$dir/server.py" "$dir" & server=$!
+    adb push "$dir/cert.pem" "$ca" >/dev/null; sh_dev "chmod 0644 $ca"
+    gets_list() { [ "$(sh_dev "$1 $MOD/bin/curl -q -sS --cacert /proc/self/fd/3 --connect-timeout 5 $at/list 3< $ca")" = "0.0.0.0 list-at-home.example" ]; }
+    update_home() { sh_dev "UNBOUND_CA_BUNDLE=$ca $hs_bb sh $MOD/ctl.sh update-lists --force >/dev/null 2>&1; echo rc=\$?"; }
+    if wait_until 20 "the test's own server answers the phone" gets_list ""; then
+        if lnp_has uid_permission_chunk; then
+            gets_list "$MOD/bin/dropexec run 9999 9999 3003" && bad "Android lets downloads' own user there too: nothing to test" \
+                || ok "Android keeps downloads' own user off that network"
+        fi
+        id="$(ctl list-add $at/list home)"
+        out="$(update_home)"
+        [ "$out" = rc=0 ] && ok "a blocklist from a server on the phone's own network" || bad "a blocklist from a server on the phone's own network: $(ctl lists)"
+        sh_dev "cat /data/adb/unbound/blocklist.conf" | has -F '"list-at-home.example."' && ok "and it is applied" || bad "that list is not applied"
+        ctl list-remove "$id" >/dev/null
+        if lnp_has uid_permission_chunk; then
+            id="$(ctl list-add $at/away home)"
+            out="$(update_home)"
+            ctl lists | has '10\.0\.2\.2 port 443' && ok "that download reaches no other server, though it is sent to one" || bad "a redirect from a server at home: $out: $(ctl lists)"
+            ctl list-remove "$id" >/dev/null
+        fi
+    fi
+    kill "$server" 2>/dev/null; wait "$server" 2>/dev/null
+    sh_dev "rm -f $ca"; rm -rf "$dir"
+}
+
 # why_unresolved NAME: what Unbound knows of NAME: the servers it would ask and
 # how they answered so far, what it is working on, and its counters.
 why_unresolved() {
@@ -361,6 +409,7 @@ elif wait_until 60 "local names: asking the Wi-Fi's DNS server" ln_asking; then
     elif [ "$api" -ge 37 ]; then
         bad "Android's table of permissions not found"
     fi
+    lists_at_home
     wait_until 20 "a local name: that server is asked, and has none" tcp_gets blocked 127.0.0.1 5335 "r$RANDOM.lan" phone \
         || echo "     answer: $hs_out"
     mobile=1; need_mobile || mobile=0

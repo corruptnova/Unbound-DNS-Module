@@ -47,6 +47,21 @@ localnet_clear() {
     rm -f "$RUN/localnet"
 }
 
+# home_server_address URL: a blocklist's server is on a local network, and
+# this Android lets Unbound's user there but not the one downloads run as
+# (DL_UID, "nobody"). Prints the server's address as curl wants it. Fails for
+# any other server, and where Android has no such limit.
+home_server_address() {
+    "$BIN/localnet" check "$UB_UID" >/dev/null 2>&1 || return 1
+    home_host="${1#https://}"; home_host="${home_host%%/*}"; home_host="${home_host%%:*}"
+    home_address="$("$BIN/dropexec" local "$DL_UID" "$DL_UID" "$UB_UID" "$home_host" 2>/dev/null)" || return 1
+    case "$home_address" in
+        '') return 1 ;;
+        *:*) printf '[%s]\n' "$home_address" ;;
+        *) printf '%s\n' "$home_address" ;;
+    esac
+}
+
 # localnet_info: for the diagnostics.
 localnet_info() {
     _lni="$("$BIN/localnet" check "$UB_UID" 2>&1)"

@@ -299,7 +299,14 @@ connection belongs to whoever accepted it.
   the table is asked once.
 - Taken back when the supervisor stops; a reboot forgets it anyway.
 - Only 3003 gets it. List downloads run as `nobody`, which other programs may
-  use too, so a list on a server at home doesn't download on Android 17.
+  use too, so Android keeps them off a server at home. Where the URL's own
+  host is on a local network (`dropexec local`: the lookup runs as `nobody`,
+  and only the private ranges count), that one download runs as 3003 instead
+  (`home_server_address`), and its curl is pinned to that address with
+  `--connect-to ::ADDR:`, so not even a redirect makes it connect anywhere
+  else. Every other list still runs as `nobody`. Not covered: a server at
+  home known only by a public IPv6 address, and a download while the module
+  is off (3003 has no permission then).
 
 `test_localnet_kernel.sh` (a real table, with a Pixel 10's content),
 `test_ctl_localnet.sh` (the supervisor) and the emulator on Android 17 test it.

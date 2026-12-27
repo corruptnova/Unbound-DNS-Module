@@ -88,16 +88,24 @@ limit_words() {
 # the unprivileged DL_UID, with only the "inet" group for network access.
 # It cannot open anything under /data/adb itself: root hands it the CA
 # bundle on fd 3 and takes the download from its stdout into run/.
+#
+# Android 17 keeps that user off local networks. A list on a server at home
+# is downloaded as Unbound's user, which may go there (localnet.sh), and that
+# curl can connect to that one server only, wherever a redirect points.
 download_source() {
     _id="$1"; _url="$2"; _tmp="$RUN/dl.$_id"
+    download_user="$DL_UID"; set --
+    if home_server="$(home_server_address "$_url")"; then
+        download_user="$UB_UID"; set -- --connect-to "::$home_server:"
+    fi
     _ca="$(ca_bundle)" || { _meta_failed "$_id" "no CA certificates found"; return 1; }
     _cx=0
-    _err="$("$BIN/dropexec" run "$DL_UID" "$DL_UID" "$UB_UID" \
+    _err="$("$BIN/dropexec" run "$download_user" "$download_user" "$UB_UID" \
             "$BIN/curl" -q --fail --silent --show-error --location \
             --proto '=https' --proto-redir '=https' --cacert /proc/self/fd/3 \
             --connect-timeout 20 --max-time 300 --retry 2 --retry-delay 3 \
             --max-filesize 104857600 --user-agent "unbound-dns-module" \
-            "$_url" 3< "$_ca" 2>&1 > "$_tmp")" || _cx=$?
+            "$@" "$_url" 3< "$_ca" 2>&1 > "$_tmp")" || _cx=$?
     if [ "$_cx" = 0 ] && lists_parse "$_tmp" "$CACHE/$_id.parsed.new"; then
         _count="$(grep -c '^B ' "$CACHE/$_id.parsed.new")"
         mv -f "$CACHE/$_id.parsed.new" "$CACHE/$_id.parsed"

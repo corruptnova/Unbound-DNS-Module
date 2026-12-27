@@ -256,4 +256,37 @@ else
     echo "note: no python3; probe answers are checked against Unbound in test_unbound_live.sh"
 fi
 
+# --- local: is this server on a local network? -------------------------------------
+near() { "$DX" local 9999 9999 3003 "$1" 2>/dev/null; echo "$?"; }
+for a in 10.0.0.1 10.255.255.254 172.16.0.1 172.31.255.254 192.168.0.10 169.254.7.7 100.64.0.1 100.127.255.254; do
+    assert_eq "local: $a" "$a
+0" "$(near "$a")"
+done
+for a in 9.255.255.255 11.0.0.1 172.15.255.255 172.32.0.1 192.167.255.255 192.169.0.1 100.63.255.255 100.128.0.1 \
+        169.253.0.1 8.8.8.8 127.0.0.1 0.0.0.0 224.0.0.1 255.255.255.255; do
+    assert_eq "local: $a is not" 1 "$(near "$a")"
+done
+for a in fd00::5 fc12:3456::1; do assert_eq "local: $a" "$a
+0" "$(near "$a")"; done
+for a in fe00::1 2001:db8::1 ::1 :: ff02::1 fe80::1 ::ffff:192.168.0.1; do
+    assert_eq "local: $a is not" 1 "$(near "$a")"
+done
+assert_eq "local: a name that has no address" 125 "$(near nothing-here.invalid)"
+assert_eq "local: an empty name" 126 "$(near "")"
+assert_eq "local: no name" 126 "$("$DX" local 9999 9999 3003 2>/dev/null; echo $?)"
+# Names, as the system finds them, with that user's rights: a hosts file of ours.
+if command -v unshare >/dev/null 2>&1 && unshare -m true 2>/dev/null; then
+    printf '%s\n' '127.0.0.1 localhost' '192.168.7.7 nas.test' '203.0.113.9 far.test' \
+        '203.0.113.9 both.test' '192.168.7.8 both.test' 'fd00::8 six.test' > "$TMP/hosts"
+    chmod 0644 "$TMP/hosts"
+    named() { unshare -m sh -c 'mount --bind "$1" /etc/hosts && "$2" local 9999 9999 3003 "$3"' sh "$TMP/hosts" "$DX" "$1" 2>/dev/null; echo "$?"; }
+    assert_eq "local: a name at home" "192.168.7.7
+0" "$(named nas.test)"
+    assert_eq "local: a name at home, IPv6" "fd00::8
+0" "$(named six.test)"
+    assert_eq "local: a name on the internet" 1 "$(named far.test)"
+    assert_eq "local: a name with both: the one at home" "192.168.7.8
+0" "$(named both.test)"
+fi
+
 done_testing

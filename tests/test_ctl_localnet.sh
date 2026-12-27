@@ -63,4 +63,35 @@ echo odd > "$LNT"; diag_says "local networks: diag, another form" "unknown (loca
 echo filled > "$LNT"; : > "$LNU"; diag_says "local networks: diag, not given" "not allowed"
 rm -f "$LNT" "$LNU"
 
+# --- a blocklist on a server at home --------------------------------------------------
+# Downloads run as "nobody", whom Android 17 keeps off local networks. One
+# from a server there runs as Unbound's user, and can reach only that server.
+mkdir -p "$STUB_STATE/home"; echo 192.168.7.7 > "$STUB_STATE/home/nas.test"; echo fd00::7 > "$STUB_STATE/home/nas6.test"
+for _n in far near port six; do echo "0.0.0.0 $_n.example.com" > "$STUB_STATE/www/$_n.txt"; done
+for _u in lists.example/far.txt nas.test/near.txt nas.test:8443/port.txt nas6.test/six.txt; do
+    ctl list-add "https://$_u" "${_u##*/}" >/dev/null
+done
+# ran FILE: the user and the pin (if any) of FILE's download.
+ran() { calls_after "$_m" | sed -n "s|^dropexec run \([0-9]*\) \([0-9]*\) 3003 $MOD/bin/curl .*/$1\$|\1 \2 &|p" | sed 's/^\([0-9]* [0-9]*\) .*\( --connect-to [^ ]*\).*/\1\2/; s/ dropexec .*//'; }
+looked() { calls_after "$_m" | grep -c '^dropexec local 9999 9999 3003 '; }
+
+echo filled > "$LNT"; echo 3003 > "$LNU"; _m="$(calls_mark)"
+assert_ok "lists at home: update" ctl update-lists --force
+assert_eq "lists at home: one on the internet: as nobody" "9999 9999" "$(ran far.txt)"
+assert_eq "lists at home: one at home: as Unbound's user, that server only" "3003 3003 --connect-to ::192.168.7.7:" "$(ran near.txt)"
+assert_eq "lists at home: with a port" "3003 3003 --connect-to ::192.168.7.7:" "$(ran port.txt)"
+assert_eq "lists at home: over IPv6" "3003 3003 --connect-to ::[fd00::7]:" "$(ran six.txt)"
+assert_eq "lists at home: every server is looked up as nobody" "$(calls_after "$_m" | grep -c "^dropexec run .* $MOD/bin/curl ")" "$(looked)"
+for _n in far near port six; do
+    grep -q "\"$_n.example.com\.\"" "$D/blocklist.conf" && pass || fail "lists at home: $_n is in the blocklist"
+done
+# Unbound's user may not either (the module is off, or the table is of another form).
+: > "$LNU"; _m="$(calls_mark)"; ctl update-lists --force
+assert_eq "lists at home: no permission to use: as nobody" "9999 9999" "$(ran near.txt)"
+assert_eq "lists at home: no permission to use: not looked up" 0 "$(looked)"
+# An older Android lets "nobody" there too.
+rm -f "$LNT" "$LNU"; _m="$(calls_mark)"; ctl update-lists --force
+assert_eq "lists at home: older Android: as nobody" "9999 9999" "$(ran near.txt)"
+assert_eq "lists at home: older Android: not looked up" 0 "$(looked)"
+
 done_testing
