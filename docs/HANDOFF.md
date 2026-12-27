@@ -1,18 +1,20 @@
 # Handoff: state of the work, and what is left
 
-Updated 2026-12-26 for the next agent working on this repository. It covers
-the working sessions of 2026-12-02 to 2026-12-26. Read the README for what
+Updated 2026-12-27 for the next agent working on this repository. It covers
+the working sessions of 2026-12-02 to 2026-12-27. Read the README for what
 the module does and `docs/DEVELOPMENT.md` for how it is built and how it
 works; this file is about where things stand.
 
 ## Where things stand
 
-- **main** has the release commit of **v1.26.3-r7** (`c31f243`), released
-  2026-12-26: items 66 to 71 (PRs #52 and #53, then the r7 bump `2fa5de2` and
-  the fix of item 71, which went to `main` without a PR on the owner's word).
-- **Waiting for a release** (on the working branch, no PR yet): items 72 to
-  75: what the owner picked from "What is left" on 2026-12-26 ("Work on 1
-  through 3"), and a bug found on the way. None of it has been tried on their phone.
+- **main** (`6d4e15b`) has **v1.26.3-r7**, released 2026-12-26, and on top of
+  it items 72 to 75 (PR #55, merged 2026-12-27), which are not released.
+- **On the working branch, no PR yet:** items 76 to 79: numbers 4 to 6 of the
+  owner's ranked list ("Work through #4 through #6", 2026-12-27) and a pass
+  over all the code to make it easier to read, which they asked for the same
+  day.
+- **r8** is the owner's call. They have a test build of items 72 to 75 on
+  their phone since 2026-12-27; the sign-in page works with it (item 74).
 - **PR #53 on the owner's phone** (item 70): on a real network that blocks by
   name, the name was hidden and Unbound resolved again within 8 seconds, and
   it was sent again once they were on another network. Not seen there: the
@@ -54,12 +56,9 @@ works; this file is about where things stand.
   **v1.26.3-r2** (2026-12-11: hardening, the local-names recheck,
   libevent) and **v1.26.3-r1** (2026-12-09, the automatic upstream update:
   Unbound 1.26.2 -> 1.26.3, curl 8.23.0 -> 8.24.0).
-- **Branches:** on the remote, `claude/settings-lock-test-logs` (PR #32),
-  `claude/minor-items` (PR #37) and `claude/affectionate-mccarthy-vhps8n`
-  (PRs #34, #38 to #44), `claude/doh-block` (PR #47),
-  `claude/app-exemptions` (PR #48) and `claude/wifi-login` (PR #49) are fully
-  merged; `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33, #35, #45,
-  #46, #50 to #54) is merged up to r7 and holds what is waiting.
+- **Branches:** the remote has `main` and
+  `claude/unbound-dns-kernelsu-module-0d5kfl`, the working branch; the merged
+  ones are deleted.
 - No scheduled tasks are left running.
 
 ## What was done
@@ -183,7 +182,7 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 28. **r2 prepared** (PR #15, `836a892`): `MODULE_REVISION` 1 -> 2 and
     `## Unreleased` renamed to `## v1.26.3-r2`.
 29. **Local names recheck** (PR #16, `5d6052b`): PR #13's second open
-    question. `_ln_make` now checks `run/localnames.reload` again after
+    question. `_localnames_make` now checks `run/localnames.reload` again after
     each lift that succeeded and puts the zone back (`local_zone ...
     static`) if a reload landed in between. Test hook: `reload-before-lift
     ZONE` in the fake `unbound-control`. PR #13's first question (limit
@@ -662,7 +661,7 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     networks (`su 3003 -c "ping 192.168.1.1"`: "Operation not permitted"; as
     root it answers). Lookups to the DNS server the Wi-Fi announces are let
     through all the same, so of r6 only a custom DNS server at home is
-    affected. Fixed with `localnet` and `lib/localnet.sh`; see "Local networks
+    affected (and blocklists from one: item 76). Fixed with `localnet` and `lib/localnet.sh`; see "Local networks
     on Android 17" in `docs/DEVELOPMENT.md`. CI has an Android 17 emulator
     since. Confirmed on the owner's phone on 2026-12-24: over TCP from the PC,
     a blocked name is NXDOMAIN and another one resolves.
@@ -750,6 +749,36 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     the signal is lost: 591 of 600 in a trial with busybox. SIGKILL (`nap` in
     `daemon.sh`, `wake_daemon`): none of 1900. In the releases since r4, at
     least.
+76. **Blocklists from a server at home on Android 17** (`625edaa`; found with
+    item 68). Downloads run as `nobody`, whom Android 17 keeps off local
+    networks, on purpose. A list whose own server is on one is downloaded as
+    Unbound's user, which already may go there, with curl pinned to that one
+    address, so that no redirect takes it anywhere else; see "Local networks on
+    Android 17" in `docs/DEVELOPMENT.md`. The emulator downloads one from a
+    server on the host. Its first run failed on both, in the test: the check's
+    own web server gave no length and ended TLS without saying so, which the newer
+    curl takes for an answer cut short (`fbdbd41`). **Not tried on a phone.**
+77. **The signature check when publishing** asks up to six times, over two and
+    a half minutes (`3c05477`): GitHub may not serve yet what was attested a
+    moment ago. Nothing that does not verify is published. `test_build.sh`
+    runs that step of both workflows with a `gh` of its own.
+78. **Two small clean-ups** (`32838d4`): the blocked-lookups tally and the
+    spoofing scan read Unbound's log with the same functions (`ublog_pos` in
+    `common.sh`), without a process while it has not grown; and a copy of a
+    turned-off certificate that a full /data cut short no longer brings the
+    certificate back.
+79. **The code made easier to read** (`e269ad7` to `2be279f`). Names are words
+    in full, a function's own variables are `local`, long functions are split
+    at the steps their comments named, programs that stood in two places are
+    one file (`customconf.awk`, `backup.awk`), and `docs/DEVELOPMENT.md` has
+    "Finding your way": a map of the files, one tap followed through the code,
+    how things are named, and traps. Behaviour is meant to be unchanged, and
+    each step was held against the code before it: the shell renames undone
+    gave the old text, C gave the same machine code, awk and the split
+    functions the same output on hundreds to thousands of generated inputs,
+    and every test file has as many checks as before. shellcheck reads
+    `ctl.sh` and `lib/` as one program since, so a misspelled shared name is
+    found. Older items here may use a function's former name.
 
 ## What is left
 ### Decided by the owner
@@ -817,8 +846,6 @@ priority 2) hold there. Not confirmed on a phone:
   through; the phone's build is newer and its source not public. All DNS the
   module redirects goes over loopback, so look here first should a later
   Android break it for one profile or for all.
-- List downloads from a server on the local network fail on Android 17: they
-  run as `nobody`, which was not given the permission on purpose (item 68).
 - DNS-over-TLS with no CA bundle fails closed: checked 2026-12-13 with
   Unbound 1.19.2 against a self-signed server, which it refused with and
   without `tls-cert-bundle`. So a phone with no bundle gets failing
@@ -1042,14 +1069,8 @@ What the builder confirmed:
 
 Review notes left for later. The final whole-branch review triaged each
 of these as safe to leave; none changes what a user gets in practice. The
-rest of this list was done in item 54.
+rest of this list was done in items 54, 77 and 78.
 
-- Spoofing scan: the new-bytes logic repeats `_blocked_fold`'s; it forks a
-  few times per pass even when the log has not grown.
-- Trust store: the DER writes of the removed copies are not checked on a
-  full /data (the bundle write fails first and keeps the old bundle).
-- Releases: verify runs right after attest, so a lagging attestation API
-  would fail that day's release visibly (retried the next day).
 - Tests: the checks that something does not happen yet (before a time
   bound) still follow a fixed sleep; they cannot wait longer without
   testing something else.
@@ -1079,12 +1100,13 @@ sh tests/run.sh                    # all shell tests, ~21 min (busybox ash if pr
 sh tests/run.sh test_ctl_cache.sh  # the files named; --except FILE... all but them
 sh tests/run.sh -j 4               # 4 files at once (~6 min; CI runs one at a time)
 node tests/webui/webui.test.cjs    # WebUI (Playwright)
-shellcheck -S warning -s dash -x module/ctl.sh module/lib/*.sh module/service.sh \
-    module/action.sh module/uninstall.sh module/customize.sh tests/*.sh \
-    tests/stubs/getprop tests/stubs/getevent tests/stubs/inotifyd tests/stubs/iptables \
-    tests/stubs/iptables-save tests/stubs/settings tests/stubs/dumpsys tests/stubs/cmd \
-    tests/stubs/bin/*
 shellcheck -S warning -x -P scripts scripts/*.sh tests/emulator/smoke.sh
+shellcheck -S warning -s dash -x -a -P SCRIPTDIR module/ctl.sh     # with all of lib/, as one program
+shellcheck -S warning -s dash -x -P SCRIPTDIR module/service.sh module/action.sh \
+    module/uninstall.sh module/customize.sh module/hotinstall.sh module/lib/notify.sh \
+    tests/*.sh tests/stubs/getprop tests/stubs/getevent tests/stubs/inotifyd tests/stubs/iptables \
+    tests/stubs/iptables-save tests/stubs/settings tests/stubs/device_config tests/stubs/dumpsys \
+    tests/stubs/cmd tests/stubs/bin/*
 ```
 
 Counts on CI (run 50042680349, 2026-12-17, PR #41): blocklist 21, build 7,
