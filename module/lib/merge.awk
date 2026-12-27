@@ -24,19 +24,21 @@
 #
 # Writes config to stdout and the number of blocking zones to countfile.
 
-function fwd(r,    n, l, i, s) {
-    n = split(r, l, "!")
-    s = l[n]
-    for (i = n - 1; i >= 1; i--) s = s "." l[i]
-    return s
+# com!example -> example.com
+function domain(reversed,    count, label, i, result) {
+    count = split(reversed, label, "!")
+    result = label[count]
+    for (i = count - 1; i >= 1; i--) result = result "." label[i]
+    return result
 }
 
-function zone(name, type) { print "local-zone: \"" fwd(name) ".\" " type }
+function zone(name, type) { print "local-zone: \"" domain(name) ".\" " type }
 
-function push(name, tag) { st[++sp] = name; tg[sp] = tag }
+# The names above the present one that set a state, the nearest last.
+function push(name, tag) { depth++; above_name[depth] = name; above_tag[depth] = tag }
 
 BEGIN {
-    sp = 0; blocked = 0; last = ""
+    depth = 0; blocked = 0; last = ""
     if (blocktype == "") blocktype = "always_nxdomain"
     print "server:"
 }
@@ -45,8 +47,8 @@ BEGIN {
     name = $1; tag = $3
     if (name == last) next
     last = name
-    while (sp > 0 && index(name, st[sp] "!") != 1) sp--
-    parent = (sp > 0) ? tg[sp] : ""
+    while (depth > 0 && index(name, above_name[depth] "!") != 1) depth--
+    parent = (depth > 0) ? above_tag[depth] : ""
     above_blocked = (parent == "B" || parent == "U")
 
     if (tag == "A") {
