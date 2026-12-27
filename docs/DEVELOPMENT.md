@@ -159,6 +159,10 @@ on.
 - `tests/emulator/smoke.sh` calls a few functions of `module/lib/` by
   themselves and reads what they set. `test_build.sh` checks that the names
   are still there; what they mean it cannot.
+- Some tests make a variant of the code by editing its text with `sed`:
+  `test_login_kernel.sh` and `test_apps_kernel.sh` an older `approute`,
+  `test_ctl_cache.sh` and `test_ctl_truststore.sh` single functions. After a
+  change to a line they look for, change them too.
 
 ## Releases
 

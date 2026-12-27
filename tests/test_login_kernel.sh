@@ -138,7 +138,7 @@ assert_eq "approute: none: the table is empty" "" "$("$IP" route show table 5337
 # Up to r7, the login app's IPv6 rule was for link-local servers only. A hot
 # install over that one may find it: replaced, or taken away, like any of ours.
 if [ "$V6" = 1 ]; then
-    sed 's/"::", 0 }/"fe80::", 10 }/' "$REPO_DIR/src/approute.c" > "$TMP/r7.c"
+    sed 's/\.to = "::", \.to_len = 0 }/.to = "fe80::", .to_len = 10 }/' "$REPO_DIR/src/approute.c" > "$TMP/r7.c"
     "$CC" -O2 -o "$TMP/r7" "$TMP/r7.c" || fail "login, real kernel: setup: r7's approute builds"
     ours6() { "$IP" -6 rule show | grep -c '^5336:'; }
     "$TMP/r7" set login6 $LOGIN

@@ -780,8 +780,10 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     `ctl.sh` and `lib/` as one program since, so a misspelled shared name is
     found. What this missed at first: `smoke.sh` reads two of the module's
     variables, by their former names, so most of its network DNS fallback
-    checks failed in CI; `test_build.sh` looks for that now. Older items here
-    may use a function's former name.
+    checks failed in CI; `test_build.sh` looks for that now. And
+    `test_login_kernel.sh` makes r7's `approute` by editing the source, whose
+    line had changed; that part needs IPv6, so only CI and a virtual machine
+    run it. Older items here may use a function's former name.
 80. **The supervisor waiting for good for Unbound's pid** (seen once, as 39
     failures of `test_ctl_settings.sh` under load; in every release since r4).
     `ctl.sh` stops Unbound for a restart, compared the pid in
