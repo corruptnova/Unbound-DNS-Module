@@ -5,14 +5,14 @@
 // comes before "Always block". 'own': it stands in ALLOW itself; 'parent': a
 // domain above it does; '': neither.
 function allowState(name, allow, block) {
-  let d = name.toLowerCase();
+  let domain = name.toLowerCase();
   const never = new Set(allow);
   const always = new Set(block);
-  if (never.has(d)) return 'own';
-  while (d) {
-    if (never.has(d)) return 'parent';
-    if (always.has(d)) return '';
-    d = d.includes('.') ? d.slice(d.indexOf('.') + 1) : '';
+  if (never.has(domain)) return 'own';
+  while (domain) {
+    if (never.has(domain)) return 'parent';
+    if (always.has(domain)) return '';
+    domain = domain.includes('.') ? domain.slice(domain.indexOf('.') + 1) : '';
   }
   return '';
 }
@@ -24,102 +24,102 @@ function allowState(name, allow, block) {
   let drawn = ''; // what the rows show now: they stay as they are until it changes
 
   function allowButton(name) {
-    const l = live.lists.value;
-    if (!l) return null;
-    const is = allowState(name, l.allow, l.block || []);
-    if (is === 'parent') return el('span', { class: 'muted small' }, 'Allowed');
-    const own = is === 'own';
-    const b = el('button', { type: 'button', class: 'btn text', 'aria-pressed': String(own), 'aria-label': `Allow ${name}` },
-      own ? 'Allowed' : 'Allow');
-    b.addEventListener('click', () => {
-      b.disabled = true;
-      act(() => ctl(own ? 'allow-remove' : 'allow-add', name),
-        own ? `${name} can be blocked again` : `${name} will not be blocked`)
+    const lists = live.lists.value;
+    if (!lists) return null;
+    const state = allowState(name, lists.allow, lists.block || []);
+    if (state === 'parent') return el('span', { class: 'muted small' }, 'Allowed');
+    const isOwn = state === 'own';
+    const button = el('button', { type: 'button', class: 'btn text', 'aria-pressed': String(isOwn), 'aria-label': `Allow ${name}` },
+      isOwn ? 'Allowed' : 'Allow');
+    button.addEventListener('click', () => {
+      button.disabled = true;
+      act(() => ctl(isOwn ? 'allow-remove' : 'allow-add', name),
+        isOwn ? `${name} can be blocked again` : `${name} will not be blocked`)
         // Refused: the lists are as they were, so the row would not be drawn anew.
-        .then((ok) => { if (!ok) b.disabled = false; });
+        .then((ok) => { if (!ok) button.disabled = false; });
     });
-    return b;
+    return button;
   }
 
-  function row(n) {
-    const sub = [n.last, `×${nf.format(n.count)}`];
-    if (n.zone && n.zone !== n.name) sub.push(`caught by ${n.zone}`);
+  function blockedRow(blocked) {
+    const details = [blocked.last, `×${numbers.format(blocked.count)}`];
+    if (blocked.zone && blocked.zone !== blocked.name) details.push(`caught by ${blocked.zone}`);
     return el('li', {}, el('div', { class: 'item-main' },
-      el('div', { class: 'item-title' }, n.name),
-      el('div', { class: 'item-sub' }, sub.join(' · '))), allowButton(n.name));
+      el('div', { class: 'item-title' }, blocked.name),
+      el('div', { class: 'item-sub' }, details.join(' · '))), allowButton(blocked.name));
   }
 
   function render() {
-    const b = live.blocked.value;
-    if (!b) return;
+    const blocked = live.blocked.value;
+    if (!blocked) return;
     loadedNow('activity');
-    if (!acting) $('blocked-switch').checked = !!b.on;
-    const l = live.lists.value;
-    const now = JSON.stringify([b.names, l && l.allow, l && l.block]);
-    if (now !== drawn) {
-      drawn = now;
-      $('blocked-list').replaceChildren(...b.names.map(row));
+    if (!acting) $('blocked-switch').checked = !!blocked.on;
+    const lists = live.lists.value;
+    const toDraw = JSON.stringify([blocked.names, lists && lists.allow, lists && lists.block]);
+    if (toDraw !== drawn) {
+      drawn = toDraw;
+      $('blocked-list').replaceChildren(...blocked.names.map(blockedRow));
     }
-    $('blocked-head').hidden = b.names.length === 0 && !b.total;
-    $('blocked-summary').textContent = `${nf.format(b.total)} blocked since ${sinceText(b.since)}`;
-    $('blocked-empty').hidden = b.names.length > 0;
-    $('blocked-empty').textContent = b.on ? 'Nothing blocked yet.' : 'Recording is off.';
+    $('blocked-head').hidden = blocked.names.length === 0 && !blocked.total;
+    $('blocked-summary').textContent = `${numbers.format(blocked.total)} blocked since ${sinceText(blocked.since)}`;
+    $('blocked-empty').hidden = blocked.names.length > 0;
+    $('blocked-empty').textContent = blocked.on ? 'Nothing blocked yet.' : 'Recording is off.';
   }
-  live.blocked.draw(render).fail((e) => toast(e.message, true));
+  live.blocked.draw(render).fail((error) => toast(error.message, true));
   live.lists.draw(render);
 
-  $('blocked-switch').addEventListener('change', (ev) => {
-    const v = ev.target.checked ? 1 : 0;
-    act(() => setNow('LOG_BLOCKED', v));
+  $('blocked-switch').addEventListener('change', (event) => {
+    const value = event.target.checked ? 1 : 0;
+    act(() => setNow('LOG_BLOCKED', value));
   });
   $('blocked-clear-slot').replaceWith(confirmButton('Clear', () => act(() => ctl('blocked-clear'), 'Cleared'),
     { class: 'btn text', text: 'Clear', armedText: 'Tap again to clear' }));
 
   // --- numbers -----------------------------------------------------------------------
 
-  function duration(s) {
-    if (!s) return '—';
-    if (s < 3600) return `${Math.floor(s / 60)} min`;
-    if (s < 172800) return `${Math.floor(s / 3600)} h`;
-    return `${Math.floor(s / 86400)} days`;
+  function duration(seconds) {
+    if (!seconds) return '—';
+    if (seconds < 3600) return `${Math.floor(seconds / 60)} min`;
+    if (seconds < 172800) return `${Math.floor(seconds / 3600)} h`;
+    return `${Math.floor(seconds / 86400)} days`;
   }
 
   // "1.2 of 24 MB": the DNS cache now, out of the most it may use.
   function cacheSize(bytes, max) {
     if (!bytes) return '—';
-    const mb = (b) => (b >= 10 * 1048576 ? String(Math.round(b / 1048576)) : (b / 1048576).toFixed(1));
-    return max ? `${mb(bytes)} of ${Math.round(max / 1048576)} MB` : `${mb(bytes)} MB`;
+    const megabytes = (size) => (size >= 10 * 1048576 ? String(Math.round(size / 1048576)) : (size / 1048576).toFixed(1));
+    return max ? `${megabytes(bytes)} of ${Math.round(max / 1048576)} MB` : `${megabytes(bytes)} MB`;
   }
 
-  function mem(kb) {
+  function memorySize(kb) {
     if (!kb) return '—';
     return kb > 10240 ? `${Math.round(kb / 1024)} MB` : `${(kb / 1024).toFixed(1)} MB`;
   }
 
   // Blocked lookups are only counted while recording is on; the tile says so,
   // and opens where it is turned on.
-  function blockedTile(s) {
-    if (!s.blocked_recording) return el('a', { href: '#activity', id: 'blocked-tile', class: 'tile-action' }, 'Turn on recording');
+  function blockedTile(status) {
+    if (!status.blocked_recording) return el('a', { href: '#activity', id: 'blocked-tile', class: 'tile-action' }, 'Turn on recording');
     return el('a', { href: '#activity', id: 'blocked-tile' },
-      el('span', { id: 'blocked-tile-count' }, nf.format(s.blocked_lookups || 0)),
-      el('span', { class: 'muted small block' }, `since ${sinceText(s.blocked_since)}`));
+      el('span', { id: 'blocked-tile-count' }, numbers.format(status.blocked_lookups || 0)),
+      el('span', { class: 'muted small block' }, `since ${sinceText(status.blocked_since)}`));
   }
 
-  live.status.draw((s) => {
-    $('cache-btn').disabled = !s.running;
+  live.status.draw((status) => {
+    $('cache-btn').disabled = !status.running;
     $('stats').replaceChildren(...[
-      ['Queries', nf.format(s.queries || 0)],
-      ['Blocked', blockedTile(s)],
-      ['From cache', s.queries ? `${Math.round((100 * s.cache_hits) / s.queries)}%` : '—'],
-      ['DNS cache', s.running ? cacheSize(s.cache_bytes, s.cache_max_bytes) : '—'],
-      ['Cached answers', s.running ? nf.format(s.cache_answers || 0) : '—'],
-      ['Memory in use', mem(s.memory_kb)],
-      ['Uptime', duration(s.uptime)],
-      ['IPv6 DNS', !s.redirect_active ? '—'
-        : ({ ok: 'Redirected', unsupported: 'Not redirected', blocked: 'Blocked' }[s.ipv6] || '—')],
-    ].map(([k, v]) => el('div', {}, el('dt', {}, k), el('dd', {}, v))));
-    $('stats-since').textContent = s.stats_since
-      ? `Counted since ${new Date(s.stats_since * 1000).toLocaleDateString()} ·` : '';
+      ['Queries', numbers.format(status.queries || 0)],
+      ['Blocked', blockedTile(status)],
+      ['From cache', status.queries ? `${Math.round((100 * status.cache_hits) / status.queries)}%` : '—'],
+      ['DNS cache', status.running ? cacheSize(status.cache_bytes, status.cache_max_bytes) : '—'],
+      ['Cached answers', status.running ? numbers.format(status.cache_answers || 0) : '—'],
+      ['Memory in use', memorySize(status.memory_kb)],
+      ['Uptime', duration(status.uptime)],
+      ['IPv6 DNS', !status.redirect_active ? '—'
+        : ({ ok: 'Redirected', unsupported: 'Not redirected', blocked: 'Blocked' }[status.ipv6] || '—')],
+    ].map(([label, value]) => el('div', {}, el('dt', {}, label), el('dd', {}, value))));
+    $('stats-since').textContent = status.stats_since
+      ? `Counted since ${new Date(status.stats_since * 1000).toLocaleDateString()} ·` : '';
   }).fail(() => { $('cache-btn').disabled = true; });
 
   $('stats-reset-slot').replaceWith(confirmButton('Reset statistics',
@@ -136,13 +136,13 @@ function allowState(name, allow, block) {
     let text;
     try {
       text = (asked === 'diag' ? await ctl('diag') : await ctl('log', asked, '300')) || '(empty)';
-    } catch (e) {
-      text = e.message;
+    } catch (error) {
+      text = error.message;
     }
     if (asked !== kind) return; // another one was chosen meanwhile
-    const pre = $('log');
-    pre.textContent = text;
-    pre.scrollTop = pre.scrollHeight;
+    const logText = $('log');
+    logText.textContent = text;
+    logText.scrollTop = logText.scrollHeight;
   }
 
   Nav.onShow((page) => { if (page === 'activity/log') refreshLog(); });
@@ -158,10 +158,10 @@ function allowState(name, allow, block) {
     }
   });
   const kinds = [...document.querySelectorAll('[data-log]')];
-  for (const b of kinds) {
-    b.addEventListener('click', () => {
-      kind = b.dataset.log;
-      for (const o of kinds) o.setAttribute('aria-selected', String(o === b));
+  for (const button of kinds) {
+    button.addEventListener('click', () => {
+      kind = button.dataset.log;
+      for (const other of kinds) other.setAttribute('aria-selected', String(other === button));
       refreshLog();
     });
   }

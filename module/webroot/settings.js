@@ -10,25 +10,25 @@ const Settings = (() => {
   const NO_RESTART = ['NOTIFY', 'CACHE_KEEP', 'LOCAL_NAMES', 'NETWORK_FALLBACK'];
 
   const form = $('settings-form');
-  const field = (k) => form.elements[k];
+  const field = (key) => form.elements[key];
 
   // One domain per line <-> ctl.sh's "a,b", in the form it keeps them.
   const domains = (text) => [...new Set(text.toLowerCase().split(/[\s,]+/)
-    .map((d) => d.replace(/^\*\./, '').replace(/\.$/, '')).filter(Boolean))].join(',');
+    .map((domain) => domain.replace(/^\*\./, '').replace(/\.$/, '')).filter(Boolean))].join(',');
   const domainLines = (list) => list.replaceAll(',', '\n');
 
-  function get(k) {
-    const f = field(k);
-    if (k === 'REBIND_ALLOW') return domains(f.value);
-    if (f instanceof RadioNodeList) return f.value;
-    return f.type === 'checkbox' ? (f.checked ? '1' : '0') : String(f.value).trim();
+  function get(key) {
+    const input = field(key);
+    if (key === 'REBIND_ALLOW') return domains(input.value);
+    if (input instanceof RadioNodeList) return input.value;
+    return input.type === 'checkbox' ? (input.checked ? '1' : '0') : String(input.value).trim();
   }
-  function put(k, v) {
-    const f = field(k);
+  function put(key, value) {
+    const input = field(key);
     // As it is typed (an empty line, say) unless it says something else.
-    if (k === 'REBIND_ALLOW') { if (get(k) !== v) f.value = domainLines(v); }
-    else if (f instanceof RadioNodeList || f.type !== 'checkbox') f.value = v;
-    else f.checked = v === '1';
+    if (key === 'REBIND_ALLOW') { if (get(key) !== value) input.value = domainLines(value); }
+    else if (input instanceof RadioNodeList || input.type !== 'checkbox') input.value = value;
+    else input.checked = value === '1';
   }
 
   // --- your servers: a row each, or as text -------------------------------------------
@@ -38,56 +38,56 @@ const Settings = (() => {
   let asText = false;
 
   // "address tls-name" lines <-> ctl.sh's "address#tls-name" items.
-  const fromText = (text) => text.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
-    if (l.includes('#')) return l.replace(/\s+/g, '');
-    const [addr, name] = l.split(/\s+/);
+  const fromText = (text) => text.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
+    if (line.includes('#')) return line.replace(/\s+/g, '');
+    const [addr, name] = line.split(/\s+/);
     return name ? `${addr}#${name}` : addr;
   });
   const servers = () => (asText ? fromText($('forwarders').value)
-    : rows.filter((r) => r.addr || r.name).map((r) => (r.name ? `${r.addr}#${r.name}` : r.addr)));
+    : rows.filter((row) => row.addr || row.name).map((row) => (row.name ? `${row.addr}#${row.name}` : row.addr)));
 
   function setServers(list) {
-    rows = list.map((f) => { const [addr, name = ''] = f.split('#'); return { addr, name }; });
+    rows = list.map((server) => { const [addr, name = ''] = server.split('#'); return { addr, name }; });
     openRow = null;
-    $('forwarders').value = list.map((f) => f.replace('#', ' ')).join('\n');
+    $('forwarders').value = list.map((server) => server.replace('#', ' ')).join('\n');
     drawServers();
   }
 
-  function serverItem(r) {
+  function serverItem(row) {
     const title = el('span', { class: 'item-title block' });
-    const sub = el('span', { class: 'item-sub block' });
-    const head = el('button', { type: 'button', class: 'item-main item-open', 'aria-expanded': String(r === openRow) }, title, sub);
+    const details = el('span', { class: 'item-sub block' });
+    const head = el('button', { type: 'button', class: 'item-main item-open', 'aria-expanded': String(row === openRow) }, title, details);
     const texts = () => {
-      title.textContent = r.addr || 'New server';
-      sub.textContent = r.name || 'No name yet';
+      title.textContent = row.addr || 'New server';
+      details.textContent = row.name || 'No name yet';
     };
     texts();
-    head.addEventListener('click', () => { openRow = r === openRow ? null : r; drawServers(); });
-    const li = el('li', { class: 'wrap' }, head);
-    if (r !== openRow) return li;
-    const input = (key, label, hint) => {
-      const i = el('input', { type: 'text', inputmode: 'url', placeholder: hint, 'aria-label': label, autocapitalize: 'off', spellcheck: 'false' });
-      i.value = r[key];
-      i.addEventListener('input', () => { r[key] = i.value.trim(); texts(); });
-      return el('label', { class: 'field' }, label, i);
+    head.addEventListener('click', () => { openRow = row === openRow ? null : row; drawServers(); });
+    const item = el('li', { class: 'wrap' }, head);
+    if (row !== openRow) return item;
+    const textField = (key, label, hint) => {
+      const input = el('input', { type: 'text', inputmode: 'url', placeholder: hint, 'aria-label': label, autocapitalize: 'off', spellcheck: 'false' });
+      input.value = row[key];
+      input.addEventListener('input', () => { row[key] = input.value.trim(); texts(); });
+      return el('label', { class: 'field' }, label, input);
     };
-    li.append(el('div', { class: 'item-more' },
-      input('addr', 'Address, port optional (address@853)', '9.9.9.9'),
-      input('name', 'TLS name', 'dns.quad9.net'),
+    item.append(el('div', { class: 'item-more' },
+      textField('addr', 'Address, port optional (address@853)', '9.9.9.9'),
+      textField('name', 'TLS name', 'dns.quad9.net'),
       el('button', {
         type: 'button', class: 'btn', onclick: () => {
-          rows = rows.filter((x) => x !== r);
+          rows = rows.filter((other) => other !== row);
           openRow = null;
           drawServers();
           refreshUi();
         },
       }, 'Remove')));
-    return li;
+    return item;
   }
 
   function drawServers() {
     // One left empty goes once it is closed.
-    rows = rows.filter((r) => r === openRow || r.addr || r.name);
+    rows = rows.filter((row) => row === openRow || row.addr || row.name);
     $('servers-text').hidden = !asText;
     $('servers-list').hidden = asText;
     $('servers-mode').textContent = asText ? 'Edit as list' : 'Edit as text';
@@ -109,21 +109,21 @@ const Settings = (() => {
   // --- what is changed ----------------------------------------------------------------
 
   function changes() {
-    const v = live.settings.value;
-    if (!v) return [];
-    const out = KEYS.filter((k) => get(k) !== v.settings[k]).map((k) => `${k}=${get(k)}`);
+    const saved = live.settings.value;
+    if (!saved) return [];
+    const changed = KEYS.filter((key) => get(key) !== saved.settings[key]).map((key) => `${key}=${get(key)}`);
     const list = servers().join(',');
-    if (get('RESOLVER') === 'custom' && list !== v.forwarders.join(',')) out.push(`FORWARDERS=${list}`);
-    return out;
+    if (get('RESOLVER') === 'custom' && list !== saved.forwarders.join(',')) changed.push(`FORWARDERS=${list}`);
+    return changed;
   }
 
   function refreshUi() {
-    const n = changes().length;
-    $('tab-settings').classList.toggle('dirty', n > 0);
-    const bar = n > 0 && Nav.page !== null && Nav.tab === 'settings';
-    $('apply-bar').hidden = !bar;
-    document.body.classList.toggle('unsaved', bar);
-    $('apply-summary').textContent = count(n, 'unsaved change');
+    const unsaved = changes().length;
+    $('tab-settings').classList.toggle('dirty', unsaved > 0);
+    const showBar = unsaved > 0 && Nav.page !== null && Nav.tab === 'settings';
+    $('apply-bar').hidden = !showBar;
+    document.body.classList.toggle('unsaved', showBar);
+    $('apply-summary').textContent = count(unsaved, 'unsaved change');
     $('custom-servers').hidden = get('RESOLVER') !== 'custom';
     field('DNSSEC_PERMISSIVE').disabled = get('DNSSEC') !== '1';
     field('HIDE_SNI').disabled = get('RESOLVER') === 'recursive';
@@ -131,31 +131,41 @@ const Settings = (() => {
     $('rebind-allow').hidden = get('REBIND_PROTECT') !== '1';
   }
 
-  function renderAnchor(a) {
-    const keys = (a.keys || []).map((k) => `${k.id}${k.state ? ` (${k.state.toLowerCase()})` : ''}`);
-    const when = a.last_success ? `last confirmed ${ago(a.last_success)}`
-      : (a.modified ? `file changed ${ago(a.modified)}` : 'not checked yet');
+  function renderAnchor(anchor) {
+    const keys = (anchor.keys || []).map((key) => `${key.id}${key.state ? ` (${key.state.toLowerCase()})` : ''}`);
+    const when = anchor.last_success ? `last confirmed ${ago(anchor.last_success)}`
+      : (anchor.modified ? `file changed ${ago(anchor.modified)}` : 'not checked yet');
     $('anchor-status').textContent = keys.length
       ? `Root keys ${keys.join(', ')} · ${when}`
       : 'No root key found. Use "Reset to built-in".';
   }
 
+  const RESOLVER_NAMES = { recursive: 'Recursive', cloudflare: 'Cloudflare', quad9: 'Quad9', controld: 'ControlD free' };
+  const CACHE_NAMES = { small: 'Small', medium: 'Medium', large: 'Large' };
+
   // What each page of the list is set to now.
-  function lines(s, forwarders) {
-    const on = (k) => (s[k] === '1' ? 'on' : 'off');
-    const resolver = { recursive: 'Recursive', cloudflare: 'Cloudflare', quad9: 'Quad9', controld: 'ControlD free',
-      custom: `Custom · ${count(forwarders.length, 'server')}` }[s.RESOLVER] || s.RESOLVER;
-    $('line-dns').textContent = resolver + (s.RESOLVER !== 'recursive' && s.HIDE_SNI === '1' ? ' · server name hidden' : '');
-    $('line-privacy').textContent = `DNSSEC ${s.DNSSEC === '1' && s.DNSSEC_PERMISSIVE === '1' ? 'only logs failures' : on('DNSSEC')} · rebinding protection ${on('REBIND_PROTECT')}`;
-    if (s.REBIND_PROTECT === '1' && s.REBIND_ALLOW) $('line-privacy').textContent += `, ${count(s.REBIND_ALLOW.split(',').length, 'exception')}`;
-    $('line-networks').textContent = `IPv6 ${on('UPSTREAM_IPV6')} · local names ${on('LOCAL_NAMES')} · fallback ${on('NETWORK_FALLBACK')}`;
-    $('line-cache').textContent = `${{ small: 'Small', medium: 'Medium', large: 'Large' }[s.CACHE_SIZE] || s.CACHE_SIZE} cache${s.CACHE_KEEP === '1' ? ', kept across restarts' : ''}`;
+  function showSummaries(settings, forwarders) {
+    const isOn = (key) => settings[key] === '1';
+    const onOff = (key) => (isOn(key) ? 'on' : 'off');
+
+    const resolver = settings.RESOLVER === 'custom' ? `Custom · ${count(forwarders.length, 'server')}`
+      : RESOLVER_NAMES[settings.RESOLVER] || settings.RESOLVER;
+    const nameHidden = settings.RESOLVER !== 'recursive' && isOn('HIDE_SNI');
+    $('line-dns').textContent = resolver + (nameHidden ? ' · server name hidden' : '');
+
+    const dnssec = isOn('DNSSEC') && isOn('DNSSEC_PERMISSIVE') ? 'only logs failures' : onOff('DNSSEC');
+    const exceptions = isOn('REBIND_PROTECT') && settings.REBIND_ALLOW
+      ? `, ${count(settings.REBIND_ALLOW.split(',').length, 'exception')}` : '';
+    $('line-privacy').textContent = `DNSSEC ${dnssec} · rebinding protection ${onOff('REBIND_PROTECT')}${exceptions}`;
+
+    $('line-networks').textContent = `IPv6 ${onOff('UPSTREAM_IPV6')} · local names ${onOff('LOCAL_NAMES')} · fallback ${onOff('NETWORK_FALLBACK')}`;
+    $('line-cache').textContent = `${CACHE_NAMES[settings.CACHE_SIZE] || settings.CACHE_SIZE} cache${isOn('CACHE_KEEP') ? ', kept across restarts' : ''}`;
   }
 
-  function showError(msg) {
-    const e = $('apply-error');
-    e.textContent = msg;
-    e.hidden = false;
+  function showError(message) {
+    const box = $('apply-error');
+    box.textContent = message;
+    box.hidden = false;
     scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -163,26 +173,26 @@ const Settings = (() => {
 
   let whole = false; // the next read replaces what is not applied yet, too
 
-  function fill(v, before) {
-    for (const k of KEYS) if (!before || get(k) === before.settings[k]) put(k, v.settings[k]);
-    const list = v.forwarders.join(',');
-    const was = servers().join(',');
-    if (!before || (was === before.forwarders.join(',') && was !== list)) setServers(v.forwarders);
+  function fill(answer, before) {
+    for (const key of KEYS) if (!before || get(key) === before.settings[key]) put(key, answer.settings[key]);
+    const list = answer.forwarders.join(',');
+    const shown = servers().join(',');
+    if (!before || (shown === before.forwarders.join(',') && shown !== list)) setServers(answer.forwarders);
   }
 
-  live.settings.draw((v, before) => {
+  live.settings.draw((answer, before) => {
     form.classList.remove('loading');
-    fill(v, whole ? null : before);
+    fill(answer, whole ? null : before);
     whole = false;
-    renderAnchor(v.anchor);
-    lines(v.settings, v.forwarders);
+    renderAnchor(answer.anchor);
+    showSummaries(answer.settings, answer.forwarders);
     refreshUi();
-  }).fail((e) => showError(e.message));
+  }).fail((error) => showError(error.message));
 
-  live.status.draw((s) => {
-    $('module-version').textContent = s.module_version || '—';
-    $('unbound-version').textContent = s.version || '—';
-    $('line-about').textContent = `${s.module_version || '—'} · Unbound ${s.version || '—'}`;
+  live.status.draw((status) => {
+    $('module-version').textContent = status.module_version || '—';
+    $('unbound-version').textContent = status.version || '—';
+    $('line-about').textContent = `${status.module_version || '—'} · Unbound ${status.version || '—'}`;
   });
 
   // Run a ctl.sh action that answers with {ok, ...} behind the busy overlay,
@@ -193,36 +203,36 @@ const Settings = (() => {
   // chosen before counts any more.
   async function run(text, args, okText, { after, all } = {}) {
     $('apply-error').hidden = true;
-    let r;
+    let result;
     try {
-      r = await cover(text, async () => {
+      result = await cover(text, async () => {
         let refused = true;
         try {
-          const res = await ctlResult(...args);
+          const answer = await ctlResult(...args);
           refused = false;
-          whole = !!all && res.ok;
-          return res;
+          whole = !!all && answer.ok;
+          return answer;
         } finally {
           await live.settings.refresh();
           if (after && !refused) await after();
         }
       });
-    } catch (e) {
-      showError(e.message);
+    } catch (error) {
+      showError(error.message);
       return 'refused';
     }
-    if (r === undefined) return false;
-    if (r.ok) toast(typeof okText === 'function' ? okText(r) : okText);
-    else showError(r.error || 'Not applied.');
-    return r.ok;
+    if (result === undefined) return false;
+    if (result.ok) toast(typeof okText === 'function' ? okText(result) : okText);
+    else showError(result.error || 'Not applied.');
+    return result.ok;
   }
 
   async function apply() {
-    const c = changes();
-    if (!c.length) return;
-    const restart = c.some((kv) => !NO_RESTART.includes(kv.split('=')[0]));
-    const ok = await run(restart ? 'Applying…' : 'Saving…', ['settings-apply', ...c],
-      (r) => (r.applied ? 'Applied' : 'Saved; used when Unbound starts'));
+    const changed = changes();
+    if (!changed.length) return;
+    const restart = changed.some((change) => !NO_RESTART.includes(change.split('=')[0]));
+    const ok = await run(restart ? 'Applying…' : 'Saving…', ['settings-apply', ...changed],
+      (result) => (result.applied ? 'Applied' : 'Saved; used when Unbound starts'));
     if (ok === true) {
       openRow = null;
       drawServers();
@@ -240,8 +250,8 @@ const Settings = (() => {
       customRead = null;
       $('custom-conf').value = text;
       customRead = $('custom-conf').value;
-    } catch (e) {
-      toast(e.message, true);
+    } catch (error) {
+      toast(error.message, true);
     }
   }
 
@@ -249,7 +259,7 @@ const Settings = (() => {
     const text = $('custom-conf').value || '\n';
     const b64 = btoa(unescape(encodeURIComponent(text)));
     await run('Saving custom.conf…', ['custom-set', b64],
-      (r) => (r.applied ? 'custom.conf applied' : 'custom.conf saved'),
+      (result) => (result.applied ? 'custom.conf applied' : 'custom.conf saved'),
       // After a rollback this shows the restored file. A refused draft stays
       // in the editor, to be corrected.
       { after: loadCustom });
@@ -262,7 +272,7 @@ const Settings = (() => {
 
   form.addEventListener('input', refreshUi);
   form.addEventListener('change', refreshUi);
-  form.addEventListener('submit', (e) => e.preventDefault());
+  form.addEventListener('submit', (event) => event.preventDefault());
   $('apply-btn').addEventListener('click', apply);
   $('discard-btn').addEventListener('click', () => {
     fill(live.settings.value, null);
@@ -270,7 +280,7 @@ const Settings = (() => {
     refreshUi();
   });
   $('anchor-update').addEventListener('click', () => run('Checking the trust anchor with IANA…',
-    ['anchor-update'], (r) => (r.changed === false ? 'The trust anchor is up to date' : 'Trust anchor updated')));
+    ['anchor-update'], (result) => (result.changed === false ? 'The trust anchor is up to date' : 'Trust anchor updated')));
   $('anchor-reset-slot').replaceWith(confirmButton('Reset to built-in',
     () => run('Restoring the built-in trust anchor…', ['anchor-reset'], 'Built-in trust anchor restored'),
     { class: 'btn', text: 'Reset to built-in', armedText: 'Tap again to reset' }));
