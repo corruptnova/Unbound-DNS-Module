@@ -8,20 +8,20 @@ if ! command -v bash >/dev/null 2>&1 || ! command -v gpg >/dev/null 2>&1 || ! co
     exit 0
 fi
 
-G="$TMP/gnupg"; mkdir -m 700 "$G"
-R="$TMP/root"; mkdir -p "$R/keys"
-gpg_() { gpg --batch --quiet --homedir "$G" --passphrase '' --pinentry-mode loopback "$@"; }
+GNUPG="$TMP/gnupg"; mkdir -m 700 "$GNUPG"
+ROOT="$TMP/root"; mkdir -p "$ROOT/keys"
+gpg_() { gpg --batch --quiet --homedir "$GNUPG" --passphrase '' --pinentry-mode loopback "$@"; }
 gpg_ --quick-gen-key 'Release <release@example.org>' ed25519 sign never 2>/dev/null
 gpg_ --quick-gen-key 'Someone Else <else@example.org>' ed25519 sign never 2>/dev/null
-gpg_ --armor --export release@example.org > "$R/keys/proj.asc"
+gpg_ --armor --export release@example.org > "$ROOT/keys/proj.asc"
 
 echo "release contents" > "$TMP/proj.tar.gz"
 gpg_ --local-user release@example.org --armor --detach-sign -o "$TMP/good.asc" "$TMP/proj.tar.gz"
 gpg_ --local-user else@example.org --armor --detach-sign -o "$TMP/other.asc" "$TMP/proj.tar.gz"
 cp "$TMP/proj.tar.gz" "$TMP/tampered.tar.gz"; echo "extra" >> "$TMP/tampered.tar.gz"
 
-# verify NAME FILE SIG: the module's check, with keys/ pointed at $R/keys.
-verify() { bash -c '. "$1/scripts/lib.sh"; ROOT_DIR="$2"; verify_signature "$3" "$4" "$5"' _ "$REPO_DIR" "$R" "$@"; }
+# verify NAME FILE SIG: the module's check, with keys/ pointed at $ROOT/keys.
+verify() { bash -c '. "$1/scripts/lib.sh"; ROOT_DIR="$2"; verify_signature "$3" "$4" "$5"' _ "$REPO_DIR" "$ROOT" "$@"; }
 assert_ok "good signature accepted" verify proj "$TMP/proj.tar.gz" "$TMP/good.asc"
 assert_fails "tampered file refused" verify proj "$TMP/tampered.tar.gz" "$TMP/good.asc"
 assert_fails "signature by another key refused" verify proj "$TMP/proj.tar.gz" "$TMP/other.asc"

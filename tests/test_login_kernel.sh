@@ -26,12 +26,12 @@ fi
 
 # Ubuntu confines /usr/sbin/unbound with AppArmor; profiles attach by path.
 cp "$UNBOUND" "$TMP/unbound"
-T="$TMP/data"
-export UNBOUND_MODDIR="$TMP/module" UNBOUND_DATA="$T" UNBOUND_USERDE="$TMP/userde" \
+DATA="$TMP/data"
+export UNBOUND_MODDIR="$TMP/module" UNBOUND_DATA="$DATA" UNBOUND_USERDE="$TMP/userde" \
     UNBOUND_APPDATA="$TMP/none" UNBOUND_USERDATA="$TMP/none"
-cp -R "$REPO_DIR/module" "$TMP/module"; mkdir -p "$TMP/module/bin" "$T/run" "$T/lists" "$T/log" "$TMP/w"
-AR="$TMP/module/bin/approute"
-"$CC" -O2 -o "$AR" "$REPO_DIR/src/approute.c" || fail "login, real kernel: setup: approute builds"
+cp -R "$REPO_DIR/module" "$TMP/module"; mkdir -p "$TMP/module/bin" "$DATA/run" "$DATA/lists" "$DATA/log" "$TMP/w"
+APPROUTE="$TMP/module/bin/approute"
+"$CC" -O2 -o "$APPROUTE" "$REPO_DIR/src/approute.c" || fail "login, real kernel: setup: approute builds"
 for f in common settings apps login redirect hotspot; do
     # shellcheck disable=SC1090
     . "$LIB_DIR/$f.sh"
@@ -40,7 +40,7 @@ done
 pids=""; wifi=""; cell=""
 fail_context() {
     "$IP" rule show; "$IP" route show table 533754; "$IP" route show table local
-    "$IPT" -t mangle -vnL; "$IPT" -t nat -vnL; tail -n 5 "$T/log/module.log" "$TMP"/*.log
+    "$IPT" -t mangle -vnL; "$IPT" -t nat -vnL; tail -n 5 "$DATA/log/module.log" "$TMP"/*.log
 }
 # shellcheck disable=SC2086  # a pid per word
 trap 'kill $pids 2>/dev/null; wait; rm -rf "$TMP"' EXIT
@@ -54,14 +54,14 @@ fi
 # --- a phone on a Wi-Fi and on mobile data ---------------------------------------
 # net NAME DEV PREFIX TABLE: a network of its own at the other end of DEV.
 net() {
-    "$UNSHARE" -n sleep 300 & _np=$!; pids="$pids $_np"
-    _n=0; while [ "$(readlink "/proc/$_np/ns/net")" = "$(readlink /proc/self/ns/net)" ] && [ "$_n" -lt 50 ]; do
-        _n=$((_n + 1)); sleep 0.1; done
-    "$IP" link add "$2" type veth peer name "far-$2" && "$IP" link set "far-$2" netns "$_np" \
+    "$UNSHARE" -n sleep 300 & net_pid=$!; pids="$pids $net_pid"
+    tries=0; while [ "$(readlink "/proc/$net_pid/ns/net")" = "$(readlink /proc/self/ns/net)" ] && [ "$tries" -lt 50 ]; do
+        tries=$((tries + 1)); sleep 0.1; done
+    "$IP" link add "$2" type veth peer name "far-$2" && "$IP" link set "far-$2" netns "$net_pid" \
         && "$IP" addr add "$3.2/24" dev "$2" && "$IP" link set "$2" up \
-        && "$NSENTER" -t "$_np" -n "$IP" link set lo up \
-        && "$NSENTER" -t "$_np" -n "$IP" addr add "$3.1/24" dev "far-$2" \
-        && "$NSENTER" -t "$_np" -n "$IP" link set "far-$2" up \
+        && "$NSENTER" -t "$net_pid" -n "$IP" link set lo up \
+        && "$NSENTER" -t "$net_pid" -n "$IP" addr add "$3.1/24" dev "far-$2" \
+        && "$NSENTER" -t "$net_pid" -n "$IP" link set "far-$2" up \
         && "$IP" route add default via "$3.1" dev "$2" table "$4" || fail "login, real kernel: setup: $1"
 }
 # net6 DEV PREFIX TABLE PID: IPv6 on it, too.
@@ -70,8 +70,8 @@ net6() {
         && "$IP" -6 route add default via "$2::1" dev "$1" table "$3" || fail "login, real kernel: setup: IPv6 on $1"
 }
 "$IP" link set lo up
-net Wi-Fi wlan0 10.9.0 1031; wifi=$_np
-net "mobile data" rmnet0 10.8.0 1032; cell=$_np
+net Wi-Fi wlan0 10.9.0 1031; wifi=$net_pid
+net "mobile data" rmnet0 10.8.0 1032; cell=$net_pid
 # As netd: the mark names the network; mobile data is the default.
 "$IP" route flush table main
 "$IP" rule add pref 16000 fwmark 100/0xffff table 1031
@@ -110,13 +110,13 @@ WIFI=192.0.2.1; CELL=192.0.2.2; OURS=192.0.2.3
 if [ "$V6" = 1 ]; then w6=2001:db8:9::1@53; c6=2001:db8:8::1@53; o6="::1@$UB_PORT"; else w6=""; c6=""; o6=""; fi
 server wifi 10.9.0.1@53 $WIFI "$wifi" $w6
 server cell 10.8.0.1@53 $CELL "$cell" $c6
-server ours "127.0.0.1@$UB_PORT" $OURS "" $o6; ub=$!
+server ours "127.0.0.1@$UB_PORT" $OURS "" $o6; unbound_pid=$!
 
 # ask UID HOW...: who answers.
 ask() { python3 "$TESTS_DIR/stubs/dns_ask.py" "$@"; }
 LOGIN=10099; LOGIN2=1010099; OTHER=10200
-_n=0; until [ "$(ask 0 $ON_WIFI) $(ask 0 $ON_CELL)" = "$WIFI $CELL" ]; do _n=$((_n + 1)); [ "$_n" -lt 20 ] || break; sleep 0.25; done
-[ "$_n" -lt 20 ] && pass || fail "login, real kernel: setup: both networks' servers answer"
+tries=0; until [ "$(ask 0 $ON_WIFI) $(ask 0 $ON_CELL)" = "$WIFI $CELL" ]; do tries=$((tries + 1)); [ "$tries" -lt 20 ] || break; sleep 0.25; done
+[ "$tries" -lt 20 ] && pass || fail "login, real kernel: setup: both networks' servers answer"
 [ "$V6" = 0 ] || assert_eq "login, real kernel: setup: over IPv6 too" "$WIFI $CELL" "$(ask 0 $ON_WIFI6) $(ask 0 $ON_CELL6)"
 [ "$V6" = 0 ] || rules60="$("$IP" -6 rule show)"
 
@@ -124,13 +124,13 @@ _n=0; until [ "$(ask 0 $ON_WIFI) $(ask 0 $ON_CELL)" = "$WIFI $CELL" ]; do _n=$((
 rules0="$("$IP" rule show)"; local0="$("$IP" route show table local)"
 for _b in "set login 999" "set login x" "list login 1" "set logins"; do
     # shellcheck disable=SC2086
-    "$AR" $_b >/dev/null 2>&1; assert_eq "approute '$_b': refused" 126 $?
+    "$APPROUTE" $_b >/dev/null 2>&1; assert_eq "approute '$_b': refused" 126 $?
 done
-"$AR" set 4 10300; "$AR" set login $LOGIN $LOGIN2
-assert_eq "approute: each kind lists its own" "10300 / $LOGIN $LOGIN2" "$("$AR" list 4) / $("$AR" list login | tr '\n' ' ' | sed 's/ $//')"
-"$AR" set 4
-assert_eq "approute: the apps' gone, the login app's left" "/$LOGIN $LOGIN2" "$("$AR" list 4)/$("$AR" list login | tr '\n' ' ' | sed 's/ $//')"
-"$AR" set login
+"$APPROUTE" set 4 10300; "$APPROUTE" set login $LOGIN $LOGIN2
+assert_eq "approute: each kind lists its own" "10300 / $LOGIN $LOGIN2" "$("$APPROUTE" list 4) / $("$APPROUTE" list login | tr '\n' ' ' | sed 's/ $//')"
+"$APPROUTE" set 4
+assert_eq "approute: the apps' gone, the login app's left" "/$LOGIN $LOGIN2" "$("$APPROUTE" list 4)/$("$APPROUTE" list login | tr '\n' ' ' | sed 's/ $//')"
+"$APPROUTE" set login
 assert_eq "approute: none: no rule left" "$rules0" "$("$IP" rule show)"
 assert_eq "approute: none: the address is gone" "$local0" "$("$IP" route show table local)"
 assert_eq "approute: none: the table is empty" "" "$("$IP" route show table 533754 2>/dev/null)"
@@ -143,10 +143,10 @@ if [ "$V6" = 1 ]; then
     ours6() { "$IP" -6 rule show | grep -c '^5336:'; }
     "$TMP/r7" set login6 $LOGIN
     assert_contains "approute: r7's rule is another one (the test works)" fe80::/10 "$("$IP" -6 rule show pref 5336)"
-    "$AR" set login6 $LOGIN
-    assert_eq "approute: r7's rule is replaced" "1 $LOGIN" "$(ours6) $("$AR" list login6)"
+    "$APPROUTE" set login6 $LOGIN
+    assert_eq "approute: r7's rule is replaced" "1 $LOGIN" "$(ours6) $("$APPROUTE" list login6)"
     assert_not_contains "approute: by one for every server" fe80 "$("$IP" -6 rule show pref 5336)"
-    "$AR" set login6; "$TMP/r7" set login6 $LOGIN; "$AR" set login6
+    "$APPROUTE" set login6; "$TMP/r7" set login6 $LOGIN; "$APPROUTE" set login6
     assert_eq "approute: r7's rule goes with ours" "$rules60" "$("$IP" -6 rule show)"
 fi
 
@@ -159,8 +159,8 @@ redirect_remove
 nat0="$("$IPT" -t nat -S)"; mangle0="$("$IPT" -t mangle -S)"
 
 # --- the login app, on whichever network it asks -------------------------------------
-P=com.google.android.captiveportallogin
-mkdir -p "$TMP/userde/0/$P" "$TMP/userde/10/$P"; chown $LOGIN "$TMP/userde/0/$P"; chown $LOGIN2 "$TMP/userde/10/$P"
+LOGIN_APP=com.google.android.captiveportallogin
+mkdir -p "$TMP/userde/0/$LOGIN_APP" "$TMP/userde/10/$LOGIN_APP"; chown $LOGIN "$TMP/userde/0/$LOGIN_APP"; chown $LOGIN2 "$TMP/userde/10/$LOGIN_APP"
 redirect_apply && pass || fail "redirect up, with the login app"
 for how in "" tcp own "own tcp" unconnected; do
     # shellcheck disable=SC2086
@@ -201,7 +201,7 @@ assert_not_contains "no interface shows the address" 203.0.113. "$("$IP" addr sh
 # The last packets of a connection have no socket: they must get there too,
 # or the server keeps it open. States: 0A listens, 06 has ended.
 open_at_wifi() { "$NSENTER" -t "$wifi" -n cat /proc/net/tcp | awk 'NR > 1 && $4 != "0A" && $4 != "06"' | grep .; }
-_n=0; while open_at_wifi >/dev/null && [ "$_n" -lt 8 ]; do _n=$((_n + 1)); sleep 0.25; done
+tries=0; while open_at_wifi >/dev/null && [ "$tries" -lt 8 ]; do tries=$((tries + 1)); sleep 0.25; done
 assert_eq "tcp: no connection left open at the Wi-Fi's server" "" "$(open_at_wifi)"
 
 # --- nobody else gets past Unbound this way --------------------------------------------
@@ -209,7 +209,7 @@ assert_eq "an app that takes the address: Unbound" $OURS "$(ask $OTHER $ON_WIFI 
 assert_eq "the same over tcp" $OURS "$(ask $OTHER $ON_WIFI own tcp from=$LOGIN_SRC)"
 
 # --- also chosen as an app without blocking: still past Unbound --------------------------
-echo $P > "$APPS"; apps_sync
+echo $LOGIN_APP > "$APPS"; apps_sync
 assert_eq "chosen for Apps without blocking too" $WIFI "$(ask $LOGIN $ON_WIFI)"
 : > "$APPS"; apps_sync
 assert_eq "and taken back" $WIFI "$(ask $LOGIN $ON_WIFI)"
@@ -222,15 +222,15 @@ lost() {
 }
 "$IPT" -t mangle -F UNBOUND_LOGIN; lost "the marking rules emptied"
 "$IPT" -t mangle -D OUTPUT -j UNBOUND_LOGIN; lost "their jump gone"
-"$AR" set login; lost "the routing rules gone"
+"$APPROUTE" set login; lost "the routing rules gone"
 "$IPT" -t nat -F UNBOUND_LOGIN; login_sync
 assert_eq "the address rules emptied: put back" $WIFI "$(ask $LOGIN $ON_WIFI)"
-_c="$("$IPT" -t mangle -S; "$IPT" -t nat -S)"
+rules_before="$("$IPT" -t mangle -S; "$IPT" -t nat -S)"
 login_sync; redirect_apply
-assert_eq "applied again: the same rules, once each" "$(echo "$_c" | sort)" "$({ "$IPT" -t mangle -S; "$IPT" -t nat -S; } | sort)"
+assert_eq "applied again: the same rules, once each" "$(echo "$rules_before" | sort)" "$({ "$IPT" -t mangle -S; "$IPT" -t nat -S; } | sort)"
 
 # --- Unbound down, the redirect kept (falling back off) ----------------------------------
-kill "$ub"; wait "$ub" 2>/dev/null
+kill "$unbound_pid"; wait "$unbound_pid" 2>/dev/null
 assert_eq "Unbound down: the login app still asks the Wi-Fi's server" $WIFI "$(ask $LOGIN $ON_WIFI)"
 assert_contains "Unbound down: another app gets nothing" ERR "$(ask $OTHER $ON_WIFI)"
 

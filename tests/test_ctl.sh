@@ -6,47 +6,47 @@
 # --- setup ---------------------------------------------------------------------
 assert_ok "setup" ctl setup
 for f in unbound.conf control.conf custom.conf runtime.conf blocklist.conf var/root.key lists/sources.list lists/allow.list; do
-    [ -f "$D/$f" ] && pass || fail "setup created $f"
+    [ -f "$DATA/$f" ] && pass || fail "setup created $f"
 done
-assert_contains "runtime has ::1" "interface: ::1@5335" "$(cat "$D/runtime.conf")"
+assert_contains "runtime has ::1" "interface: ::1@5335" "$(cat "$DATA/runtime.conf")"
 # Hotspot devices' port, with the lists alone; the phone's own also has the
 # zones for encrypted DNS servers (view "phone"). By port, as either may be
 # asked from any address: no line that allows every address, which would win.
-_r="$(cat "$D/runtime.conf")"
+runtime="$(cat "$DATA/runtime.conf")"
 for _l in "interface: 127.0.0.1@5339" "interface: ::1@5339" \
         "interface-action: 127.0.0.1@5335 allow" "interface-view: 127.0.0.1@5335 phone" \
         "interface-action: ::1@5335 allow" "interface-view: ::1@5335 phone" \
         "interface-action: 127.0.0.1@5339 allow" "interface-action: ::1@5339 allow" \
         "access-control: 127.0.0.0/8 allow" "access-control-view: 127.0.0.0/8 phone"; do
-    grep -qxF "    $_l" "$D/runtime.conf" && pass || fail "runtime: $_l"
+    grep -qxF "    $_l" "$DATA/runtime.conf" && pass || fail "runtime: $_l"
 done
-assert_not_contains "runtime: no view on the hotspot's port" "@5339 phone" "$_r"
-grep -Eq '^ *access-control: .*/0 ' "$D/runtime.conf" "$D/unbound.conf" && fail "config: no line for every address" || pass
-grep -qxF '    name: "phone"' "$D/options.conf" && pass || fail "options: the phone's view"
+assert_not_contains "runtime: no view on the hotspot's port" "@5339 phone" "$runtime"
+grep -Eq '^ *access-control: .*/0 ' "$DATA/runtime.conf" "$DATA/unbound.conf" && fail "config: no line for every address" || pass
+grep -qxF '    name: "phone"' "$DATA/options.conf" && pass || fail "options: the phone's view"
 for _a in 127.53.53.7/32 ::1/128; do
     for _l in "access-control: $_a allow" "access-control-view: $_a apps"; do
-        grep -qxF "    $_l" "$D/runtime.conf" && pass || fail "runtime: $_l"
+        grep -qxF "    $_l" "$DATA/runtime.conf" && pass || fail "runtime: $_l"
     done
 done
 : > "$TMP/if_inet6"
 ctl setup
-assert_not_contains "no ::1 without loopback v6" ": ::1@" "$(cat "$D/runtime.conf")"
+assert_not_contains "no ::1 without loopback v6" ": ::1@" "$(cat "$DATA/runtime.conf")"
 printf '00000000000000000000000000000001 01 80 10 80       lo\n' > "$TMP/if_inet6"
 # Unbound's config files are replaced whole, never rewritten in place: a
 # start, or a list update's reload, never reads one half-written.
-_i1="$(stat -c %i "$D/unbound.conf")"; _i2="$(stat -c %i "$D/runtime.conf")"
+_i1="$(stat -c %i "$DATA/unbound.conf")"; _i2="$(stat -c %i "$DATA/runtime.conf")"
 ctl setup
-[ "$(stat -c %i "$D/unbound.conf")" != "$_i1" ] && pass || fail "unbound.conf replaced whole"
-[ "$(stat -c %i "$D/runtime.conf")" != "$_i2" ] && pass || fail "runtime.conf replaced whole"
+[ "$(stat -c %i "$DATA/unbound.conf")" != "$_i1" ] && pass || fail "unbound.conf replaced whole"
+[ "$(stat -c %i "$DATA/runtime.conf")" != "$_i2" ] && pass || fail "runtime.conf replaced whole"
 assert_eq "config files Unbound's to read" "640 3003 640 3003" \
-    "$(stat -c '%a %g' "$D/unbound.conf" "$D/runtime.conf" | tr '\n' ' ' | sed 's/ $//')"
-ls "$D"/*.tmp.* >/dev/null 2>&1 && fail "config files: nothing left over" || pass
-echo "# my settings" >> "$D/custom.conf"
+    "$(stat -c '%a %g' "$DATA/unbound.conf" "$DATA/runtime.conf" | tr '\n' ' ' | sed 's/ $//')"
+ls "$DATA"/*.tmp.* >/dev/null 2>&1 && fail "config files: nothing left over" || pass
+echo "# my settings" >> "$DATA/custom.conf"
 ctl setup
-assert_contains "custom.conf preserved" "# my settings" "$(cat "$D/custom.conf")"
+assert_contains "custom.conf preserved" "# my settings" "$(cat "$DATA/custom.conf")"
 
 # --- input validation ----------------------------------------------------------
-before="$(cat "$D/lists/sources.list")"
+before="$(cat "$DATA/lists/sources.list")"
 for bad in "https://x.com/a'; rm -rf /" 'https://x.com/$(id)' 'https://x.com/`id`' \
            "http://plain.example.com/list.txt" "https://x.com/a b" "ftp://x.com/l" \
            "https://x.com/a
@@ -55,12 +55,12 @@ https://evil.com/" "" "javascript:alert(1)"; do
 done
 assert_fails "reject name with quote" ctl list-add "https://x.com/l.txt" "bad'name"
 assert_fails "reject name with \$()" ctl list-add "https://x.com/l.txt" 'a$(id)'
-assert_eq "sources untouched" "$before" "$(cat "$D/lists/sources.list")"
+assert_eq "sources untouched" "$before" "$(cat "$DATA/lists/sources.list")"
 for bad in "a.com;reboot" "a.com'" '$(id).com' "nodot" "a..com" "-a.com" "a.com
 b.com"; do
     assert_fails "reject domain: $bad" ctl allow-add "$bad"
 done
-assert_eq "allowlist untouched" "" "$(cat "$D/lists/allow.list")"
+assert_eq "allowlist untouched" "" "$(cat "$DATA/lists/allow.list")"
 assert_fails "reject bad id" ctl list-remove "../../etc"
 assert_fails "reject refresh 0" ctl set refresh_hours 0
 assert_fails "reject refresh 1000" ctl set refresh_hours 1000
@@ -74,18 +74,18 @@ id1="$(ctl list-add "https://lists.example/hosts.txt" "Test hosts")"
 id2="$(ctl list-add "https://lists.example/abp.txt")"
 assert_eq "id format" "1" "$(printf '%s' "$id1" | grep -Ec '^[0-9a-f]{12}$')"
 assert_fails "duplicate list rejected" ctl list-add "https://lists.example/hosts.txt"
-assert_contains "default name from host" "lists.example" "$(cat "$D/lists/sources.list")"
+assert_contains "default name from host" "lists.example" "$(cat "$DATA/lists/sources.list")"
 
 assert_ok "update-lists" ctl update-lists
 assert_contains "curl runs unprivileged (nobody, inet group)" \
     "dropexec run 9999 9999 3003 $MOD/bin/curl -q " "$(grep "^dropexec run" "$STUB_STATE/calls.log")"
 assert_contains "curl gets the CA bundle on fd 3" "--cacert /proc/self/fd/3" "$(grep "^dropexec run" "$STUB_STATE/calls.log")"
-conf="$(cat "$D/blocklist.conf")"
+conf="$(cat "$DATA/blocklist.conf")"
 assert_contains "blocks hosts entry" 'local-zone: "ads.example.com." always_nxdomain' "$conf"
 assert_contains "blocks abp entry" 'local-zone: "example.org." always_nxdomain' "$conf"
 assert_contains "list exception allowed" 'local-zone: "safe.example.org." transparent' "$conf"
 assert_not_contains "covered subdomain pruned" "cdn.ok.example.org" "$conf"
-assert_eq "blocked count" "3" "$(cat "$D/blocklist.count")"
+assert_eq "blocked count" "3" "$(cat "$DATA/blocklist.count")"
 
 json="$(ctl lists)"
 assert_json "lists json" "$json"
@@ -100,20 +100,20 @@ assert_eq "update left the app's cgroups (acct)" "1" "$(grep -c . "$TMP/cg/acct/
 # not an update in progress.
 /bin/sleep 30 & _other=$!   # a path, so not BusyBox's applet inside this test_ctl.sh shell
 wait_for 10 eval '! tr "\0" " " < "/proc/$_other/cmdline" | grep -q ctl.sh'    # it runs under its own name
-mkdir -p "$D/run/update.lock"; echo "$_other" > "$D/run/update.lock/pid"
+mkdir -p "$DATA/run/update.lock"; echo "$_other" > "$DATA/run/update.lock/pid"
 assert_contains "stale lock: not updating" '"updating":false' "$(ctl status)"
 assert_ok "stale lock taken over" ctl update-lists
 kill "$_other" 2>/dev/null; wait "$_other" 2>/dev/null
 # A lock held by a live ctl.sh is respected.
-sh -c 'mkdir -p "$1/run/update.lock"; echo $$ > "$1/run/update.lock/pid"; sleep 30; :' ctl.sh "$D" & _holder=$!
-for _i in 1 2 3 4 5; do [ -f "$D/run/update.lock/pid" ] && break; sleep 1; done
+sh -c 'mkdir -p "$1/run/update.lock"; echo $$ > "$1/run/update.lock/pid"; sleep 30; :' ctl.sh "$DATA" & _holder=$!
+for _i in 1 2 3 4 5; do [ -f "$DATA/run/update.lock/pid" ] && break; sleep 1; done
 assert_contains "live lock: updating" '"updating":true' "$(ctl status)"
-kill "$_holder" 2>/dev/null; wait "$_holder" 2>/dev/null; rm -rf "$D/run/update.lock"
+kill "$_holder" 2>/dev/null; wait "$_holder" 2>/dev/null; rm -rf "$DATA/run/update.lock"
 
 # A failing download keeps the last good copy and records the error.
 touch "$STUB_STATE/curl.fail"
 assert_fails "update with failing download" ctl update-lists --force
-assert_eq "blocklist kept after failure" "$conf" "$(cat "$D/blocklist.conf")"
+assert_eq "blocklist kept after failure" "$conf" "$(cat "$DATA/blocklist.conf")"
 json="$(ctl lists)"
 assert_contains "error recorded" '"status":"error"' "$json"
 assert_contains "error message" "404" "$json"
@@ -140,50 +140,50 @@ assert_contains "size limit: its words" "stopped: the download grew too big" "$(
 rm -f "$STUB_STATE/curl.exit"
 
 assert_ok "allow-add" ctl allow-add Track.Example.com
-assert_not_contains "allowlisted name unblocked" '"track.example.com."' "$(cat "$D/blocklist.conf")"
-assert_eq "allowlist stored normalised" "track.example.com" "$(cat "$D/lists/allow.list")"
+assert_not_contains "allowlisted name unblocked" '"track.example.com."' "$(cat "$DATA/blocklist.conf")"
+assert_eq "allowlist stored normalised" "track.example.com" "$(cat "$DATA/lists/allow.list")"
 assert_ok "allow-remove" ctl allow-remove track.example.com
-assert_contains "block back after allow-remove" '"track.example.com."' "$(cat "$D/blocklist.conf")"
+assert_contains "block back after allow-remove" '"track.example.com."' "$(cat "$DATA/blocklist.conf")"
 
 assert_ok "disable list" ctl list-enable "$id2" 0
-assert_not_contains "disabled list not applied" '"example.org."' "$(cat "$D/blocklist.conf")"
+assert_not_contains "disabled list not applied" '"example.org."' "$(cat "$DATA/blocklist.conf")"
 assert_ok "enable list" ctl list-enable "$id2" 1
 assert_ok "remove list" ctl list-remove "$id1"
-assert_not_contains "removed list gone" "ads.example.com" "$(cat "$D/blocklist.conf")"
+assert_not_contains "removed list gone" "ads.example.com" "$(cat "$DATA/blocklist.conf")"
 
 # Own blocklist: domain + subdomains, "*." accepted, patterns rejected.
 assert_ok "block-add wildcard form" ctl block-add "*.Own-Block.Example.net"
-assert_eq "own block stored normalised" "own-block.example.net" "$(cat "$D/lists/block.list")"
-assert_contains "own block applied" 'local-zone: "own-block.example.net." always_nxdomain' "$(cat "$D/blocklist.conf")"
+assert_eq "own block stored normalised" "own-block.example.net" "$(cat "$DATA/lists/block.list")"
+assert_contains "own block applied" 'local-zone: "own-block.example.net." always_nxdomain' "$(cat "$DATA/blocklist.conf")"
 assert_contains "own block in lists json" '"block":["own-block.example.net"]' "$(ctl lists)"
 for bad in "ads*.example.com" "*tracker*" "a.com;reboot" '$(id).com' "nodot" "*." "a.com
 b.com"; do
     assert_fails "reject own block: $bad" ctl block-add "$bad"
 done
-assert_eq "own blocklist untouched by bad input" "own-block.example.net" "$(cat "$D/lists/block.list")"
+assert_eq "own blocklist untouched by bad input" "own-block.example.net" "$(cat "$DATA/lists/block.list")"
 # Allowlist on the same name wins; own block under an allowed parent wins.
 ctl allow-add own-block.example.net >/dev/null
-assert_not_contains "exact tie goes to the allowlist" '"own-block.example.net." always' "$(cat "$D/blocklist.conf")"
+assert_not_contains "exact tie goes to the allowlist" '"own-block.example.net." always' "$(cat "$DATA/blocklist.conf")"
 ctl allow-remove own-block.example.net >/dev/null
 ctl allow-add example.org >/dev/null
 ctl block-add ads.example.org >/dev/null
-assert_contains "own block beats allowed parent" '"ads.example.org." always_nxdomain' "$(cat "$D/blocklist.conf")"
+assert_contains "own block beats allowed parent" '"ads.example.org." always_nxdomain' "$(cat "$DATA/blocklist.conf")"
 ctl allow-remove example.org >/dev/null
 # A downloaded list's exception (@@||safe.example.org^) never undoes your
 # own block of that name.
-assert_contains "list exception applies" '"safe.example.org." transparent' "$(cat "$D/blocklist.conf")"
+assert_contains "list exception applies" '"safe.example.org." transparent' "$(cat "$DATA/blocklist.conf")"
 ctl block-add safe.example.org >/dev/null
-assert_not_contains "own block beats a list exception" '"safe.example.org." transparent' "$(cat "$D/blocklist.conf")"
+assert_not_contains "own block beats a list exception" '"safe.example.org." transparent' "$(cat "$DATA/blocklist.conf")"
 ctl block-remove safe.example.org >/dev/null
-assert_contains "list exception back after block-remove" '"safe.example.org." transparent' "$(cat "$D/blocklist.conf")"
+assert_contains "list exception back after block-remove" '"safe.example.org." transparent' "$(cat "$DATA/blocklist.conf")"
 assert_ok "block-remove" ctl block-remove own-block.example.net
-assert_eq "own block removed" "ads.example.org" "$(cat "$D/lists/block.list")"
+assert_eq "own block removed" "ads.example.org" "$(cat "$DATA/lists/block.list")"
 ctl block-remove ads.example.org >/dev/null
 
-mkdir -p "$D/lists/local"
-printf 'local-block.example\n' > "$D/lists/local/mine.txt"
+mkdir -p "$DATA/lists/local"
+printf 'local-block.example\n' > "$DATA/lists/local/mine.txt"
 ctl rebuild
-assert_contains "local file applied" '"local-block.example."' "$(cat "$D/blocklist.conf")"
+assert_contains "local file applied" '"local-block.example."' "$(cat "$DATA/blocklist.conf")"
 assert_contains "local file in json" '"file":"mine.txt","count":1' "$(ctl lists)"
 
 # --- status in the module list: writing module.prop --------------------------------
@@ -289,9 +289,9 @@ rm -f "$STUB_STATE/transport" "$STUB_STATE/domains"
 # net_key: a fingerprint of the phone's addresses, from shell builtins only.
 # shellcheck disable=SC2154  # address_key is set by net_key (localnames.sh)
 nk() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/localnames.sh"; net_key; echo "$address_key" ); }
-k1="$(nk)"; m="$(wc -l < "$STUB_STATE/calls.log")"
+k1="$(nk)"; mark="$(wc -l < "$STUB_STATE/calls.log")"
 assert_eq "net_key: same files, same key" "$k1" "$(nk)"
-assert_eq "net_key: no dumpsys call" "" "$(tail -n "+$((m + 1))" "$STUB_STATE/calls.log")"
+assert_eq "net_key: no dumpsys call" "" "$(tail -n "+$((mark + 1))" "$STUB_STATE/calls.log")"
 [ -n "$k1" ] && pass || fail "net_key: not empty"
 cp "$TMP/fib_trie" "$TMP/fib_trie.keep"
 sed 's/192.168.1.23/192.168.1.24/' "$TMP/fib_trie.keep" > "$TMP/fib_trie"
@@ -339,8 +339,8 @@ up_net upstream_restore && fail "restore without Unbound" || pass
 # with the settings' (a forward or stub zone for ".", domain-insecure ".",
 # val-permissive-mode): then the switch back is a reload instead.
 # Comments, quoted text, other names and a refused custom.conf do not count.
-cp "$D/custom.conf" "$TMP/custom.keep"
-csr() { cat > "$D/custom.conf"; up_net custom_sets_root && echo yes || echo no; }
+cp "$DATA/custom.conf" "$TMP/custom.keep"
+csr() { cat > "$DATA/custom.conf"; up_net custom_sets_root && echo yes || echo no; }
 assert_eq "custom root: nothing for the root" no "$(csr <<'EOF'
 server:
     private-address: 10.0.0.0/8
@@ -415,13 +415,13 @@ forward-zone:
     forward-addr: 192.0.2.2
 EOF
 )"
-rm -f "$D/custom.conf"
+rm -f "$DATA/custom.conf"
 assert_eq "custom root: no custom.conf" no "$(up_net custom_sets_root && echo yes || echo no)"
 # The zones custom.conf sets up itself, which the local names leave alone:
 # forward and stub zones by name, local-zone and domain-insecure; lowercase,
 # with one final dot. Comments, quoted text inside other values, other
 # clauses' names (auth-zone) and a refused custom.conf do not count.
-cz() { cat > "$D/custom.conf"; up_net custom_zones; }
+cz() { cat > "$DATA/custom.conf"; up_net custom_zones; }
 assert_eq "custom zones: each kind, any case, quoted or not" " lan. home.arpa. 10.in-addr.arpa. internal. corp.example." "$(cz <<'EOF'
 forward-zone:
     name: "Lan."
@@ -459,9 +459,9 @@ forward-zone:
     forward-addr: 192.168.1.1
 EOF
 )"
-rm -f "$D/custom.conf"
+rm -f "$DATA/custom.conf"
 assert_eq "custom zones: no custom.conf" "" "$(up_net custom_zones)"
-cp "$TMP/custom.keep" "$D/custom.conf"
+cp "$TMP/custom.keep" "$DATA/custom.conf"
 
 # --- daemon: start, redirect, private DNS ----------------------------------------
 sh "$MOD/ctl.sh" daemon >/dev/null 2>"$TMP/supervisor.err" &
@@ -484,17 +484,17 @@ done
 # NAT64 discovery (ipv4only.arpa) goes to the network's DNS64, ahead of the redirect.
 # Only as the question name: right after the DNS header.
 for fam in iptables ip6tables; do
-    if [ "$fam" = iptables ]; then at=40; else at=60; fi
-    nat64_rule="-p udp --dport 53 -m string --algo bm --icase --from $at --to $((at + 15)) --hex-string |08|ipv4only|04|arpa|00| -m string --algo bm --icase --from $((at + 1)) --to 65535 ! --hex-string |08|ipv4only|04|arpa|00| -j RETURN"
-    r="$(nat $fam UNBOUND_DNS)"
-    assert_contains "$fam: NAT64 discovery bypass" "$nat64_rule" "$r"
-    first_redirect="$(echo "$r" | grep -n REDIRECT | head -n 1 | cut -d: -f1)"
-    bypass_line="$(echo "$r" | grep -n ipv4only | cut -d: -f1)"
+    if [ "$fam" = iptables ]; then header_end=40; else header_end=60; fi
+    nat64_rule="-p udp --dport 53 -m string --algo bm --icase --from $header_end --to $((header_end + 15)) --hex-string |08|ipv4only|04|arpa|00| -m string --algo bm --icase --from $((header_end + 1)) --to 65535 ! --hex-string |08|ipv4only|04|arpa|00| -j RETURN"
+    chain="$(nat $fam UNBOUND_DNS)"
+    assert_contains "$fam: NAT64 discovery bypass" "$nat64_rule" "$chain"
+    first_redirect="$(echo "$chain" | grep -n REDIRECT | head -n 1 | cut -d: -f1)"
+    bypass_line="$(echo "$chain" | grep -n ipv4only | cut -d: -f1)"
     [ -n "$bypass_line" ] && [ "$bypass_line" -lt "$first_redirect" ] && pass || fail "$fam: bypass must come before REDIRECT"
 done
 pd_off() { [ "$(cat "$STUB_STATE/settings/private_dns_mode")" = off ]; }
 wait_for 5 pd_off && pass || fail "private dns turned off"
-assert_eq "private dns saved" "hostname" "$(sed -n 's/^PRIVATE_DNS_SAVED=//p' "$D/settings.conf")"
+assert_eq "private dns saved" "hostname" "$(sed -n 's/^PRIVATE_DNS_SAVED=//p' "$DATA/settings.conf")"
 
 json="$(ctl status)"
 assert_json "status json" "$json"
@@ -539,13 +539,13 @@ assert_contains "cache empty after clearing" '"cache_answers":0,' "$json"
 assert_contains "cache size back to the empty size" "\"cache_bytes\":$(( 2 * 66104 ))," "$json"
 assert_contains "queries kept across clearing" '"queries":7' "$json"
 assert_contains "cleared with a plain reload" "unbound-control reload" "$(grep -x 'unbound-control reload' "$STUB_STATE/calls.log")"
-assert_contains "clearing logged" "cache: cleared" "$(cat "$D/log/module.log")"
+assert_contains "clearing logged" "cache: cleared" "$(cat "$DATA/log/module.log")"
 _g1="$(grep -c '^unbound-control get_option' "$STUB_STATE/calls.log")"
 ctl status >/dev/null
 assert_eq "cache limit not asked for again" "$_g1" "$(grep -c '^unbound-control get_option' "$STUB_STATE/calls.log")"
 
 # Unbound dies -> redirect removed, Unbound restarted, redirect back.
-log_mark="$(wc -l < "$D/log/module.log")"
+log_mark="$(wc -l < "$DATA/log/module.log")"
 kill "$(cat "$STUB_STATE/unbound.pid")"
 wait_for 10 new_log_has "redirect: removed because Unbound is not running" \
     && pass || fail "redirect removed when unbound died"
@@ -556,13 +556,13 @@ wait_for 15 jump_present && pass || fail "redirect back after restart"
 # Unbound then exits. The previous blocklist goes back and Unbound is
 # started with it before the command returns.
 wait_for 10 jump_present
-good_conf="$(cat "$D/blocklist.conf")"; good_count="$(cat "$D/blocklist.count")"
+good_conf="$(cat "$DATA/blocklist.conf")"; good_count="$(cat "$DATA/blocklist.count")"
 old_pid="$(cat "$STUB_STATE/unbound.pid")"
-log_mark="$(wc -l < "$D/log/module.log")"
+log_mark="$(wc -l < "$DATA/log/module.log")"
 out="$(ctl block-add too-big.example 2>&1)" && fail "unloadable blocklist reported as applied" || pass
 assert_contains "error says the previous one is in use" "previous one" "$out"
-assert_eq "previous blocklist back" "$good_conf" "$(cat "$D/blocklist.conf")"
-assert_eq "previous count back" "$good_count" "$(cat "$D/blocklist.count")"
+assert_eq "previous blocklist back" "$good_conf" "$(cat "$DATA/blocklist.conf")"
+assert_eq "previous count back" "$good_count" "$(cat "$DATA/blocklist.count")"
 [ -f "$STUB_STATE/unbound.pid" ] && [ "$(cat "$STUB_STATE/unbound.pid")" != "$old_pid" ] \
     && ctl status | grep -q '"running":true' && jump_present \
     && pass || fail "Unbound and the redirect back with the previous blocklist"
@@ -580,7 +580,7 @@ wait_desc 5 "$RUNNING · $(blocked_now) · Last list update failed" "module list
 # the reload is no failed load: nothing is rolled back.
 touch "$STUB_STATE/restart-on-reload"
 assert_ok "restart during the reload" ctl block-add restarted.example
-assert_contains "new blocklist kept across that restart" '"restarted.example."' "$(cat "$D/blocklist.conf")"
+assert_contains "new blocklist kept across that restart" '"restarted.example."' "$(cat "$DATA/blocklist.conf")"
 assert_contains "no report for that restart" '"blocklist_error":""' "$(ctl status)"
 wait_for 10 jump_present && pass || fail "redirect back after that restart"
 ctl block-remove restarted.example >/dev/null
@@ -593,18 +593,18 @@ assert_fails "update whose blocklist cannot load" ctl update-lists
 json="$(ctl status)"
 assert_contains "its downloads count as fine" '"last_update_ok":true' "$json"
 assert_contains "update rollback reported" '"blocklist_error":"Unbound could not load the new blocklist' "$json"
-assert_not_contains "previous blocklist kept after the update" '"too-big.example."' "$(cat "$D/blocklist.conf")"
+assert_not_contains "previous blocklist kept after the update" '"too-big.example."' "$(cat "$DATA/blocklist.conf")"
 wait_for 10 jump_present && pass || fail "redirect back after the update's rollback"
 ctl list-remove "$idb" >/dev/null
 assert_contains "report gone after removing the list" '"blocklist_error":""' "$(ctl status)"
 # An update with no lists added (your own blocklist only) reloads like any.
-mv "$D/lists/sources.list" "$TMP/sources.keep"; : > "$D/lists/sources.list"
-_m="$(wc -l < "$STUB_STATE/calls.log")"
+mv "$DATA/lists/sources.list" "$TMP/sources.keep"; : > "$DATA/lists/sources.list"
+mark="$(wc -l < "$STUB_STATE/calls.log")"
 assert_ok "update with no lists added" ctl update-lists
 assert_eq "it reloads keeping the cache" "unbound-control reload_keep_cache" \
-    "$(tail -n +"$((_m + 1))" "$STUB_STATE/calls.log" | grep '^unbound-control reload')"
+    "$(tail -n +"$((mark + 1))" "$STUB_STATE/calls.log" | grep '^unbound-control reload')"
 assert_contains "no report for it" '"blocklist_error":""' "$(ctl status)"
-mv -f "$TMP/sources.keep" "$D/lists/sources.list"
+mv -f "$TMP/sources.keep" "$DATA/lists/sources.list"
 ctl rebuild >/dev/null      # the blocklist with those lists again, for what follows
 
 # User turns the redirect off and on.
@@ -618,16 +618,16 @@ wait_desc 5 "$RUNNING · $(blocked_now)" "module list: running after redirect on
 # change, so it is "off" and the rules are gone when it comes.
 echo 3 > "$STUB_STATE/iptables.slowjump"
 iptables -w -t nat -D OUTPUT -j UNBOUND_DNS
-_mk="$(wc -l < "$STUB_STATE/calls.log")"
+before_redirect_off="$(wc -l < "$STUB_STATE/calls.log")"
 wake
-wait_for 5 eval 'tail -n "+$((_mk + 1))" "$STUB_STATE/calls.log" | grep -qx "iptables -w -t nat -I OUTPUT -j UNBOUND_DNS"' \
+wait_for 5 eval 'tail -n "+$((before_redirect_off + 1))" "$STUB_STATE/calls.log" | grep -qx "iptables -w -t nat -I OUTPUT -j UNBOUND_DNS"' \
     || fail "redirect off during a repair: the supervisor began putting the jump back"
-_r="$(ctl redirect off)"
+said="$(ctl redirect off)"
 # Taken out again by a pass after the repair, before the answer.
 _gone=0
-tail -n "+$((_mk + 1))" "$STUB_STATE/calls.log" | grep -qx "iptables -w -t nat -D OUTPUT -j UNBOUND_DNS" && jump_absent && _gone=1
+tail -n "+$((before_redirect_off + 1))" "$STUB_STATE/calls.log" | grep -qx "iptables -w -t nat -D OUTPUT -j UNBOUND_DNS" && jump_absent && _gone=1
 rm -f "$STUB_STATE/iptables.slowjump"
-assert_eq "redirect off during a repair: says off" "redirect: off" "$_r"
+assert_eq "redirect off during a repair: says off" "redirect: off" "$said"
 assert_eq "redirect off during a repair: the repaired jump removed before it answers" 1 "$_gone"
 wait_for 5 jump_absent && pass || fail "redirect off during a repair: rules gone"
 assert_eq "redirect on after the repair" "redirect: on" "$(ctl redirect on)"
@@ -638,16 +638,16 @@ assert_eq "module list: stopped" "[Stopped · Apps use the network's DNS] $BASE"
 [ -f "$STUB_STATE/unbound.pid" ] && fail "unbound still running after stop" || pass
 # Files it reads where they may be gone (a process that ended, a part not
 # set up) put no shell error on its stderr.
-_se="$(grep -E "can.t open|cannot open|open: No such" "$TMP/supervisor.err")"
-[ -z "$_se" ] && pass || fail "supervisor: no shell errors on its stderr: $_se"
+not_opened="$(grep -E "can.t open|cannot open|open: No such" "$TMP/supervisor.err")"
+[ -z "$not_opened" ] && pass || fail "supervisor: no shell errors on its stderr: $not_opened"
 
 # --- daemon: broken config never redirects ---------------------------------------
-echo BROKEN >> "$D/custom.conf"
+echo BROKEN >> "$DATA/custom.conf"
 : > "$STUB_STATE/calls.log"
-bl_before="$(cat "$D/blocklist.conf")"
-log_mark="$(wc -l < "$D/log/module.log")"
+bl_before="$(cat "$DATA/blocklist.conf")"
+log_mark="$(wc -l < "$DATA/log/module.log")"
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
-wait_for 10 grep -q "unbound: failed to start" "$D/log/module.log" && pass || fail "start failure logged"
+wait_for 10 grep -q "unbound: failed to start" "$DATA/log/module.log" && pass || fail "start failure logged"
 wait_desc 5 "⚠ Not running · Unbound does not start, so apps use the network's DNS" "module list: not running"
 sleep 2; passes 1
 jump_absent && pass || fail "no redirect while unbound cannot start"
@@ -666,15 +666,15 @@ assert_eq "start error stays visible during retries" "0" "$missing"
 # again at every retry.
 wait_for 30 new_log_has 'trying without one' || fail "tried without a blocklist"
 assert_eq "tried without a blocklist after three failed starts" 3 \
-    "$(sed -n "$((log_mark + 1)),\$p" "$D/log/module.log" | sed '/trying without one/q' | grep -c 'unbound: failed to start')"
+    "$(sed -n "$((log_mark + 1)),\$p" "$DATA/log/module.log" | sed '/trying without one/q' | grep -c 'unbound: failed to start')"
 wait_for 30 eval '[ "$(new_log_count "unbound: failed to start")" -ge 5 ]' || fail "retries go on"
-assert_eq "blocklist kept when it is not why" "$bl_before" "$(cat "$D/blocklist.conf")"
+assert_eq "blocklist kept when it is not why" "$bl_before" "$(cat "$DATA/blocklist.conf")"
 assert_eq "tried without a blocklist once" "1" "$(new_log_count 'trying without one')"
 assert_contains "no blocklist report then" '"blocklist_error":""' "$(ctl status)"
 # Fixing the config and asking for a restart retries at once, not after
 # the back-off.
 sleep 6
-sed -i '/BROKEN/d' "$D/custom.conf"
+sed -i '/BROKEN/d' "$DATA/custom.conf"
 ctl restart >/dev/null
 wait_for 4 jump_present && pass || fail "restart retries immediately after a fix"
 ctl stop >/dev/null
@@ -684,43 +684,43 @@ ctl stop >/dev/null
 # blocklist it loaded instead.
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present
-good_conf="$(cat "$D/blocklist.conf")"; good_count="$(cat "$D/blocklist.count")"
+good_conf="$(cat "$DATA/blocklist.conf")"; good_count="$(cat "$DATA/blocklist.count")"
 ctl stop >/dev/null
 # A start that fails for a reason that passes (memory short for a moment
 # at boot, Unbound's port not free yet) is no reason to drop the blocklist
 # until the next list update: it is tried again.
-log_mark="$(wc -l < "$D/log/module.log")"
+log_mark="$(wc -l < "$DATA/log/module.log")"
 echo 1 > "$STUB_STATE/start-fails"
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 15 jump_present && pass || fail "up after a start that failed once"
-assert_eq "a start that failed once: blocklist kept" "$good_conf" "$(cat "$D/blocklist.conf")"
-assert_eq "a start that failed once: its count kept" "$good_count" "$(cat "$D/blocklist.count")"
+assert_eq "a start that failed once: blocklist kept" "$good_conf" "$(cat "$DATA/blocklist.conf")"
+assert_eq "a start that failed once: its count kept" "$good_count" "$(cat "$DATA/blocklist.count")"
 assert_eq "a start that failed once: not tried without one" 0 "$(new_log_count 'trying without one')"
 assert_contains "a start that failed once: no blocklist report" '"blocklist_error":""' "$(ctl status)"
 ctl stop >/dev/null
 # Nor for a new blocklist, written while Unbound was not running, after two.
 ctl block-add newer.example >/dev/null
-new_conf="$(cat "$D/blocklist.conf")"
-log_mark="$(wc -l < "$D/log/module.log")"
+new_conf="$(cat "$DATA/blocklist.conf")"
+log_mark="$(wc -l < "$DATA/log/module.log")"
 echo 2 > "$STUB_STATE/start-fails"
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 25 jump_present && pass || fail "up after two failed starts"
-assert_eq "two failed starts: the new blocklist kept" "$new_conf" "$(cat "$D/blocklist.conf")"
+assert_eq "two failed starts: the new blocklist kept" "$new_conf" "$(cat "$DATA/blocklist.conf")"
 assert_eq "two failed starts: not tried with the last one loaded" 0 "$(new_log_count 'trying the last one it loaded')"
 assert_contains "two failed starts: no blocklist report" '"blocklist_error":""' "$(ctl status)"
 rm -f "$STUB_STATE/start-fails"
 ctl block-remove newer.example >/dev/null
-assert_eq "blocklist as before" "$good_conf" "$(cat "$D/blocklist.conf")"
+assert_eq "blocklist as before" "$good_conf" "$(cat "$DATA/blocklist.conf")"
 ctl stop >/dev/null
 ctl block-add too-big.example >/dev/null        # Unbound is stopped: not loaded
-assert_contains "blocklist written while stopped" '"too-big.example."' "$(cat "$D/blocklist.conf")"
-log_mark="$(wc -l < "$D/log/module.log")"
+assert_contains "blocklist written while stopped" '"too-big.example."' "$(cat "$DATA/blocklist.conf")"
+log_mark="$(wc -l < "$DATA/log/module.log")"
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 30 jump_present && pass || fail "Unbound and the redirect up with the last blocklist it loaded"
 assert_eq "the last one loaded tried after three failed starts" 3 \
-    "$(sed -n "$((log_mark + 1)),\$p" "$D/log/module.log" | sed '/trying the last one it loaded/q' | grep -c 'unbound: failed to start')"
-assert_eq "last loaded blocklist in use" "$good_conf" "$(cat "$D/blocklist.conf")"
-assert_eq "last loaded count in use" "$good_count" "$(cat "$D/blocklist.count")"
+    "$(sed -n "$((log_mark + 1)),\$p" "$DATA/log/module.log" | sed '/trying the last one it loaded/q' | grep -c 'unbound: failed to start')"
+assert_eq "last loaded blocklist in use" "$good_conf" "$(cat "$DATA/blocklist.conf")"
+assert_eq "last loaded count in use" "$good_count" "$(cat "$DATA/blocklist.count")"
 assert_contains "start fallback reported" '"blocklist_error":"Unbound could not load the new blocklist' "$(ctl status)"
 wait_desc 5 "⚠ $RUNNING · $(blocked_now); the new blocklist did not load" "module list: started with the last blocklist it loaded"
 assert_ok "edit that loads" ctl block-remove too-big.example
@@ -732,71 +732,71 @@ ctl stop >/dev/null
 echo $((good_count - 1)) > "$STUB_STATE/max-zones"
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 30 jump_present && pass || fail "Unbound and the redirect up without a blocklist"
-assert_eq "runs without a blocklist" "0" "$(cat "$D/blocklist.count")"
-assert_eq "empty blocklist" "server:" "$(cat "$D/blocklist.conf")"
+assert_eq "runs without a blocklist" "0" "$(cat "$DATA/blocklist.count")"
+assert_eq "empty blocklist" "server:" "$(cat "$DATA/blocklist.conf")"
 assert_contains "running without one reported" '"blocklist_error":"Unbound could not start with the blocklist' "$(ctl status)"
 wait_desc 5 "⚠ $RUNNING · Not blocking: the blocklist did not load" "module list: running without a blocklist"
 rm -f "$STUB_STATE/max-zones"
 assert_ok "rebuild once it fits" ctl rebuild
-assert_eq "blocklist back" "$good_conf" "$(cat "$D/blocklist.conf")"
+assert_eq "blocklist back" "$good_conf" "$(cat "$DATA/blocklist.conf")"
 assert_contains "report gone after the rebuild" '"blocklist_error":""' "$(ctl status)"
 # A list edit while Unbound is still starting waits for it: no rollback.
 echo 3 > "$STUB_STATE/start-delay"
 ctl restart >/dev/null
-starting() { [ -f "$D/run/unbound.pid" ] && [ ! -f "$STUB_STATE/unbound.pid" ]; }
+starting() { [ -f "$DATA/run/unbound.pid" ] && [ ! -f "$STUB_STATE/unbound.pid" ]; }
 wait_for 5 starting && pass || fail "Unbound starting"
 assert_ok "edit while Unbound starts" ctl block-add starting.example
-assert_contains "edit kept" '"starting.example."' "$(cat "$D/blocklist.conf")"
+assert_contains "edit kept" '"starting.example."' "$(cat "$DATA/blocklist.conf")"
 assert_contains "no report for a start in progress" '"blocklist_error":""' "$(ctl status)"
 rm -f "$STUB_STATE/start-delay"
 ctl block-remove starting.example >/dev/null
 ctl stop >/dev/null
 # A fallback cut short (the phone shut down meanwhile) left the blocklist
 # it held aside: the next start puts it back first.
-full_conf="$(cat "$D/blocklist.conf")"
-ln -f "$D/blocklist.conf" "$D/run/blocklist.held"; cp "$D/blocklist.count" "$D/run/blocklist.held.count"
-printf 'server:\n' > "$D/blocklist.conf.x"; mv -f "$D/blocklist.conf.x" "$D/blocklist.conf"; echo 0 > "$D/blocklist.count"
+full_conf="$(cat "$DATA/blocklist.conf")"
+ln -f "$DATA/blocklist.conf" "$DATA/run/blocklist.held"; cp "$DATA/blocklist.count" "$DATA/run/blocklist.held.count"
+printf 'server:\n' > "$DATA/blocklist.conf.x"; mv -f "$DATA/blocklist.conf.x" "$DATA/blocklist.conf"; echo 0 > "$DATA/blocklist.count"
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present
-assert_eq "held blocklist back after a fallback cut short" "$full_conf" "$(cat "$D/blocklist.conf")"
-assert_eq "its count back too" "$good_count" "$(cat "$D/blocklist.count")"
-[ ! -e "$D/run/blocklist.held" ] && pass || fail "held name removed after putting it back"
+assert_eq "held blocklist back after a fallback cut short" "$full_conf" "$(cat "$DATA/blocklist.conf")"
+assert_eq "its count back too" "$good_count" "$(cat "$DATA/blocklist.count")"
+[ ! -e "$DATA/run/blocklist.held" ] && pass || fail "held name removed after putting it back"
 ctl stop >/dev/null
 # Cut short before the count was kept: blocklist.conf was not changed yet.
-printf 'server:\n' > "$D/run/blocklist.held"
+printf 'server:\n' > "$DATA/run/blocklist.held"
 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present
-assert_eq "held blocklist without its count not put back" "$full_conf" "$(cat "$D/blocklist.conf")"
-[ ! -e "$D/run/blocklist.held" ] && pass || fail "held name without a count removed"
+assert_eq "held blocklist without its count not put back" "$full_conf" "$(cat "$DATA/blocklist.conf")"
+[ ! -e "$DATA/run/blocklist.held" ] && pass || fail "held name without a count removed"
 ctl stop >/dev/null
 # A list update since writes a newer blocklist: the held one is dropped.
-printf 'server:\n' > "$D/run/blocklist.held"; echo 0 > "$D/run/blocklist.held.count"
+printf 'server:\n' > "$DATA/run/blocklist.held"; echo 0 > "$DATA/run/blocklist.held.count"
 ctl rebuild >/dev/null 2>&1
-[ ! -e "$D/run/blocklist.held" ] && [ ! -e "$D/run/blocklist.held.count" ] && pass \
+[ ! -e "$DATA/run/blocklist.held" ] && [ ! -e "$DATA/run/blocklist.held.count" ] && pass \
     || fail "a rebuild drops a held blocklist"
-assert_eq "rebuilt blocklist kept" "$full_conf" "$(cat "$D/blocklist.conf")"
+assert_eq "rebuilt blocklist kept" "$full_conf" "$(cat "$DATA/blocklist.conf")"
 
 # --- the test Unbound: does normal resolving work on this network? -----------------
 # A second Unbound on port 5336, without control or blocklist, stopped after
 # each check. The fake one answers the probe only while it runs.
 tu() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/daemon.sh"; . "$MOD/lib/fallback.sh"; "$@" ); }
 tu write_test_conf
-grep -q 'control\.conf\|blocklist\.conf' "$D/test.conf" && fail "test config: no control or blocklist" || pass
-grep -q 'include: ".*/test-runtime\.conf"' "$D/test.conf" && pass || fail "test config: its own interface"
-grep -q 'trust-anchor-file: ".*/test-root\.key"' "$D/test.conf" && ! grep -q 'auto-trust-anchor-file' "$D/test.conf" && pass || fail "test config: read-only anchor"
-grep -q '^    interface: 127\.0\.0\.1@5336$' "$D/test-runtime.conf" && pass || fail "test config: port 5336"
-grep -q '^    interface: ::1@5336$' "$D/test-runtime.conf" && pass || fail "test config: ::1 like the main one"
-grep -q 'access-control\|^view:\|interface-\|5339' "$D/test-runtime.conf" && fail "test config: no view, no port for hotspot devices" || pass
-assert_eq "test config: the main one's do-ip6" "$(grep 'do-ip6\|outgoing-interface' "$D/runtime.conf")" "$(grep 'do-ip6\|outgoing-interface' "$D/test-runtime.conf")"
-assert_eq "test config: anchor copied" "$(cat "$D/var/root.key")" "$(cat "$D/test-root.key")"
-assert_eq "test config: modes" "640 640 640" "$(stat -c %a "$D/test.conf" "$D/test-runtime.conf" "$D/test-root.key" | tr '\n' ' ' | sed 's/ $//')"
-grep -q 'custom\.conf' "$D/test.conf" && pass || fail "test config: custom.conf used, like the main one"
+grep -q 'control\.conf\|blocklist\.conf' "$DATA/test.conf" && fail "test config: no control or blocklist" || pass
+grep -q 'include: ".*/test-runtime\.conf"' "$DATA/test.conf" && pass || fail "test config: its own interface"
+grep -q 'trust-anchor-file: ".*/test-root\.key"' "$DATA/test.conf" && ! grep -q 'auto-trust-anchor-file' "$DATA/test.conf" && pass || fail "test config: read-only anchor"
+grep -q '^    interface: 127\.0\.0\.1@5336$' "$DATA/test-runtime.conf" && pass || fail "test config: port 5336"
+grep -q '^    interface: ::1@5336$' "$DATA/test-runtime.conf" && pass || fail "test config: ::1 like the main one"
+grep -q 'access-control\|^view:\|interface-\|5339' "$DATA/test-runtime.conf" && fail "test config: no view, no port for hotspot devices" || pass
+assert_eq "test config: the main one's do-ip6" "$(grep 'do-ip6\|outgoing-interface' "$DATA/runtime.conf")" "$(grep 'do-ip6\|outgoing-interface' "$DATA/test-runtime.conf")"
+assert_eq "test config: anchor copied" "$(cat "$DATA/var/root.key")" "$(cat "$DATA/test-root.key")"
+assert_eq "test config: modes" "640 640 640" "$(stat -c %a "$DATA/test.conf" "$DATA/test-runtime.conf" "$DATA/test-root.key" | tr '\n' ' ' | sed 's/ $//')"
+grep -q 'custom\.conf' "$DATA/test.conf" && pass || fail "test config: custom.conf used, like the main one"
 echo 3 > "$STUB_STATE/probe"
-_m="$(wc -l < "$STUB_STATE/calls.log")"
+mark="$(wc -l < "$STUB_STATE/calls.log")"
 tu test_unbound_check && pass || fail "test Unbound answers"
-tail -n "+$((_m + 1))" "$STUB_STATE/calls.log" | grep -q '^dropexec probe .* 5336 ' && pass || fail "asked on port 5336"
-tail -n "+$((_m + 1))" "$STUB_STATE/calls.log" | grep -q '^unbound-control flush_' && fail "nothing flushed for a fresh test Unbound" || pass
-[ ! -e "$D/run/test-unbound.pid" ] && ! test_ub && pass || fail "test Unbound stopped after the check"
+tail -n "+$((mark + 1))" "$STUB_STATE/calls.log" | grep -q '^dropexec probe .* 5336 ' && pass || fail "asked on port 5336"
+tail -n "+$((mark + 1))" "$STUB_STATE/calls.log" | grep -q '^unbound-control flush_' && fail "nothing flushed for a fresh test Unbound" || pass
+[ ! -e "$DATA/run/test-unbound.pid" ] && ! test_ub && pass || fail "test Unbound stopped after the check"
 echo none > "$STUB_STATE/probe"
 tu test_unbound_check && fail "test Unbound cannot resolve" || pass
 ! test_ub && pass || fail "test Unbound that cannot resolve stopped"
@@ -813,14 +813,14 @@ tu test_unbound_check && pass || fail "test Unbound: an app on its port is not t
 sed -i '/ 10123 /d' "$STUB_STATE/proc_net_udp"
 rm -f "$STUB_STATE/test-start-delay"
 # A test Unbound left by a crash is stopped when the supervisor starts.
-sh "$MOD/bin/unbound" -d -c "$D/test.conf" & echo $! > "$D/run/test-unbound.pid"
+sh "$MOD/bin/unbound" -d -c "$DATA/test.conf" & echo $! > "$DATA/run/test-unbound.pid"
 wait_for 5 test -f "$STUB_STATE/unbound-test.pid"
 ctl start >/dev/null; wait_for 10 jump_present
 wait_for 5 eval '! test_ub' && pass || fail "leftover test Unbound stopped at start"
-[ ! -e "$D/run/test-unbound.pid" ] && pass || fail "leftover's pid file removed"
+[ ! -e "$DATA/run/test-unbound.pid" ] && pass || fail "leftover's pid file removed"
 ctl stop >/dev/null
 # A process with that pid that is not a test Unbound is left alone.
-sleep 300 & echo $! > "$D/run/test-unbound.pid"; other=$!
+sleep 300 & echo $! > "$DATA/run/test-unbound.pid"; other=$!
 tu test_unbound_stop
 kill -0 "$other" 2>/dev/null && pass || fail "a pid that is not a test Unbound is not killed"
 kill "$other"; wait "$other" 2>/dev/null
@@ -850,10 +850,10 @@ echo none > "$STUB_STATE/probe"; counts 10 10
 wait_for 10 bypassed && pass || fail "Unbound cannot resolve: redirect held off"
 wait_desc 5 "⚠ Not blocking · Unbound cannot resolve on this network, so apps use the network's DNS" "module list: held off"
 jump_absent && pass || fail "no redirect while Unbound cannot resolve"
-st="$(ctl status)"
-assert_json "status while held off" "$st"
-assert_contains "status says why" "Unbound cannot resolve names on this network" "$st"
-assert_contains "status says apps use the network's DNS" "apps use the network's DNS, without blocking" "$st"
+status="$(ctl status)"
+assert_json "status while held off" "$status"
+assert_contains "status says why" "Unbound cannot resolve names on this network" "$status"
+assert_contains "status says apps use the network's DNS" "apps use the network's DNS, without blocking" "$status"
 new_log_has "health: Unbound cannot resolve names" && pass || fail "logged"
 new_log_has "redirect: held off while Unbound cannot resolve" && pass || fail "redirect hold logged"
 echo 3 > "$STUB_STATE/probe"
@@ -867,22 +867,22 @@ assert_eq "failures from before do not count again" "$p1" "$(probes)"
 echo none > "$STUB_STATE/probe"; counts 20 20
 wait_for 10 bypassed && pass || fail "held off again"
 assert_eq "redirect on: held off while it still cannot resolve" "redirect: held off" "$(ctl redirect on)"
-[ ! -e "$D/run/recheck" ] && pass || fail "the request to ask again was answered"
+[ ! -e "$DATA/run/recheck" ] && pass || fail "the request to ask again was answered"
 out="$(ctl settings-apply PREFETCH=0)"
 assert_contains "a setting applies while the redirect is held off" '"applied":true' "$out"
 assert_contains "setting kept" '"PREFETCH":"0"' "$(ctl settings | grep -o '"settings":{[^}]*}')"
 bypassed && pass || fail "still held off with the new Unbound"
 # Why it cannot resolve depends on the upstream: recursive needs DNS to any
 # server, DNS-over-TLS can be blocked on its own (by port or server name).
-st="$(ctl status)"
-assert_contains "recursive: the network may allow only its own DNS servers" "only to its own servers" "$st"
-assert_not_contains "recursive: encrypted DNS not blamed" "encrypted DNS" "$st"
+status="$(ctl status)"
+assert_contains "recursive: the network may allow only its own DNS servers" "only to its own servers" "$status"
+assert_not_contains "recursive: encrypted DNS not blamed" "encrypted DNS" "$status"
 ctl settings-apply RESOLVER=quad9 >/dev/null
 wait_for 10 sh -c "sh '$MOD/ctl.sh' status | grep -q 'the network may block encrypted DNS'" && pass \
     || fail "encrypted: the network may block encrypted DNS: $(ctl status)"
 assert_contains "encrypted: Recursive suggested" "choosing Recursive" "$(ctl status)"
 assert_not_contains "encrypted: hiding the server name not suggested: the module tries it itself" "Hide server name" "$(ctl status)"
-wait_for 20 grep -q "network check: " "$D/log/module.log" && pass \
+wait_for 20 grep -q "network check: " "$DATA/log/module.log" && pass \
     || fail "encrypted and cannot resolve: the network is checked"
 ctl settings-apply HIDE_SNI=1 >/dev/null
 wait_for 10 sh -c "sh '$MOD/ctl.sh' status | grep -q 'choosing Recursive'" && pass \
@@ -893,9 +893,9 @@ bypassed && pass || fail "still held off after the resolver changes"
 out="$(ctl settings-apply NETWORK_FALLBACK=0)"
 assert_contains "falling back can be turned off" '"applied":true' "$out"
 wait_for 10 jump_present && pass || fail "redirect back with falling back off"
-st="$(ctl status)"
-assert_contains "not held off with falling back off" '"bypassed":false' "$st"
-assert_contains "still reported" "DNS fails until it can again, as falling back to the network's DNS is off" "$st"
+status="$(ctl status)"
+assert_contains "not held off with falling back off" '"bypassed":false' "$status"
+assert_contains "still reported" "DNS fails until it can again, as falling back to the network's DNS is off" "$status"
 wait_desc 5 "⚠ Cannot resolve on this network · DNS lookups fail until Unbound can resolve" "module list: cannot resolve, falling back off"
 echo 3 > "$STUB_STATE/probe"
 # After this many failed probes the next one can be over 10 s away (each
@@ -916,9 +916,9 @@ not_bypassed && pass || fail "report cleared at once"
 # So does a settings change: the new settings may be what lets it resolve.
 echo none > "$STUB_STATE/probe"; counts 30 30
 wait_for 10 bypassed || fail "held off again (slow retries)"
-sleep 2; _p="$(probes)"
+sleep 2; probes_before="$(probes)"
 assert_contains "held off: a setting applies" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
-wait_for 4 eval '[ "$(probes)" -gt "$_p" ]' && pass || fail "settings reload: asked again at once"
+wait_for 4 eval '[ "$(probes)" -gt "$probes_before" ]' && pass || fail "settings reload: asked again at once"
 echo 3 > "$STUB_STATE/probe"; ctl redirect on >/dev/null; ctl settings-apply PREFETCH=1 >/dev/null
 export UNBOUND_HEALTH_RETRY=1
 

@@ -28,25 +28,25 @@ wait_for 10 jump_present
 iptables -w -t nat -I OUTPUT -j FW_APP
 sleep 1
 # Looking every poll uses iptables-save only: never the xtables lock.
-_m=$(ncalls); sleep 3; passes 1
-assert_contains "polls read the nat table" "iptables-save -t nat" "$(calls_since "$_m")"
-calls_since "$_m" | grep -Eq '^ip6?tables ' && fail "polls ran iptables (takes the lock)" || pass
+mark=$(ncalls); sleep 3; passes 1
+assert_contains "polls read the nat table" "iptables-save -t nat" "$(calls_since "$mark")"
+calls_since "$mark" | grep -Eq '^ip6?tables ' && fail "polls ran iptables (takes the lock)" || pass
 
 # The IPv4 jump is checked at every poll (1 s here; maintenance far away).
-_m=$(ncalls)
+mark=$(ncalls)
 iptables -w -t nat -D OUTPUT -j UNBOUND_DNS
 wait_for 4 jump_present && pass || fail "nat jump restored at the next poll"
 # The jump comes back first; the log line follows once IPv6 is checked too.
-wait_for 4 grep -q "redirect: put back our rules that were removed: iptables/UNBOUND_DNS" "$D/log/module.log" \
-    && pass || fail "restore logged: $(tail -n 3 "$D/log/module.log")"
-calls_since "$_m" | grep -Eq -- '-F UNBOUND_DOT|^ip6tables .*-F ' && fail "restore rebuilt rules that were still there" || pass
+wait_for 4 grep -q "redirect: put back our rules that were removed: iptables/UNBOUND_DNS" "$DATA/log/module.log" \
+    && pass || fail "restore logged: $(tail -n 3 "$DATA/log/module.log")"
+calls_since "$mark" | grep -Eq -- '-F UNBOUND_DOT|^ip6tables .*-F ' && fail "restore rebuilt rules that were still there" || pass
 assert_eq "other app's nat chain untouched" "-p udp --dport 53 -j RETURN" "$(cat "$STUB_STATE/iptables/nat/FW_APP")"
 assert_eq "other app's filter chain untouched" "-m owner --uid-owner 10099 -j DROP" "$(cat "$STUB_STATE/iptables/filter/fw_app")"
 grep -qx -- '-j fw_app' "$STUB_STATE/iptables/filter/OUTPUT" && pass || fail "other app's jump kept"
 grep -qx -- '-j FW_APP' "$STUB_STATE/iptables/nat/OUTPUT" && pass || fail "other app's nat jump kept"
 # A chain another app emptied, its jump left in place, lets DNS past
 # Unbound as a removed jump does: refilled at the next poll too.
-log_mark="$(wc -l < "$D/log/module.log")"
+log_mark="$(wc -l < "$DATA/log/module.log")"
 iptables -w -t nat -F UNBOUND_DNS
 wait_for 4 grep -q -- '-j REDIRECT' "$STUB_STATE/iptables/nat/UNBOUND_DNS" && pass \
     || fail "emptied nat chain refilled at the next poll"
@@ -66,12 +66,12 @@ iptables -w -D OUTPUT -j fw_app; iptables -w -F fw_app; iptables -w -X fw_app
 UNBOUND_MAINT=2 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present
 sleep 1
-_m=$(ncalls)
+mark=$(ncalls)
 ip6tables -w -t nat -D OUTPUT -j UNBOUND_DNS
 iptables -w -D OUTPUT -j UNBOUND_DOT
 wait_for 6 v6_jump_present && pass || fail "ipv6 jump restored at maintenance"
 wait_for 6 dot_jump_present && pass || fail "dot jump restored at maintenance"
-calls_since "$_m" | grep -q -- '^iptables .*-t nat -F UNBOUND_DNS' && fail "ipv4 nat rebuilt although intact" || pass
+calls_since "$mark" | grep -q -- '^iptables .*-t nat -F UNBOUND_DNS' && fail "ipv4 nat rebuilt although intact" || pass
 # Emptied, their jumps left in place: refilled at maintenance.
 ip6tables -w -t nat -F UNBOUND_DNS; iptables -w -F UNBOUND_DOT; ip6tables -w -F UNBOUND_DOT
 wait_for 6 grep -q -- '-j REDIRECT' "$STUB_STATE/ip6tables/nat/UNBOUND_DNS" && pass \
@@ -120,9 +120,9 @@ done
 for _c in iptables/filter/UNBOUND_DOT ip6tables/filter/UNBOUND_DOT; do
     printf '%s\n' '-m owner --uid-owner 4242 -j RETURN' '-p tcp --dport 853 -j REJECT --reject-with tcp-reset' > "$STUB_STATE/$_c"
 done
-_live="$(live_jumps)"; _m="$(calls_mark)"
+_live="$(live_jumps)"; mark="$(calls_mark)"
 rapply
-assert_eq "rebuild: no chain emptied while its jump was live" "" "$(flushed_live "$_m" "$_live")"
+assert_eq "rebuild: no chain emptied while its jump was live" "" "$(flushed_live "$mark" "$_live")"
 assert_eq "rebuild: the new rules only, once each" "$_want" "$(our_rules)"
 # The IPv6 reject (no IPv6 NAT, falling back off), from before its NAT64 exemption.
 rremove; touch "$STUB_STATE/ip6tables.nonat"
@@ -131,9 +131,9 @@ rapply
 _want="$(our_rules)"
 printf '%s\n' '-m owner --uid-owner 3003 -j RETURN' '-p udp --dport 53 -j REJECT' \
     '-p tcp --dport 53 -j REJECT --reject-with tcp-reset' > "$STUB_STATE/ip6tables/filter/UNBOUND_DNS6"
-_live="$(live_jumps)"; _m="$(calls_mark)"
+_live="$(live_jumps)"; mark="$(calls_mark)"
 rapply
-assert_eq "rebuild: IPv6 reject not emptied while its jump was live" "" "$(flushed_live "$_m" "$_live")"
+assert_eq "rebuild: IPv6 reject not emptied while its jump was live" "" "$(flushed_live "$mark" "$_live")"
 assert_eq "rebuild: the IPv6 reject holds the new rules only" "$_want" "$(our_rules)"
 rremove; rm -f "$STUB_STATE/ip6tables.nonat"
 ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
@@ -142,36 +142,36 @@ rapply
 _want="$(our_rules)"
 touch "$STUB_STATE/iptables.nolist"
 printf '%s\n' '-p udp --dport 53 -j REDIRECT --to-ports 5335' > "$STUB_STATE/iptables/nat/UNBOUND_DNS"
-_m="$(calls_mark)"
+mark="$(calls_mark)"
 rapply
-calls_after "$_m" | grep -q -- '-t nat -F UNBOUND_DNS$' && pass || fail "rebuild without a listing: flushed"
+calls_after "$mark" | grep -q -- '-t nat -F UNBOUND_DNS$' && pass || fail "rebuild without a listing: flushed"
 assert_eq "rebuild without a listing: the new rules only" "$_want" "$(our_rules)"
 rm -f "$STUB_STATE/iptables.nolist"; rremove
 
 # --- DNS servers with a link-local IPv6 address (what approute does for them:
 # test_apps_kernel.sh) ------------------------------------------------------------
-LL="$STUB_STATE/approute.linklocal"
-rapply; [ -e "$LL" ] && pass || fail "link-local: on with the redirect"
-rremove; [ ! -e "$LL" ] && pass || fail "link-local: off with it"
-_m="$(calls_mark)"; rremove
-assert_eq "link-local: off already: nothing asked" "" "$(calls_after "$_m" | grep '^approute')"
+LINKLOCAL="$STUB_STATE/approute.linklocal"
+rapply; [ -e "$LINKLOCAL" ] && pass || fail "link-local: on with the redirect"
+rremove; [ ! -e "$LINKLOCAL" ] && pass || fail "link-local: off with it"
+mark="$(calls_mark)"; rremove
+assert_eq "link-local: off already: nothing asked" "" "$(calls_after "$mark" | grep '^approute')"
 UNBOUND_MAINT=600 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present; passes
 # The route goes with its interface, so no pass can take it for granted.
-rm -f "$LL"; passes 0; [ -e "$LL" ] && pass || fail "link-local: said again on an ordinary pass"
-: > "$STUB_STATE/approute.fail"; log_mark="$(wc -l < "$D/log/module.log")"
+rm -f "$LINKLOCAL"; passes 0; [ -e "$LINKLOCAL" ] && pass || fail "link-local: said again on an ordinary pass"
+: > "$STUB_STATE/approute.fail"; log_mark="$(wc -l < "$DATA/log/module.log")"
 passes 2
-assert_eq "link-local: a failure is logged once" 1 "$(tail -n "+$((log_mark + 1))" "$D/log/module.log" | grep -c 'link-local')"
+assert_eq "link-local: a failure is logged once" 1 "$(tail -n "+$((log_mark + 1))" "$DATA/log/module.log" | grep -c 'link-local')"
 # Failing as the redirect goes too: done on a later pass.
-ctl redirect off >/dev/null; [ -e "$LL" ] && pass || fail "link-local: setup: still there"
+ctl redirect off >/dev/null; [ -e "$LINKLOCAL" ] && pass || fail "link-local: setup: still there"
 rm -f "$STUB_STATE/approute.fail"; passes 0
-[ ! -e "$LL" ] && pass || fail "link-local: off on a pass after the redirect"
-ctl redirect on >/dev/null; [ -e "$LL" ] && pass || fail "link-local: on again"
+[ ! -e "$LINKLOCAL" ] && pass || fail "link-local: off on a pass after the redirect"
+ctl redirect on >/dev/null; [ -e "$LINKLOCAL" ] && pass || fail "link-local: on again"
 ctl stop >/dev/null; wait_for 10 daemon_gone
-[ ! -e "$LL" ] && pass || fail "link-local: off at a stop"
+[ ! -e "$LINKLOCAL" ] && pass || fail "link-local: off at a stop"
 # IPv6 DNS that is not redirected needs nothing.
-touch "$STUB_STATE/ip6tables.nonat"; _m="$(calls_mark)"; rapply
-assert_eq "link-local: no IPv6 NAT: nothing asked" "" "$(calls_after "$_m" | grep '^approute linklocal')"
+touch "$STUB_STATE/ip6tables.nonat"; mark="$(calls_mark)"; rapply
+assert_eq "link-local: no IPv6 NAT: nothing asked" "" "$(calls_after "$mark" | grep '^approute linklocal')"
 rremove; rm -f "$STUB_STATE/ip6tables.nonat"
 
 # --- the Wi-Fi login app: exempt before the first unlock, and followed -------------
@@ -188,7 +188,7 @@ UNBOUND_APPDATA="$TMP/locked" UNBOUND_USERDATA="$TMP/locked" UNBOUND_MAINT=2 \
 wait_for 10 jump_present || fail "login app: setup: redirect up"
 assert_contains "login app exempt before the first unlock" "--uid-owner 10123 -j RETURN" \
     "$(cat "$STUB_STATE/iptables/nat/UNBOUND_DNS")"
-log_mark="$(wc -l < "$D/log/module.log")"; _live="$(live_jumps)"; _m="$(calls_mark)"
+log_mark="$(wc -l < "$DATA/log/module.log")"; _live="$(live_jumps)"; mark="$(calls_mark)"
 mkdir -p "$TMP/userde/11/$_lpkg"; chown 1110123 "$TMP/userde/11/$_lpkg"     # a user added
 # Logged once every rule is rebuilt.
 wait_for 10 new_log_has 'redirect: rebuilt, as the apps it lets past changed' && pass \
@@ -196,10 +196,10 @@ wait_for 10 new_log_has 'redirect: rebuilt, as the apps it lets past changed' &&
 for _c in iptables/nat/UNBOUND_DNS ip6tables/nat/UNBOUND_DNS iptables/filter/UNBOUND_DOT ip6tables/filter/UNBOUND_DOT; do
     grep -q -- '--uid-owner 1110123 -j RETURN' "$STUB_STATE/$_c" && pass || fail "login app: a new user's copy exempt in $_c"
 done
-assert_eq "login app: no chain emptied while its jump was live" "" "$(flushed_live "$_m" "$_live")"
+assert_eq "login app: no chain emptied while its jump was live" "" "$(flushed_live "$mark" "$_live")"
 # Once: the next maintenance passes leave the rules alone.
-sleep 1; _m="$(calls_mark)"; sleep 5
-calls_after "$_m" | grep -q -- '-A UNBOUND_DNS ' && fail "login app: rebuilt again although nothing changed" || pass
+sleep 1; mark="$(calls_mark)"; sleep 5
+calls_after "$mark" | grep -q -- '-A UNBOUND_DNS ' && fail "login app: rebuilt again although nothing changed" || pass
 rm -rf "$TMP/userde/11"                                                       # the user removed
 wait_for 10 eval '! grep -q 1110123 "$STUB_STATE/iptables/nat/UNBOUND_DNS"' && pass \
     || fail "login app: a removed user's uid dropped at a maintenance pass"
@@ -207,16 +207,16 @@ ctl stop >/dev/null; wait_for 10 daemon_gone
 rm -rf "$TMP/userde" "$TMP/locked"
 
 # --- hot install: the new version's supervisor takes over ------------------------
-dpid() { cat "$D/run/daemon.pid" 2>/dev/null; }
-new_dpid() { _np="$(dpid)"; [ -n "$_np" ] && [ "$_np" != "$1" ] && [ -d "/proc/$_np" ]; }
-log_mark="$(wc -l < "$D/log/module.log")"
+dpid() { cat "$DATA/run/daemon.pid" 2>/dev/null; }
+new_dpid() { new_pid="$(dpid)"; [ -n "$new_pid" ] && [ "$new_pid" != "$1" ] && [ -d "/proc/$new_pid" ]; }
+log_mark="$(wc -l < "$DATA/log/module.log")"
 
 # Fresh install: nothing running, it starts one.
 ctl takeover >/dev/null 2>&1
 wait_for 10 jump_present && pass || fail "takeover: fresh: redirect on"
 [ -n "$(dpid)" ] && [ -d "/proc/$(dpid)" ] && pass || fail "takeover: fresh: a supervisor runs"
 new_log_has "install: the new version took over without a reboot" && pass \
-    || fail "takeover: logged (log: $(tail -n 3 "$D/log/module.log"))"
+    || fail "takeover: logged (log: $(tail -n 3 "$DATA/log/module.log"))"
 
 # Update: the running (old) supervisor stops, a new one starts, one only.
 # Falling back on, nothing is kept: no marker, as before there was one.
@@ -225,15 +225,15 @@ old="$(dpid)"
 # Unbound reads its files again at each list update. New ones could end it (a
 # port it has not open) or have it refuse apps: the install leaves them alone.
 cp -R "$MOD" "$TMP/next"; echo "# the next version" >> "$TMP/next/conf/unbound.conf"
-read_files() { ( cd "$D" && stat -c '%n %i' unbound.conf runtime.conf options.conf ); }
-_rf="$(read_files)"
+read_files() { ( cd "$DATA" && stat -c '%n %i' unbound.conf runtime.conf options.conf ); }
+files_read="$(read_files)"
 UNBOUND_MODDIR="$TMP/next" sh "$TMP/next/ctl.sh" setup >/dev/null 2>&1 && pass || fail "update for later: set-up"
-assert_eq "update for later: what the running Unbound reads stays" "$_rf" "$(read_files)"
+assert_eq "update for later: what the running Unbound reads stays" "$files_read" "$(read_files)"
 rm -f "$TMP/takeover.done"
 { ctl takeover >/dev/null 2>&1; : > "$TMP/takeover.done"; } & _tkp=$!
 _seen=0; _i=0
 while [ ! -f "$TMP/takeover.done" ] && [ "$_i" -lt 900 ]; do
-    [ -e "$D/run/takeover" ] && _seen=1
+    [ -e "$DATA/run/takeover" ] && _seen=1
     sleep 0.1; _i=$((_i + 1))
 done
 wait "$_tkp"
@@ -245,15 +245,15 @@ wait_for 30 new_dpid "$old" && pass || fail "takeover: update: a new supervisor"
 wait_for 5 eval '! [ -d "/proc/$old" ] || grep -q "^[^(]*([^)]*) Z " "/proc/$old/stat"' && pass \
     || fail "takeover: update: the old supervisor is gone"
 wait_for 10 jump_present && pass || fail "takeover: update: redirect back on"
-[ "$(read_files)" != "$_rf" ] && pass || fail "takeover: update: the new supervisor wrote its own"
+[ "$(read_files)" != "$files_read" ] && pass || fail "takeover: update: the new supervisor wrote its own"
 assert_eq "takeover: update: one supervisor" 1 "$(supervisors)"
 assert_contains "takeover: update: status" '"redirect_active":true' "$(ctl status)"
 
 # An old supervisor that does not stop is killed after UNBOUND_TAKEOVER_WAIT.
 ctl stop >/dev/null; wait_for 10 daemon_gone
 sh -c 'trap "" TERM; while :; do sleep 1; done; :' ctl.sh & _stuck=$!
-echo "$_stuck" > "$D/run/daemon.pid"
-log_mark="$(wc -l < "$D/log/module.log")"
+echo "$_stuck" > "$DATA/run/daemon.pid"
+log_mark="$(wc -l < "$DATA/log/module.log")"
 UNBOUND_TAKEOVER_WAIT=2 ctl takeover >/dev/null 2>&1
 wait_for 10 eval '! [ -d "/proc/$_stuck" ] || grep -q "^[^(]*([^)]*) Z " "/proc/$_stuck/stat"' && pass \
     || fail "takeover: stuck: the old supervisor killed"
@@ -272,41 +272,41 @@ old="$(dpid)"
 # The new supervisor rebuilds the chains it finds, their jumps live: never
 # by emptying one first, and with each rule once at the end.
 _rules0="$(our_rules)"; _live="$(live_jumps)"
-_m="$(calls_mark)"; log_mark="$(wc -l < "$D/log/module.log")"; ctl takeover >/dev/null 2>&1
+mark="$(calls_mark)"; log_mark="$(wc -l < "$DATA/log/module.log")"; ctl takeover >/dev/null 2>&1
 wait_for 30 new_dpid "$old" && pass || fail "fail closed: takeover: a new supervisor"
 wait_for 10 new_log_has 'redirect: on' || fail "fail closed: takeover: the new supervisor applies the redirect"
 assert_eq "fail closed: takeover never removed the redirect" "" \
-    "$(calls_after "$_m" | grep -- '-t nat -D OUTPUT -j UNBOUND_DNS')"
-assert_eq "fail closed: takeover: no chain emptied while its jump was live" "" "$(flushed_live "$_m" "$_live")"
+    "$(calls_after "$mark" | grep -- '-t nat -D OUTPUT -j UNBOUND_DNS')"
+assert_eq "fail closed: takeover: no chain emptied while its jump was live" "" "$(flushed_live "$mark" "$_live")"
 assert_eq "fail closed: takeover: the chains hold each rule once" "$_rules0" "$(our_rules)"
 jump_present && pass || fail "fail closed: takeover: redirect on"
-[ -e "$D/run/takeover" ] && fail "fail closed: takeover: marker gone" || pass
+[ -e "$DATA/run/takeover" ] && fail "fail closed: takeover: marker gone" || pass
 ctl stop >/dev/null; wait_for 10 daemon_gone
 jump_absent && pass || fail "fail closed: stop still removes the redirect"
 ctl start >/dev/null
 wait_for 10 jump_present || fail "fail closed: stuck: setup: redirect on"
 sh -c 'trap "" TERM; while :; do sleep 1; done; :' ctl.sh & _stuck=$!
 kill -9 "$(dpid)" 2>/dev/null; sleep 1
-echo "$_stuck" > "$D/run/daemon.pid"
+echo "$_stuck" > "$DATA/run/daemon.pid"
 _rules0="$(our_rules)"; _live="$(live_jumps)"
-_m="$(calls_mark)"; log_mark="$(wc -l < "$D/log/module.log")"
+mark="$(calls_mark)"; log_mark="$(wc -l < "$DATA/log/module.log")"
 UNBOUND_TAKEOVER_WAIT=2 ctl takeover >/dev/null 2>&1
 kill -9 "$_stuck" 2>/dev/null; wait "$_stuck" 2>/dev/null   # never hang on a failure
 wait_for 10 new_dpid "$_stuck" && pass || fail "fail closed: stuck: a new supervisor"
 wait_for 10 new_log_has 'redirect: on' || fail "fail closed: stuck: the new supervisor applies the redirect"
 assert_eq "fail closed: stuck: never removed the redirect" "" \
-    "$(calls_after "$_m" | grep -- '-t nat -D OUTPUT -j UNBOUND_DNS')"
-assert_eq "fail closed: stuck: no chain emptied while its jump was live" "" "$(flushed_live "$_m" "$_live")"
+    "$(calls_after "$mark" | grep -- '-t nat -D OUTPUT -j UNBOUND_DNS')"
+assert_eq "fail closed: stuck: no chain emptied while its jump was live" "" "$(flushed_live "$mark" "$_live")"
 assert_eq "fail closed: stuck: the chains hold each rule once" "$_rules0" "$(our_rules)"
 jump_present && pass || fail "fail closed: stuck: redirect on"
-[ -e "$D/run/takeover" ] && fail "fail closed: stuck: marker gone" || pass
+[ -e "$DATA/run/takeover" ] && fail "fail closed: stuck: marker gone" || pass
 # A supervisor that stops for such a takeover leaves the module list to the
 # new one: it does not say apps use the network's DNS, as the redirect stays.
 wait_for 10 eval 'desc | grep -q "Running ·"' || fail "fail closed: exit: running first (module list shows: $(desc))"
-: > "$D/run/takeover"; kill "$(dpid)"; wait_for 10 daemon_gone
+: > "$DATA/run/takeover"; kill "$(dpid)"; wait_for 10 daemon_gone
 jump_present && pass || fail "fail closed: exit for a takeover: redirect kept"
 assert_not_contains "fail closed: exit for a takeover: module list not 'Stopped'" "Stopped · Apps use the network's DNS" "$(desc)"
-rm -f "$D/run/takeover"
+rm -f "$DATA/run/takeover"
 ctl stop >/dev/null; wait_for 10 daemon_gone
 jump_absent && pass || fail "fail closed: stop after such an exit removes the redirect"
 ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
@@ -336,10 +336,10 @@ fi
 
 # --- without inotifyd, disabling is still noticed within the 10 s fallback ---
 touch "$STUB_STATE/no-inotifyd"
-log_mark="$(wc -l < "$D/log/module.log")"
+log_mark="$(wc -l < "$DATA/log/module.log")"
 UNBOUND_POLL=60 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present
-wait_for 10 new_log_has "checking for disable every 10 s" && pass || fail "fallback logged: $(tail -n 5 "$D/log/module.log")"
+wait_for 10 new_log_has "checking for disable every 10 s" && pass || fail "fallback logged: $(tail -n 5 "$DATA/log/module.log")"
 touch "$MOD/disable"
 wait_for 14 daemon_gone && pass || fail "disable noticed within the fallback interval"
 assert_eq "module list: the description as installed once disabled (no inotifyd)" "$BASE" "$(desc)"

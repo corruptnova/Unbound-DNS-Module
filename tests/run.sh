@@ -49,14 +49,14 @@ trap 'rm -rf "$out"' EXIT
 # show_done: the output of each file that has ended and is not shown yet.
 # Its own loop variable: the launching loop's $t must stay as it is.
 show_done() {
-    for _s in $picked; do
-        [ -f "$out/$_s.rc" ] && [ ! -f "$out/$_s.shown" ] || continue
-        cat "$out/$_s.log"; : > "$out/$_s.shown"
-        [ "$(cat "$out/$_s.rc")" = 0 ] || status=1
+    for _ended in $picked; do
+        [ -f "$out/$_ended.rc" ] && [ ! -f "$out/$_ended.shown" ] || continue
+        cat "$out/$_ended.log"; : > "$out/$_ended.shown"
+        [ "$(cat "$out/$_ended.rc")" = 0 ] || status=1
     done
 }
 # ended: how many files have ended.
-ended() { _e=0; for _f in "$out"/*.rc; do [ -e "$_f" ] && _e=$((_e + 1)); done; echo "$_e"; }
+ended() { _count=0; for _rc in "$out"/*.rc; do [ -e "$_rc" ] && _count=$((_count + 1)); done; echo "$_count"; }
 started=0
 for t in $picked; do
     while [ $((started - $(ended))) -ge "$jobs" ]; do

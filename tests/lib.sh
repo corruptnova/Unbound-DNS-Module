@@ -38,8 +38,8 @@ assert_not_contains() {
 }
 
 # assert_ok NAME CMD...  /  assert_fails NAME CMD...
-assert_ok() { _n="$1"; shift; if "$@" >/dev/null 2>&1; then pass; else fail "$_n (exit $?)"; fi; }
-assert_fails() { _n="$1"; shift; if "$@" >/dev/null 2>&1; then fail "$_n (expected failure)"; else pass; fi; }
+assert_ok() { _name="$1"; shift; if "$@" >/dev/null 2>&1; then pass; else fail "$_name (exit $?)"; fi; }
+assert_fails() { _name="$1"; shift; if "$@" >/dev/null 2>&1; then fail "$_name (expected failure)"; else pass; fi; }
 
 assert_json() {
     if printf '%s' "$2" | python3 -c 'import json,sys; json.load(sys.stdin)' 2>/dev/null; then pass

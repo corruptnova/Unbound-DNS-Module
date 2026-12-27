@@ -24,7 +24,7 @@ new_log_has "health: switched to the network's DNS servers (10.0.2.3 10.0.2.4)" 
 wait_desc 5 "⚠ Network DNS fallback · Unbound cannot resolve here · $(blocked_now | sed 's/ blocked$/ still blocked/')" "module list: network DNS fallback"
 sleep 3; passes 1
 grep -q '^dropexec probe .* 5336 ' "$STUB_STATE/calls.log" && pass || fail "fallback: checks ask the test Unbound"
-assert_eq "fallback: switched once across checks" 1 "$(grep -c "health: switched to the network's DNS servers" "$D/log/module.log")"
+assert_eq "fallback: switched once across checks" 1 "$(grep -c "health: switched to the network's DNS servers" "$DATA/log/module.log")"
 assert_eq "fallback: redirect on says so" "redirect: on, network DNS fallback (Unbound cannot resolve here)" "$(ctl redirect on)"
 # The network's DNS fails too: held off, Unbound back to its own upstream.
 echo none > "$STUB_STATE/probe-network"; ctl redirect on >/dev/null
@@ -36,17 +36,17 @@ echo 3 > "$STUB_STATE/probe-network"; ctl redirect on >/dev/null
 wait_for 10 in_fallback && pass || fail "fallback: back to the network's DNS once it answers"
 jump_present && pass || fail "fallback: redirect back on with the network's DNS"
 # Normal resolving back: restored, cache flushed.
-echo 3 > "$STUB_STATE/probe"; _m="$(calls_mark)"; ctl redirect on >/dev/null
+echo 3 > "$STUB_STATE/probe"; mark="$(calls_mark)"; ctl redirect on >/dev/null
 wait_for 10 eval 'not_bypassed && [ -z "$(netdns)" ]' && pass || fail "fallback: over once Unbound resolves"
-calls_after "$_m" | grep -q '^unbound-control forward_remove +i \.$' && pass || fail "fallback: recursive again"
-calls_after "$_m" | grep -q '^unbound-control set_option val-permissive-mode: no$' && pass || fail "fallback: DNSSEC enforced again"
-calls_after "$_m" | grep -q '^unbound-control flush_zone \.$' && pass || fail "fallback: cache flushed on the way back"
+calls_after "$mark" | grep -q '^unbound-control forward_remove +i \.$' && pass || fail "fallback: recursive again"
+calls_after "$mark" | grep -q '^unbound-control set_option val-permissive-mode: no$' && pass || fail "fallback: DNSSEC enforced again"
+calls_after "$mark" | grep -q '^unbound-control flush_zone \.$' && pass || fail "fallback: cache flushed on the way back"
 jump_present && pass || fail "fallback: redirect still on afterwards"
 new_log_has "health: Unbound resolves again; all DNS goes to it" && pass || fail "fallback: end logged"
 # A recheck asked for just as Unbound resolved again is not waited for.
-touch "$D/run/recheck"; _s="$(date +%s)"
+touch "$DATA/run/recheck"; started="$(date +%s)"
 assert_eq "redirect on: a stale recheck" "redirect: on" "$(ctl redirect on)"
-[ $(( $(date +%s) - _s )) -le 5 ] && pass || fail "redirect on: a stale recheck is not waited for"
+[ $(( $(date +%s) - started )) -le 5 ] && pass || fail "redirect on: a stale recheck is not waited for"
 
 # A look in the fallback can take long: the test Unbound's start, two
 # probes of it, then two of the network's servers. "redirect" waits for it
@@ -64,7 +64,7 @@ rm -f "$STUB_STATE/test-start-delay" "$STUB_STATE/probe-delay"; echo 3 > "$STUB_
 assert_eq "slow look: back in the fallback" "redirect: on, network DNS fallback (Unbound cannot resolve here)" "$(ctl redirect on)"
 # Turned off during a look that keeps the fallback: off once the look is over.
 echo 5 > "$STUB_STATE/test-start-delay"; echo 3 > "$STUB_STATE/probe-delay"
-touch "$D/run/recheck"; wake
+touch "$DATA/run/recheck"; wake
 sleep 2
 assert_eq "slow look: redirect off waits for it" "redirect: off" "$(ctl redirect off)"
 jump_absent && pass || fail "slow look: the redirect is off"
@@ -75,11 +75,11 @@ export UNBOUND_POLL=1 UNBOUND_HEALTH_RETRY=1
 # No DNS servers listed for the network: held off, as before.
 rm -f "$STUB_STATE/dns-servers"
 health_daemon
-_m="$(calls_mark)"
+mark="$(calls_mark)"
 echo none > "$STUB_STATE/probe"; counts 10 10
 wait_for 10 bypassed && pass || fail "fallback: no DNS servers found: held off"
 assert_eq "fallback: no DNS servers found: none in use" "" "$(netdns)"
-calls_after "$_m" | grep -q '^unbound-control forward_add' && fail "fallback: no DNS servers found: not switched" || pass
+calls_after "$mark" | grep -q '^unbound-control forward_add' && fail "fallback: no DNS servers found: not switched" || pass
 new_log_has "health: no DNS servers found for this network; redirect held off" && pass || fail "fallback: no DNS servers found: logged"
 
 # A new network (or new servers) is looked at within a pass, not at the
@@ -97,9 +97,9 @@ wait_for 10 eval '[ -z "$(netdns)" ] && not_bypassed' && pass || fail "fallback:
 # network's servers: made again within a pass, not at the next check.
 printf ' /10.0.2.3,/10.0.2.4 ' > "$STUB_STATE/dns-servers"; echo none > "$STUB_STATE/probe"
 into_fallback
-_m="$(calls_mark)"
+mark="$(calls_mark)"
 ctl block-add reload-test.example >/dev/null
-wait_for 10 eval 'in_net && calls_after "$_m" | grep -q "^unbound-control set_option val-permissive-mode: yes$"' && pass \
+wait_for 10 eval 'in_net && calls_after "$mark" | grep -q "^unbound-control set_option val-permissive-mode: yes$"' && pass \
     || fail "fallback: switched again after a blocklist change"
 ctl cache-clear >/dev/null
 wait_for 10 in_net && pass || fail "fallback: switched again after a cache clear"
@@ -116,7 +116,7 @@ export UNBOUND_HEALTH_RETRY=1
 
 # Lost some other way: made again at the next check, never held off.
 into_fallback
-log_mark="$(wc -l < "$D/log/module.log")"
+log_mark="$(wc -l < "$DATA/log/module.log")"
 rm -f "$STUB_STATE/ub.forward"; ctl redirect on >/dev/null
 wait_for 10 eval 'in_net && in_fallback && ! bypassed' && ! new_log_has "redirect held off" && pass \
     || fail "fallback: a lost switch made again at the next check"
@@ -124,36 +124,36 @@ wait_for 10 eval 'in_net && in_fallback && ! bypassed' && ! new_log_has "redirec
 # Settings applied meanwhile reload Unbound, which drops the switch: the
 # same Unbound is switched again, with the redirect on all along.
 into_fallback
-_ub="$(cat "$STUB_STATE/unbound.pid")"; _m="$(calls_mark)"; log_mark="$(wc -l < "$D/log/module.log")"
+old_unbound="$(cat "$STUB_STATE/unbound.pid")"; mark="$(calls_mark)"; log_mark="$(wc -l < "$DATA/log/module.log")"
 assert_contains "fallback: settings applied" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
-wait_for 10 eval 'in_net && in_fallback && jump_present && [ "$(cat "$STUB_STATE/unbound.pid")" = "$_ub" ]' && pass \
+wait_for 10 eval 'in_net && in_fallback && jump_present && [ "$(cat "$STUB_STATE/unbound.pid")" = "$old_unbound" ]' && pass \
     || fail "fallback: switched again after a settings reload"
 assert_contains "fallback: resolver changed" '"applied":true' "$(ctl settings-apply RESOLVER=quad9)"
-wait_for 10 eval 'in_net && in_fallback && jump_present && [ "$(cat "$STUB_STATE/unbound.pid")" = "$_ub" ]' \
+wait_for 10 eval 'in_net && in_fallback && jump_present && [ "$(cat "$STUB_STATE/unbound.pid")" = "$old_unbound" ]' \
     || fail "fallback: switched after the resolver change"
 assert_eq "fallback: the redirect never removed during the settings reloads" "" \
-    "$(calls_after "$_m" | grep -- '-t nat -D OUTPUT -j UNBOUND_DNS')"
+    "$(calls_after "$mark" | grep -- '-t nat -D OUTPUT -j UNBOUND_DNS')"
 new_log_has 'redirect: held off\|redirect: removed' && fail "fallback: the redirect held off during the settings reloads" || pass
-echo 3 > "$STUB_STATE/probe"; _m="$(calls_mark)"; ctl redirect on >/dev/null
+echo 3 > "$STUB_STATE/probe"; mark="$(calls_mark)"; ctl redirect on >/dev/null
 wait_for 10 eval '[ -z "$(netdns)" ]'
 assert_contains "fallback: a resolver changed meanwhile is restored" \
     "unbound-control forward_add +t . 9.9.9.9@853#dns.quad9.net 149.112.112.112@853#dns.quad9.net 2620:fe::fe@853#dns.quad9.net 2620:fe::9@853#dns.quad9.net" \
-    "$(calls_after "$_m")"
+    "$(calls_after "$mark")"
 assert_eq "fallback: DNSSEC on again for DNS-over-TLS" "unbound-control insecure_remove ." \
-    "$(calls_after "$_m" | grep '^unbound-control \(forward_add\|insecure_remove\) ' | grep -A1 '^unbound-control forward_add +t' | tail -n 1)"
+    "$(calls_after "$mark" | grep '^unbound-control \(forward_add\|insecure_remove\) ' | grep -A1 '^unbound-control forward_add +t' | tail -n 1)"
 ctl settings-apply RESOLVER=recursive PREFETCH=1 >/dev/null
 
 # Turning the redirect off, or falling back off, ends it.
 into_fallback
-_m="$(calls_mark)"
+mark="$(calls_mark)"
 assert_eq "fallback: redirect off" "redirect: off" "$(ctl redirect off)"
-wait_for 5 eval '[ -z "$(netdns)" ]' && calls_after "$_m" | grep -q '^unbound-control forward_remove +i \.$' && pass \
+wait_for 5 eval '[ -z "$(netdns)" ]' && calls_after "$mark" | grep -q '^unbound-control forward_remove +i \.$' && pass \
     || fail "fallback: redirect off restores Unbound"
 ctl redirect on >/dev/null; counts 20 20
 wait_for 10 in_fallback && pass || fail "fallback: entered again once the redirect is back on"
-_r="$(ctl settings-apply NETWORK_FALLBACK=0)"
+said="$(ctl settings-apply NETWORK_FALLBACK=0)"
 wait_for 10 eval 'jump_present && [ -z "$(netdns)" ] && ! bypassed && ctl status | grep -q "DNS fails until it can again"' && pass \
-    || fail "fallback: falling back off restores Unbound (apply: $_r; status: $(ctl status | grep -o '"bypassed.*network_dns":"[^"]*"'); log: $(tail -n 4 "$D/log/module.log"))"
+    || fail "fallback: falling back off restores Unbound (apply: $said; status: $(ctl status | grep -o '"bypassed.*network_dns":"[^"]*"'); log: $(tail -n 4 "$DATA/log/module.log"))"
 ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
 
 # Unbound does not take its own upstream back: it is restarted, so it never
@@ -177,30 +177,30 @@ wait_for 10 eval '! test_ub' && pass || fail "fallback: no test Unbound left aft
 
 # Entering it reads dumpsys once, not twice in a row.
 health_daemon
-_m="$(calls_mark)"
+mark="$(calls_mark)"
 echo none > "$STUB_STATE/probe"; counts 10 10
 wait_for 10 in_fallback || fail "into the fallback (dumpsys)"
 assert_eq "fallback: dumpsys read once on entry" 1 \
-    "$(calls_after "$_m" | awk '/^unbound-control forward_add/ { exit } /^dropexec probe/ { n = 0; next } /^dumpsys connectivity/ { n++ } END { print n + 0 }')"
+    "$(calls_after "$mark" | awk '/^unbound-control forward_add/ { exit } /^dropexec probe/ { n = 0; next } /^dumpsys connectivity/ { n++ } END { print n + 0 }')"
 # Diagnostics show what the test Unbound wrote at the last check. The
 # supervisor is stopped first: its next check starts a test Unbound, which
 # empties that log.
 ctl stop >/dev/null
-echo "test-unbound-diag-line" > "$D/run/test-unbound.log"
+echo "test-unbound-diag-line" > "$DATA/run/test-unbound.log"
 assert_contains "diagnostics: the test Unbound's output" "test-unbound-diag-line" "$(ctl diag)"
 
 # The test Unbound cannot start (something else on port 5336): Unbound itself
 # is asked, on its own upstream, so the fallback still ends.
 into_fallback
 touch "$STUB_STATE/test-start-fails"
-log_mark="$(wc -l < "$D/log/module.log")"; _m="$(calls_mark)"
+log_mark="$(wc -l < "$DATA/log/module.log")"; mark="$(calls_mark)"
 ctl redirect on >/dev/null
-calls_after "$_m" | grep -q '^unbound-control forward_remove +i \.$' && pass \
+calls_after "$mark" | grep -q '^unbound-control forward_remove +i \.$' && pass \
     || fail "fallback: Unbound itself asked when the test Unbound cannot start"
 wait_for 10 eval 'in_net && in_fallback && ! bypassed' && pass || fail "fallback: back to the network's DNS when Unbound still cannot resolve"
 new_log_has "health: the test Unbound did not start (error: can't bind socket" && pass || fail "fallback: a test Unbound that does not start is logged"
 ctl redirect on >/dev/null
-assert_eq "fallback: logged once" 1 "$(tail -n +"$((log_mark + 1))" "$D/log/module.log" | grep -c 'the test Unbound did not start')"
+assert_eq "fallback: logged once" 1 "$(tail -n +"$((log_mark + 1))" "$DATA/log/module.log" | grep -c 'the test Unbound did not start')"
 echo 3 > "$STUB_STATE/probe"; ctl redirect on >/dev/null
 wait_for 10 eval '[ -z "$(netdns)" ] && not_bypassed' && pass || fail "fallback: ends when the test Unbound cannot start"
 rm -f "$STUB_STATE/test-start-fails"
@@ -217,14 +217,14 @@ ctl settings-apply PREFETCH=1 >/dev/null
 # The same through a restart (where Unbound sends from, which only a start
 # takes): its wait has three probes more than UNBOUND_APPLY_TIMEOUT
 # (apply_timeout), and needs them here.
-_ub="$(cat "$STUB_STATE/unbound.pid")"; _m="$(calls_mark)"; _s="$(date +%s)"
+old_unbound="$(cat "$STUB_STATE/unbound.pid")"; mark="$(calls_mark)"; started="$(date +%s)"
 assert_contains "held off: a restart's settings applied though the checks are slow" '"applied":true' \
     "$(ctl settings-apply UPSTREAM_IPV6=0)"
-_e=$(( $(date +%s) - _s ))
-calls_after "$_m" | grep -q '^unbound-control reload' && fail "held off, slow checks: a restart, not a reload" || pass
-[ "$(cat "$STUB_STATE/unbound.pid")" != "$_ub" ] && pass || fail "held off, slow checks: Unbound restarted"
-[ "$_e" -gt "$UNBOUND_APPLY_TIMEOUT" ] && pass \
-    || fail "held off, slow checks: the restart took ${_e} s, not the more than UNBOUND_APPLY_TIMEOUT it needs here"
+took=$(( $(date +%s) - started ))
+calls_after "$mark" | grep -q '^unbound-control reload' && fail "held off, slow checks: a restart, not a reload" || pass
+[ "$(cat "$STUB_STATE/unbound.pid")" != "$old_unbound" ] && pass || fail "held off, slow checks: Unbound restarted"
+[ "$took" -gt "$UNBOUND_APPLY_TIMEOUT" ] && pass \
+    || fail "held off, slow checks: the restart took ${took} s, not the more than UNBOUND_APPLY_TIMEOUT it needs here"
 bypassed && pass || fail "held off, slow checks: held off with the new Unbound"
 rm -f "$STUB_STATE/probe-delay"; unset UNBOUND_PROBE_TIMEOUT
 echo 3 > "$STUB_STATE/probe"; echo 3 > "$STUB_STATE/probe-network"; ctl redirect on >/dev/null
@@ -235,53 +235,53 @@ ctl settings-apply UPSTREAM_IPV6=1 >/dev/null
 # way, not after all the probes that would follow.
 health_daemon
 echo 4 > "$STUB_STATE/probe-delay"
-_p="$(probes)"; echo none > "$STUB_STATE/probe"; counts 10 10
-wait_for 10 eval '[ "$(probes)" -gt "$_p" ]' || fail "a slow check under way"
-_s="$(date +%s)"; ctl stop >/dev/null
-[ $(( $(date +%s) - _s )) -le 9 ] && pass || fail "stopped during a slow check: after the probe under way ($(( $(date +%s) - _s )) s)"
+probes_before="$(probes)"; echo none > "$STUB_STATE/probe"; counts 10 10
+wait_for 10 eval '[ "$(probes)" -gt "$probes_before" ]' || fail "a slow check under way"
+started="$(date +%s)"; ctl stop >/dev/null
+[ $(( $(date +%s) - started )) -le 9 ] && pass || fail "stopped during a slow check: after the probe under way ($(( $(date +%s) - started )) s)"
 rm -f "$STUB_STATE/probe-delay"
 
 # custom.conf sets the root's upstream itself: the switch back is a plain
 # reload, which restores exactly what the files say (the commands would put
 # back the settings' upstream instead), with the statistics kept.
 rm -f "$STUB_STATE/test-start-delay"
-cat > "$D/custom.conf" <<'EOF'
+cat > "$DATA/custom.conf" <<'EOF'
 forward-zone:
     name: "."
     forward-addr: 192.0.2.2
 EOF
 into_fallback
-stub_counts 40 10; _q="$(queries_now)"
-echo 3 > "$STUB_STATE/probe"; _m="$(calls_mark)"; ctl redirect on >/dev/null
+stub_counts 40 10; queries_before="$(queries_now)"
+echo 3 > "$STUB_STATE/probe"; mark="$(calls_mark)"; ctl redirect on >/dev/null
 wait_for 10 eval '[ -z "$(netdns)" ] && not_bypassed' && pass || fail "custom root: the fallback ends"
-_n="$(calls_after "$_m" | grep -c '^unbound-control reload$')"
-assert_eq "custom root: back with one plain reload" 1 "$_n"
-[ "$_n" = 1 ] || printf 'calls after the mark:\n%s\nlog:\n%s\n' "$(calls_after "$_m")" "$(tail -n 8 "$D/log/module.log")" >&2
-calls_after "$_m" | grep -q '^unbound-control \(forward_remove\|forward_add +t\|insecure_remove\|set_option val-permissive-mode: no\)' \
+reloads="$(calls_after "$mark" | grep -c '^unbound-control reload$')"
+assert_eq "custom root: back with one plain reload" 1 "$reloads"
+[ "$reloads" = 1 ] || printf 'calls after the mark:\n%s\nlog:\n%s\n' "$(calls_after "$mark")" "$(tail -n 8 "$DATA/log/module.log")" >&2
+calls_after "$mark" | grep -q '^unbound-control \(forward_remove\|forward_add +t\|insecure_remove\|set_option val-permissive-mode: no\)' \
     && fail "custom root: the settings' upstream not put in its place" || pass
-[ "$(queries_now)" -ge "$_q" ] && pass || fail "custom root: statistics kept across the reload ($_q -> $(queries_now))"
+[ "$(queries_now)" -ge "$queries_before" ] && pass || fail "custom root: statistics kept across the reload ($queries_before -> $(queries_now))"
 jump_present && pass || fail "custom root: the redirect stays on"
 # The same when the test Unbound does not start and Unbound itself is
 # asked: switched back once, not again when the fallback ends.
 into_fallback
 : > "$STUB_STATE/test-start-fails"
-echo 3 > "$STUB_STATE/probe"; _m="$(calls_mark)"; ctl redirect on >/dev/null
+echo 3 > "$STUB_STATE/probe"; mark="$(calls_mark)"; ctl redirect on >/dev/null
 wait_for 10 eval '[ -z "$(netdns)" ] && not_bypassed' && pass || fail "custom root: ends when the test Unbound does not start"
-assert_eq "custom root: then too, one reload" 1 "$(calls_after "$_m" | grep -c '^unbound-control reload$')"
+assert_eq "custom root: then too, one reload" 1 "$(calls_after "$mark" | grep -c '^unbound-control reload$')"
 rm -f "$STUB_STATE/test-start-fails"
 # A reload that Unbound does not survive: it is started again, on its own
 # upstream, and the fallback is over.
 into_fallback
-_ub="$(cat "$STUB_STATE/unbound.pid")"
+old_unbound="$(cat "$STUB_STATE/unbound.pid")"
 : > "$STUB_STATE/reload-dies"
 echo 3 > "$STUB_STATE/probe"; ctl redirect on >/dev/null
 wait_for 20 eval '[ -z "$(netdns)" ] && new_ub && jump_present' && pass \
-    || fail "custom root: a reload Unbound does not survive: started again (log: $(tail -n 3 "$D/log/module.log"))"
+    || fail "custom root: a reload Unbound does not survive: started again (log: $(tail -n 3 "$DATA/log/module.log"))"
 new_log_has "health: Unbound did not switch back from the network's DNS servers; restarting it" && pass \
     || fail "custom root: a failed switch back is logged"
 rm -f "$STUB_STATE/reload-dies"
-cp "$TMP/custom.keep" "$D/custom.conf"
-ctl stop >/dev/null; wait_for 10 eval '! [ -f "$D/run/daemon.pid" ]'
+cp "$TMP/custom.keep" "$DATA/custom.conf"
+ctl stop >/dev/null; wait_for 10 eval '! [ -f "$DATA/run/daemon.pid" ]'
 
 rm -f "$STUB_STATE/dns-servers" "$STUB_STATE/probe-network" "$STUB_STATE/test-start-delay"
 echo 3 > "$STUB_STATE/probe"
@@ -327,12 +327,12 @@ settled() {
       . "$MOD/lib/daemon.sh"; redirect_settled )
 }
 sleep 60 & fake_ub=$!
-echo "$fake_ub" > "$D/run/unbound.pid"
-echo "$fake_ub" > "$D/run/bypass"
+echo "$fake_ub" > "$DATA/run/unbound.pid"
+echo "$fake_ub" > "$DATA/run/bypass"
 settled && pass || fail "held off for the Unbound that runs: settled"
-echo 1 > "$D/run/bypass"
+echo 1 > "$DATA/run/bypass"
 settled && fail "a hold for an earlier Unbound counts as settled" || pass
 kill "$fake_ub"; wait "$fake_ub" 2>/dev/null
-rm -f "$D/run/unbound.pid" "$D/run/bypass"
+rm -f "$DATA/run/unbound.pid" "$DATA/run/bypass"
 
 done_testing
