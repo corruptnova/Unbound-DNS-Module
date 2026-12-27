@@ -3,117 +3,153 @@
 # shellcheck shell=sh
 
 # netdns_read: the default network's DNS servers, from "dumpsys connectivity".
-# Sets net_id (the network's id, empty if there is none), net_none (1 when
-# Android says there is no default network) and net_dns (at most four,
-# space-separated, in Android's order). IPv6 servers only when Unbound may
-# use IPv6 (ipv6_upstream), never link-local ones. Returns 0 when there is
-# at least one. Also sets net_is_lan (1 when its transports include WIFI or
-# ETHERNET and not VPN), net_is_vpn (1 when they include VPN) and net_domains
-# (the domains it announces, space-separated; Android prints "null" for none),
-# net_transports (its transports, space-separated: WIFI, CELLULAR, VPN...) and
-# net_capabilities (its capabilities, "&"-separated, as Android prints them).
+# Returns 0 when there is at least one. Sets:
+#   $net_id            the network's id, empty if there is none
+#   $net_none          1 when Android says there is no default network
+#   $net_dns           at most four servers, space-separated, in Android's
+#                      order: IPv6 ones only when Unbound may use IPv6
+#                      (ipv6_upstream), never link-local ones
+#   $net_is_lan        1 when its transports include WIFI or ETHERNET, not VPN
+#   $net_is_vpn        1 when they include VPN
+#   $net_transports    all of them, space-separated: WIFI, CELLULAR, VPN...
+#   $net_domains       the domains it announces, space-separated
+#   $net_capabilities  its capabilities, "&"-separated, as Android prints them
 #
 # Android lists each network as one line, "NetworkAgentInfo{network{100} ...
 # ni{WIFI CONNECTED extra: "<Wi-Fi name>"} ... lp{{... DnsAddresses: [
 # /10.0.2.3,/10.0.2.4 ] ...}} ...}". The servers are the first
 # " DnsAddresses: [" after " lp{" (stacked links come later, and
-# ValidatedPrivateDnsAddresses has no space before "Dns"), so a Wi-Fi name
-# with that text in it is not read as them. One that has " lp{" in it too
-# could set its own network's servers, which whoever runs that network sets
-# anyway; its 32 bytes are too few to also pass for another network's line
-# and name a server. The transports come from the same line's last
-# " nc{[ Transports: ... ]" and the domains from "Domains:" inside the link,
-# before the last " nc{": nothing before " lp{" is read as either, and the
-# domains (a VPN app sets its own) are not read as the transports. Text
-# Android prints inside nc{} after the transports could still pass for them.
+# ValidatedPrivateDnsAddresses has no space before "Dns"), so a Wi-Fi name with
+# that text in it is not read as them. One that has " lp{" in it too could set
+# its own network's servers, which whoever runs that network sets anyway; its 32
+# bytes are too few to also pass for another network's line and name a server.
+# The transports come from the same line's last " nc{[ Transports: ... ]" and
+# the domains from "Domains:" inside the link, before the last " nc{": nothing
+# before " lp{" is read as either, and the domains (a VPN app sets its own) are
+# not read as the transports. Text Android prints inside nc{} after the
+# transports could still pass for them.
 netdns_read() {
-    local dns_list count default_seen networks line id link noglob domains part
-    local transports wired word ipv6 rest address
-    net_id=""; net_none=0; net_dns=""; dns_list=""; count=0; default_seen=0; net_is_lan=0; net_is_vpn=0; net_domains=""
-    net_transports=""; net_capabilities=""
+    local networks
+    net_id=""; net_none=0; net_dns=""; net_is_lan=0; net_is_vpn=0
+    net_transports=""; net_domains=""; net_capabilities=""
+    # "adn" starts the line that names the default network, "nai" each
+    # network's own.
     networks="$(dumpsys connectivity 2>/dev/null | sed -n \
         -e 's/^[[:space:]]*Active default network:[[:space:]]*/adn /p' \
         -e '/ lp{/s/^/nai /p')"
+    _net_find_default "$networks"
+    [ -n "$net_id" ] || return 1
+    _net_find_line "$networks"
+    glob_off
+    _net_read_domains "$net_line"
+    _net_read_transports "$net_line"
+    _net_read_dns "$net_line"
+    glob_back
+    [ -n "$net_dns" ]
+}
+
+# _net_find_default NETWORKS: $net_id and $net_none, from the first "adn" line.
+_net_find_default() {
+    local line
     while IFS= read -r line; do
         case "$line" in
-            "adn "*)
-                [ "$default_seen" = 0 ] || continue
-                default_seen=1; line="${line#adn }"
-                case "$line" in
-                    none) net_none=1 ;;
-                    [0-9]*) net_id="${line%%[!0-9]*}" ;;
-                esac ;;
+            "adn none") net_none=1; return 0 ;;
+            "adn "[0-9]*) line="${line#adn }"; net_id="${line%%[!0-9]*}"; return 0 ;;
+            "adn "*) return 0 ;;
         esac
     done <<EOT
-$networks
+$1
 EOT
-    [ -n "$net_id" ] || return 1
+}
+
+# _net_find_line NETWORKS: in $net_line, what the default network's own line
+# says from its link (" lp{") on; empty when there is no such line.
+_net_find_line() {
+    local line id
+    net_line=""
     while IFS= read -r line; do
         case "$line" in "nai "*) ;; *) continue ;; esac
         # Its id: the first "network{N}", before its link.
         id="${line%%" lp{"*}"; id="${id#*"network{"}"; id="${id%%"}"*}"
         [ "$id" = "$net_id" ] || continue
-        line="${line#*" lp{"}"
-        link="${line%" nc{"*}"
-        # Split without expanding: a domain of "*" is text, not file names.
-        case "$-" in *f*) noglob=1 ;; *) noglob=0; set -f ;; esac
-        case "$link" in
-            *" Domains: "*)
-                domains="${link#*" Domains: "}"
-                domains="${domains%%" MTU:"*}"; domains="${domains%%" Routes:"*}"
-                domains="${domains%%" TcpBufferSizes:"*}"; domains="${domains%%" Stacked:"*}"
-                domains="${domains%%"}"*}"
-                while :; do case "$domains" in *,*) domains="${domains%%,*} ${domains#*,}" ;; *) break ;; esac; done
-                for part in $domains; do
-                    [ "$part" = null ] || net_domains="$net_domains $part"
-                done
-                net_domains="${net_domains# }" ;;
-        esac
-        case "$line" in
-            *" nc{[ Transports: "*)
-                transports="${line##*" nc{[ Transports: "}"; transports="${transports%%"]"*}"
-                # Its capabilities ("&"-separated), for the Network card.
-                case "$transports" in
-                    *"Capabilities: "*) net_capabilities="${transports#*"Capabilities: "}"; net_capabilities="${net_capabilities%%" "*}" ;;
-                esac
-                net_is_vpn=0; wired=0
-                transports="$transports|"
-                while [ -n "$transports" ]; do
-                    part="${transports%%|*}"; transports="${transports#*|}"
-                    # "WIFI|VPN Capabilities: ..." or "WIFI VPN": words up to
-                    # the capabilities.
-                    for word in $part; do
-                        case "$word" in *:) break 2 ;; VPN) net_is_vpn=1 ;; WIFI|ETHERNET) wired=1 ;; esac
-                        net_transports="${net_transports:+$net_transports }$word"
-                    done
-                done
-                [ "$wired" = 1 ] && [ "$net_is_vpn" = 0 ] && net_is_lan=1 ;;
-        esac
-        [ "$noglob" = 1 ] || set +f
-        case "$line" in *" DnsAddresses: ["*) ;; *) break ;; esac
-        line="${line#*" DnsAddresses: ["}"
-        dns_list="${line%%"]"*}"
-        break
+        net_line="${line#*" lp{"}"
+        return 0
     done <<EOT
-$networks
+$1
 EOT
-    ipv6_upstream && ipv6=1 || ipv6=0
-    rest="$dns_list,"
-    while [ -n "$rest" ] && [ "$count" -lt 4 ]; do
-        address="${rest%%,*}"; rest="${rest#*,}"
-        address="${address#"${address%%[! ]*}"}"; address="${address%"${address##*[! ]}"}"
-        address="${address##*/}"                    # "/10.0.2.3", or "host/10.0.2.3"
-        case "$address" in
-            *[!0-9.]*|*.*.*.*.*) ;;
-            [0-9]*.[0-9]*.[0-9]*.[0-9]*) net_dns="$net_dns $address"; count=$((count + 1)); continue ;;
-        esac
-        case "$address" in
-            *[!0-9A-Fa-f:.]*|[Ff][Ee][89AaBb][0-9A-Fa-f]:*) ;;
-            *:*:*) [ "$ipv6" = 1 ] && { net_dns="$net_dns $address"; count=$((count + 1)); } ;;
-        esac
+}
+
+# _net_read_domains LINE: $net_domains. Android prints "null" for none.
+_net_read_domains() {
+    local link domains next domain IFS
+    link="${1%" nc{"*}"
+    case "$link" in *" Domains: "*) domains="${link#*" Domains: "}" ;; *) return 0 ;; esac
+    # They end where the next field starts, which one depends on the version.
+    for next in " MTU:" " Routes:" " TcpBufferSizes:" " Stacked:" "}"; do
+        domains="${domains%%"$next"*}"
     done
-    net_dns="${net_dns# }"
-    [ -n "$net_dns" ]
+    IFS=" ,$TAB"
+    for domain in $domains; do
+        case "$domain" in ''|null) ;; *) net_domains="${net_domains:+$net_domains }$domain" ;; esac
+    done
+}
+
+# _net_read_transports LINE: $net_transports, $net_is_lan, $net_is_vpn and
+# $net_capabilities, from "WIFI|VPN Capabilities: A&B ..." (or "WIFI VPN ...").
+_net_read_transports() {
+    local transports word is_wired IFS
+    case "$1" in *" nc{[ Transports: "*) ;; *) return 0 ;; esac
+    transports="${1##*" nc{[ Transports: "}"; transports="${transports%%"]"*}"
+    case "$transports" in
+        *"Capabilities: "*)
+            net_capabilities="${transports#*"Capabilities: "}"
+            net_capabilities="${net_capabilities%%" "*}" ;;
+    esac
+    is_wired=0
+    IFS=" |$TAB"
+    for word in $transports; do
+        case "$word" in
+            '') continue ;;
+            *:) break ;;                    # the transports end here
+            VPN) net_is_vpn=1 ;;
+            WIFI|ETHERNET) is_wired=1 ;;
+        esac
+        net_transports="${net_transports:+$net_transports }$word"
+    done
+    [ "$is_wired" = 0 ] || [ "$net_is_vpn" = 1 ] || net_is_lan=1
+}
+
+# _net_read_dns LINE: $net_dns.
+_net_read_dns() {
+    local list address use_ipv6 count IFS
+    case "$1" in *" DnsAddresses: ["*) ;; *) return 0 ;; esac
+    list="${1#*" DnsAddresses: ["}"; list="${list%%"]"*}"
+    use_ipv6=0; ipv6_upstream && use_ipv6=1
+    count=0
+    IFS=,
+    for address in $list; do
+        [ "$count" -lt 4 ] || break
+        address="${address#"${address%%[! ]*}"}"    # the spaces before it
+        address="${address%"${address##*[! ]}"}"    # and after it
+        address="${address##*/}"                    # "/10.0.2.3", or "host/10.0.2.3"
+        _net_usable_server "$address" "$use_ipv6" || continue
+        net_dns="${net_dns:+$net_dns }$address"
+        count=$((count + 1))
+    done
+}
+
+# _net_usable_server ADDRESS USE_IPV6: an IPv4 address, or, where Unbound may
+# use IPv6, an IPv6 one that is not link-local.
+_net_usable_server() {
+    case "$1" in
+        *[!0-9.]*|*.*.*.*.*) ;;
+        [0-9]*.[0-9]*.[0-9]*.[0-9]*) return 0 ;;
+    esac
+    case "$1" in
+        *[!0-9A-Fa-f:.]*|[Ff][Ee][89AaBb][0-9A-Fa-f]:*) return 1 ;;
+        *:*:*) [ "$2" = 1 ] ;;
+        *) return 1 ;;
+    esac
 }
 
 # upstream_network ADDR...: Unbound forwards everything to these servers, and
@@ -126,86 +162,24 @@ upstream_network() {
         && [ "$(ubctl set_option val-permissive-mode: yes 2>/dev/null)" = ok ]
 }
 
-# custom_sets_root: the custom.conf in use sets something for the root that
-# the switch to the network's servers replaces: a forward or stub zone for
-# ".", domain-insecure "." or val-permissive-mode. Switching back with
-# commands would put the settings' upstream and DNSSEC handling in their
-# place. Comments and quoted text do not count, and a refused custom.conf
-# is not in use (write_main_conf leaves it out).
+# custom_sets_root: the custom.conf in use sets something for the root that the
+# switch to the network's servers replaces: a forward or stub zone for ".",
+# domain-insecure "." or val-permissive-mode. Switching back with commands would
+# put the settings' upstream and DNSSEC handling in their place. A refused
+# custom.conf is not in use (write_main_conf leaves it out).
 custom_sets_root() {
-    [ -f "$DATA/custom.conf" ] && [ -z "$(custom_locked "$DATA/custom.conf")" ] || return 1
-    LC_ALL=C awk '
-        # One word of the file: an option or clause (it ends with a colon,
-        # unless quoted), or a value for the option before it.
-        function word(w, quoted) {
-            if (!quoted && w ~ /:$/) {
-                k = tolower(w)
-                if (k == "forward-zone:" || k == "stub-zone:") zone = 1
-                else if (k ~ /^(server|remote-control|auth-zone|view|rpz|python|dynlib|cachedb|dnstap|dnscrypt|ipset):$/) zone = 0
-                if (k == "val-permissive-mode:") found = 1
-                return
-            }
-            if (w == "." && ((k == "name:" && zone) || k == "domain-insecure:")) found = 1
-        }
-        {
-            t = ""; q = ""
-            for (i = 1; i <= length($0); i++) {
-                c = substr($0, i, 1)
-                if (q != "") {
-                    if (c == q) { word(t, 1); t = ""; q = "" } else t = t c
-                    continue
-                }
-                if (c == "#") break
-                if (c == "\"" || c == "\047") { if (t != "") word(t, 0); t = ""; q = c; continue }
-                if (c == " " || c == "\t" || c == "\r") { if (t != "") word(t, 0); t = ""; continue }
-                t = t c
-                # "name:value" without a space: an option ends at its colon
-                # (an IPv6 address, starting with a digit, does not).
-                if (c == ":" && t ~ /^[A-Za-z][A-Za-z0-9-]*:$/) { word(t, 0); t = "" }
-            }
-            if (t != "") word(t, 0)
-        }
-        END { exit !found }' "$DATA/custom.conf"
+    _custom_in_use || return 1
+    LC_ALL=C awk -v ask=root -f "$LIB_DIR/customconf.awk" "$DATA/custom.conf"
 }
 
-# custom_zones: the zones the custom.conf in use sets up itself, lowercase
-# with a final dot, space-separated, each with a space before it: the name
-# of a forward or stub zone, a local-zone and a domain-insecure. Read as
-# custom_sets_root does: comments and quoted text do not count, and a
-# refused custom.conf is not in use.
+_custom_in_use() { [ -f "$DATA/custom.conf" ] && [ -z "$(custom_locked "$DATA/custom.conf")" ]; }
+
+# custom_zones: the zones the custom.conf in use sets up itself, lowercase with a
+# final dot, space-separated, each with a space before it: the name of a forward
+# or stub zone, a local-zone and a domain-insecure.
 custom_zones() {
-    [ -f "$DATA/custom.conf" ] && [ -z "$(custom_locked "$DATA/custom.conf")" ] || return 0
-    LC_ALL=C awk '
-        function word(w, quoted) {
-            if (!quoted && w ~ /:$/) {
-                k = tolower(w); nv = 0
-                if (k == "forward-zone:" || k == "stub-zone:") zone = 1
-                else if (k ~ /^(server|remote-control|auth-zone|view|rpz|python|dynlib|cachedb|dnstap|dnscrypt|ipset):$/) zone = 0
-                return
-            }
-            nv++
-            if ((k == "name:" && zone) || k == "domain-insecure:" || (k == "local-zone:" && nv == 1)) {
-                w = tolower(w); sub(/\.$/, "", w)
-                if (w != "") out = out " " w "."
-            }
-        }
-        {
-            t = ""; q = ""
-            for (i = 1; i <= length($0); i++) {
-                c = substr($0, i, 1)
-                if (q != "") {
-                    if (c == q) { word(t, 1); t = ""; q = "" } else t = t c
-                    continue
-                }
-                if (c == "#") break
-                if (c == "\"" || c == "\047") { if (t != "") word(t, 0); t = ""; q = c; continue }
-                if (c == " " || c == "\t" || c == "\r") { if (t != "") word(t, 0); t = ""; continue }
-                t = t c
-                if (c == ":" && t ~ /^[A-Za-z][A-Za-z0-9-]*:$/) { word(t, 0); t = "" }
-            }
-            if (t != "") word(t, 0)
-        }
-        END { print out }' "$DATA/custom.conf"
+    _custom_in_use || return 0
+    LC_ALL=C awk -v ask=zones -f "$LIB_DIR/customconf.awk" "$DATA/custom.conf"
 }
 
 # upstream_restore: back to the upstream the settings name: recursive, or

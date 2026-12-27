@@ -49,6 +49,11 @@ log() {
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
+# glob_off, glob_back: between the two, "for WORD in $list" only splits the list:
+# a word like "*" is text there, not file names.
+glob_off() { case "$-" in *f*) glob_was_off=1 ;; *) glob_was_off=0; set -f ;; esac; }
+glob_back() { [ "$glob_was_off" = 1 ] || set +f; }
+
 # setting_var KEY [DEFAULT]: the value in $setting_value (the last line for KEY
 # wins; empty is DEFAULT). Starts no process (for the supervisor's quiet path).
 setting_var() {

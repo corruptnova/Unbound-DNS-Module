@@ -148,54 +148,44 @@ _backup_decode() { ! grep -Evq '^[A-Za-z0-9+/]*=?=?$' "$1" && base64 -d < "$1" >
 # $backup_resolver say what it is. Ends the command when it is no backup, or not
 # a whole one.
 backup_read() {
-    local file line invalid count key value valid default min_ttl max_ttl enabled name
-    local url id
+    local file
     valid_backup "$1" || die "not the name of a backup"
-    for file in "$RUN"/restore.*; do          # left by one that was killed
-        [ -d "$file" ] && ! alive "${file##*.}" ctl.sh && rm -rf "$file"
+    _backup_split "$1"
+    for file in notes settings forwarders sources apps; do true > "$restore_dir/$file"; done
+    _backup_head
+    _backup_settings
+    _backup_servers "$1"
+    _backup_lists
+    _backup_note_count "$(_backup_domains "$restore_dir/raw/allow" "$restore_dir/allow")" "entry of the allowlist" "entries of the allowlist"
+    _backup_note_count "$(_backup_domains "$restore_dir/raw/block" "$restore_dir/block")" "entry of your blocklist" "entries of your blocklist"
+    _backup_apps
+    _backup_custom_conf
+    _backup_local_lists
+    _backup_need_room
+    rm -rf "$restore_dir/raw"
+}
+
+# _backup_split NAME: make $restore_dir, and put each section's lines in a file
+# of their own there, raw/SECTION (see backup.awk). Sets $backup_id.
+_backup_split() {
+    local folder file section
+    for folder in "$RUN"/restore.*; do          # left by one that was killed
+        [ -d "$folder" ] && ! alive "${folder##*.}" ctl.sh && rm -rf "$folder"
     done
     restore_dir="$RUN/restore.$$"
     trap 'rm -rf "$restore_dir"' EXIT
     rm -rf "$restore_dir"
     mkdir -m 0700 "$restore_dir" && mkdir "$restore_dir/raw" "$restore_dir/local" || die "no room for the backup"
-    download_read "$1" > "$restore_dir/file" 2>/dev/null || die "$1 could not be read from the Download folder"
-    backup_id="$(sha256sum < "$restore_dir/file" | cut -d' ' -f1)"
+    file="$restore_dir/file"
+    download_read "$1" > "$file" 2>/dev/null || die "$1 could not be read from the Download folder"
+    backup_id="$(sha256sum < "$file" | cut -d' ' -f1)"
     # awk takes a line whole into memory, and no backup has one this long.
-    [ "$(fold -b -w 8192 < "$restore_dir/file" | wc -l)" = "$(wc -l < "$restore_dir/file")" ] || die "$1 is not a backup of this module"
-    # Each section's lines go to raw/NAME (a local list's to raw/local.N, its
-    # name to raw/names, line N). The most lines a section of choices may
-    # have keeps the checks below quick, whatever the file.
-    for file in settings servers lists allow block apps custom.conf names head other; do true > "$restore_dir/raw/$file"; done
-    LC_ALL=C awk -v d="$restore_dir/raw/" -v locals="$BACKUP_LOCAL_N" -v bom="$(printf '\357\273\277')" '
-        BEGIN {
-            max["settings"] = 200; max["servers"] = 100; max["lists"] = 2000; max["apps"] = 5000
-            max["custom.conf"] = 100000; max["head"] = 100
-            max["allow"] = max["block"] = max["local"] = 0
-            out = "head"; code = 5
-        }
-        NR == 1 && substr($0, 1, 3) == bom { $0 = substr($0, 4) }
-        { sub(/\r$/, "") }
-        $0 == "" || /^#/ { next }
-        !begun {
-            if ($0 !~ /^unbound-dns-backup [0-9]+$/) { code = 3; exit }
-            if ($2 != 1) { code = 4; exit }
-            begun = 1; next
-        }
-        $0 == "[end]" { code = 0; exit }
-        /^\[.*\]$/ {
-            s = substr($0, 2, length($0) - 2)
-            if (index(s, "local-list ") == 1) {
-                if (out ~ /^local/) close(d out)
-                print substr(s, 12) > (d "names"); out = "local." (++n); printf "" > (d out); kind = "local"
-                if (n > locals) { code = 3; exit }
-            } else if (s != "head" && s != "local" && (s in max)) { out = s; kind = s }
-            else { print substr(s, 1, 60) > (d "other"); out = "" }
-            next
-        }
-        out == "" { next }
-        { if (kind == "") kind = "head"; if (max[kind] && ++lines[kind] > max[kind]) { code = 3; exit } }
-        { print > (d out) }
-        END { exit (begun || code == 4 ? code : 3) }' "$restore_dir/file"
+    [ "$(fold -b -w 8192 < "$file" | wc -l)" = "$(wc -l < "$file")" ] || die "$1 is not a backup of this module"
+    for section in settings servers lists allow block apps custom.conf names head other; do
+        true > "$restore_dir/raw/$section"
+    done
+    LC_ALL=C awk -v d="$restore_dir/raw/" -v locals="$BACKUP_LOCAL_N" -v bom="$(printf '\357\273\277')" \
+        -f "$LIB_DIR/backup.awk" "$file"
     case $? in
         0) ;;
         3) die "$1 is not a backup of this module" ;;
@@ -203,33 +193,56 @@ backup_read() {
         *) die "$1 is cut short: its end is missing" ;;
     esac
     _backup_need_room
-    rm -f "$restore_dir/file"
-    true > "$restore_dir/notes"; true > "$restore_dir/settings"; true > "$restore_dir/forwarders"; true > "$restore_dir/sources"; true > "$restore_dir/apps"
+    rm -f "$file"
+}
+
+# Each of the next reads one section of raw/, keeps what is valid here, and
+# notes what is not.
+
+# _backup_head: when it was saved and by which version; and the sections this
+# version does not know.
+_backup_head() {
+    local title
     backup_saved_at="$(json_num "$(sed -n 's/^saved=//p' "$restore_dir/raw/head" | head -n 1 | cut -c1-12)")"
     backup_module="$(sed -n 's/^module=//p' "$restore_dir/raw/head" | head -n 1)"
     case "$backup_module" in *[!A-Za-z0-9._-]*) backup_module="" ;; esac
-    while IFS= read -r line; do
-        case "$line" in *[!A-Za-z0-9\ ._-]*) line="?" ;; esac
-        _backup_note "[$line] left out: not something this version knows"
+    while IFS= read -r title; do
+        case "$title" in *[!A-Za-z0-9\ ._-]*) title="?" ;; esac
+        _backup_note "[$title] left out: not something this version knows"
     done < "$restore_dir/raw/other"
+}
 
-    # The settings; the last of two lines for one counts.
+_backup_settings() {
+    local line invalid key value valid default min_ttl max_ttl
     backup_resolver="$(setting_default RESOLVER)"
     min_ttl="$(setting_default CACHE_MIN_TTL)"; max_ttl="$(setting_default CACHE_MAX_TTL)"
-    awk '{ k = $0; sub(/=.*/, "", k); v[k] = $0; if (!(k in s)) { s[k] = 1; o[++n] = k } }
-         END { for (i = 1; i <= n; i++) print v[o[i]] }' "$restore_dir/raw/settings" > "$restore_dir/raw/set"
+    # The last of two lines for one setting counts.
+    awk '{ key = $0; sub(/=.*/, "", key); if (!(key in line)) order[++n] = key; line[key] = $0 }
+         END { for (i = 1; i <= n; i++) print line[order[i]] }' "$restore_dir/raw/settings" > "$restore_dir/raw/set"
     invalid=0
     while IFS= read -r line; do
         key="${line%%=*}"; value="${line#*=}"
         case "$key" in "$line"|''|*[!A-Z0-9_]*) invalid=$((invalid + 1)); continue ;; esac
-        valid=0; default=24
-        if [ "$key" = REFRESH_HOURS ]; then num_in "$value" 1 168 && valid=1
+        valid=0
+        if [ "$key" = REFRESH_HOURS ]; then
+            default=24
+            num_in "$value" 1 168 && valid=1
         elif is_setting_key "$key"; then
-            setting_valid "$key" "$value" && valid=1
             default="$(setting_default "$key")"
-        else _backup_note "$(printf '%s' "$key" | cut -c1-40) left out: not a setting of this version"; continue; fi
-        [ "$valid" = 1 ] || { _backup_note "$key: its value is not valid here, so it goes to its default"; continue; }
-        case "$key" in RESOLVER) backup_resolver="$value" ;; CACHE_MIN_TTL) min_ttl="$value" ;; CACHE_MAX_TTL) max_ttl="$value" ;; esac
+            setting_valid "$key" "$value" && valid=1
+        else
+            _backup_note "$(printf '%s' "$key" | cut -c1-40) left out: not a setting of this version"
+            continue
+        fi
+        if [ "$valid" = 0 ]; then
+            _backup_note "$key: its value is not valid here, so it goes to its default"
+            continue
+        fi
+        case "$key" in
+            RESOLVER) backup_resolver="$value" ;;
+            CACHE_MIN_TTL) min_ttl="$value" ;;
+            CACHE_MAX_TTL) max_ttl="$value" ;;
+        esac
         [ "$value" = "$default" ] || printf '%s\n' "$line" >> "$restore_dir/settings"
     done < "$restore_dir/raw/set"
     _backup_note_count "$invalid" "setting" "settings"
@@ -237,53 +250,75 @@ backup_read() {
         _backup_note "CACHE_MIN_TTL and CACHE_MAX_TTL: the minimum is above the maximum, so both go to their defaults"
         sed -i '/^CACHE_M[AI][XN]_TTL=/d' "$restore_dir/settings"
     fi
+}
 
+# _backup_servers NAME: the user's own servers, at most 8.
+_backup_servers() {
+    local server invalid count
     invalid=0; count=0
-    while IFS= read -r line; do
-        if ! valid_forwarder "$line"; then invalid=$((invalid + 1))
-        elif [ "$count" -lt 8 ]; then count=$((count + 1)); printf '%s\n' "$line" >> "$restore_dir/forwarders"
-        else count=9; fi
+    while IFS= read -r server; do
+        if ! valid_forwarder "$server"; then invalid=$((invalid + 1)); continue; fi
+        count=$((count + 1))
+        [ "$count" -gt 8 ] || printf '%s\n' "$server" >> "$restore_dir/forwarders"
     done < "$restore_dir/raw/servers"
     _backup_note_count "$invalid" "server" "servers"
     [ "$count" -le 8 ] || _backup_note "only the first 8 servers are used"
     [ "$backup_resolver" != custom ] || [ "$count" -gt 0 ] || die "$1 chooses servers of your own but has no valid server"
+}
 
+_backup_lists() {
+    local enabled name url id invalid
     invalid=0
     while IFS="$TAB" read -r enabled name url; do
         case "$enabled" in 0|1) ;; *) invalid=$((invalid + 1)); continue ;; esac
         { valid_name "$name" && valid_url "$url"; } || { invalid=$((invalid + 1)); continue; }
         id="$(url_id "$url")"
-        grep -q "^$id$TAB" "$restore_dir/sources" || printf '%s\t%s\t%s\t%s\n' "$id" "$enabled" "$name" "$url" >> "$restore_dir/sources"
+        grep -q "^$id$TAB" "$restore_dir/sources" \
+            || printf '%s\t%s\t%s\t%s\n' "$id" "$enabled" "$name" "$url" >> "$restore_dir/sources"
     done < "$restore_dir/raw/lists"
     _backup_note_count "$invalid" "list" "lists"
+}
 
-    _backup_note_count "$(_backup_domains "$restore_dir/raw/allow" "$restore_dir/allow")" "entry of the allowlist" "entries of the allowlist"
-    _backup_note_count "$(_backup_domains "$restore_dir/raw/block" "$restore_dir/block")" "entry of your blocklist" "entries of your blocklist"
-
+_backup_apps() {
+    local package invalid
     invalid=0
-    while IFS= read -r line; do
-        if valid_package "$line"; then printf '%s\n' "$line"; else invalid=$((invalid + 1)); fi
+    while IFS= read -r package; do
+        if valid_package "$package"; then printf '%s\n' "$package"; else invalid=$((invalid + 1)); fi
     done < "$restore_dir/raw/apps" > "$restore_dir/apps.all"
     LC_ALL=C sort -u "$restore_dir/apps.all" > "$restore_dir/apps"
     _backup_note_count "$invalid" "app" "apps"
+}
 
-    # custom.conf: the module's own, all comments, when there is none to use.
+# _backup_custom_conf: the module's own, all comments, when there is none to
+# use.
+_backup_custom_conf() {
     custom_problem=""
-    if ! _backup_decode "$restore_dir/raw/custom.conf" "$restore_dir/custom.conf"; then custom_problem="it is damaged"
-    else custom_check "$restore_dir/custom.conf"; fi
-    [ -z "$custom_problem" ] || { _backup_need_room; _backup_note "custom.conf left out: $custom_problem"; }
-    { [ -z "$custom_problem" ] && [ -s "$restore_dir/custom.conf" ]; } || cp -f "$MODDIR/conf/custom.conf" "$restore_dir/custom.conf"
+    if _backup_decode "$restore_dir/raw/custom.conf" "$restore_dir/custom.conf"; then
+        custom_check "$restore_dir/custom.conf"
+    else
+        custom_problem="it is damaged"
+    fi
+    if [ -n "$custom_problem" ]; then
+        _backup_need_room
+        _backup_note "custom.conf left out: $custom_problem"
+    elif [ -s "$restore_dir/custom.conf" ]; then
+        return 0
+    fi
+    cp -f "$MODDIR/conf/custom.conf" "$restore_dir/custom.conf"
+}
 
-    invalid=0; count=0
-    while IFS= read -r line; do
-        count=$((count + 1))
-        valid_local "$line" || { invalid=$((invalid + 1)); continue; }
-        _backup_decode "$restore_dir/raw/local.$count" "$restore_dir/local/$line" && continue
-        _backup_need_room; rm -f "$restore_dir/local/$line"; _backup_note "The local list $line left out: it is damaged"
+_backup_local_lists() {
+    local name number invalid
+    invalid=0; number=0
+    while IFS= read -r name; do
+        number=$((number + 1))
+        valid_local "$name" || { invalid=$((invalid + 1)); continue; }
+        _backup_decode "$restore_dir/raw/local.$number" "$restore_dir/local/$name" && continue
+        _backup_need_room
+        rm -f "$restore_dir/local/$name"
+        _backup_note "The local list $name left out: it is damaged"
     done < "$restore_dir/raw/names"
     _backup_note_count "$invalid" "local list" "local lists"
-    _backup_need_room
-    rm -rf "$restore_dir/raw"
 }
 
 # backup_json NAME: what backup_read found, for the preview.

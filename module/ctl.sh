@@ -695,10 +695,9 @@ apps_json() {
     printf ']}\n'
 }
 
-# diag: everything needed to see where DNS stops, as plain text.
+# cmd_diag: everything a bug report needs, as text.
 cmd_diag() {
-    local manager doh_names file ports ipt table value
-    _diag_section() { printf '\n== %s\n' "$1"; }
+    local manager
     echo "Unbound DNS module diagnostics, $(date '+%Y-%m-%d %H:%M:%S %z')"
     _diag_section "device"
     echo "module $(module_version), unbound $(unbound_version)"
@@ -708,51 +707,14 @@ cmd_diag() {
     _diag_section "status"
     status_json
     _diag_section "config in use"
-    grep -E '^[[:space:]]*(interface|interface-action|interface-view|port|access-control|access-control-view|do-ip[46]|username|chroot):' "$CONF" "$DATA/runtime.conf" 2>/dev/null
-    # The DNS-over-HTTPS servers' zones as one count, not a line each.
-    grep -vE '^[[:space:]]*(#|$|local-zone:)' "$OPTIONS_CONF" 2>/dev/null | sed 's/^/options.conf: /'
-    doh_names="$(grep -c ' always_nxdomain$' "$OPTIONS_CONF" 2>/dev/null)"
-    [ "${doh_names:-0}" = 0 ] || echo "options.conf: blocks $doh_names names of DNS-over-HTTPS servers"
-    grep -vE '^[[:space:]]*(#|$)' "$DATA/custom.conf" 2>/dev/null | sed 's/^/custom.conf: /'
-    if [ -s "$APPS" ]; then
-        echo "apps without blocking: $(grep -c . "$APPS") (uids: $(app_uids | tr '\n' ' '))"
-        for file in 4 6; do echo "their rules, IPv$file: $("$BIN/approute" list "$file" 2>&1 | tr '\n' ' ')"; done
-    fi
-    echo "Wi-Fi login app (uids): $(login_app_uids | tr '\n' ' ')"
-    echo "its rules: $("$BIN/approute" list login 2>&1 | tr '\n' ' ')"
-    # Not null, 0 or -1: Android may open the page in the browser (login.sh).
-    echo "sign-in pages in the browser: $(device_config get captive_portal_login captive_portal_custom_tabs 2>/dev/null)$([ -n "$(setting_get LOGIN_TAB_OFF)" ] && echo ' (kept in the login app by the module)')"
+    _diag_config
+    _diag_apps
     _diag_section "listening sockets (ports $UB_PORT and $HOT_PORT)"
-    ports="$(printf '(%04X|%04X)' "$UB_PORT" "$HOT_PORT")"
-    for file in /proc/net/udp /proc/net/udp6 /proc/net/tcp /proc/net/tcp6; do
-        grep -iE ":$ports " "$file" 2>/dev/null | awk -v f="${file##*/}" '{print f, $2, "uid", $8}'
-    done
+    _diag_sockets
     _diag_section "redirect rules (packet counters)"
-    for ipt in iptables ip6tables; do
-        echo "-- $ipt nat"
-        "$ipt" -w -t nat -L OUTPUT -v -n 2>&1 | head -n 6
-        "$ipt" -w -t nat -L "$NAT_CHAIN" -v -n 2>&1
-        echo "-- $ipt filter $DOT_CHAIN"
-        "$ipt" -w -L "$DOT_CHAIN" -v -n 2>&1
-    done
-    for table in mangle nat; do
-        echo "-- iptables $table $LOGIN_CHAIN"
-        iptables -w -t "$table" -L "$LOGIN_CHAIN" -v -n 2>&1
-    done
-    for table in "iptables mangle" "iptables nat" "ip6tables nat" "ip6tables filter"; do
-        echo "-- $table $HOT_CHAIN"
-        "${table% *}" -w -t "${table#* }" -L "$HOT_CHAIN" -v -n 2>&1
-    done
-    echo "-- ip6tables filter $V6_CHAIN"
-    ip6tables -w -L "$V6_CHAIN" -v -n 2>&1
-    echo "::1 answers on (for link-local DNS servers): $(awk '$1 ~ /^0+1$/ && $2 == "80" { printf "%s ", $10 }' /proc/net/ipv6_route 2>/dev/null)"
+    _diag_rules
     _diag_section "hotspot"
-    hotspot_info
-    for file in -4 -6; do _hot_ip "$file" rule show | grep -E "^($HOT_PREF|21000|18000):|iif lo oif ($(head -n 1 "$RUN/hotspot" 2>/dev/null | tr ' ' '|')) lookup" | sed "s/^/$file /"; done
-    for ipt in $(head -n 1 "$RUN/hotspot" 2>/dev/null); do
-        read -r value 2>/dev/null < "$SYSNET/ipv4/conf/$ipt/route_localnet"; echo "$ipt: route_localnet $value"
-        _hot_tc filter show dev "$ipt" ingress | head -n 12
-    done
+    _diag_hotspot
     _diag_section "networks and their DNS servers"
     dumpsys connectivity 2>/dev/null | grep -oE 'ni\{[A-Z_]+[^}]*\}|InterfaceName: [^ ]+|DnsAddresses: \[[^]]*\]|PrivateDnsServerName: [^ ]+|UsePrivateDns: [a-z]+' | head -n 40
     echo "private_dns_mode: $(settings get global private_dns_mode 2>/dev/null)"
@@ -781,6 +743,83 @@ cmd_diag() {
         _diag_section "test Unbound log (the network DNS fallback's last check)"
         tail -n 20 "$RUN/test-unbound.log" 2>/dev/null
     fi
+}
+
+_diag_section() { printf '\n== %s\n' "$1"; }
+
+_diag_config() {
+    local doh_names
+    grep -E '^[[:space:]]*(interface|interface-action|interface-view|port|access-control|access-control-view|do-ip[46]|username|chroot):' "$CONF" "$DATA/runtime.conf" 2>/dev/null
+    # The DNS-over-HTTPS servers' zones as one count, not a line each.
+    grep -vE '^[[:space:]]*(#|$|local-zone:)' "$OPTIONS_CONF" 2>/dev/null | sed 's/^/options.conf: /'
+    doh_names="$(grep -c ' always_nxdomain$' "$OPTIONS_CONF" 2>/dev/null)"
+    [ "${doh_names:-0}" = 0 ] || echo "options.conf: blocks $doh_names names of DNS-over-HTTPS servers"
+    grep -vE '^[[:space:]]*(#|$)' "$DATA/custom.conf" 2>/dev/null | sed 's/^/custom.conf: /'
+}
+
+# _diag_apps: the apps treated apart: those without blocking, and the Wi-Fi
+# login app.
+_diag_apps() {
+    local ip_version
+    if [ -s "$APPS" ]; then
+        echo "apps without blocking: $(grep -c . "$APPS") (uids: $(app_uids | tr '\n' ' '))"
+        for ip_version in 4 6; do
+            echo "their rules, IPv$ip_version: $("$BIN/approute" list "$ip_version" 2>&1 | tr '\n' ' ')"
+        done
+    fi
+    echo "Wi-Fi login app (uids): $(login_app_uids | tr '\n' ' ')"
+    echo "its rules: $("$BIN/approute" list login 2>&1 | tr '\n' ' ')"
+    # Not null, 0 or -1: Android may open the page in the browser (login.sh).
+    echo "sign-in pages in the browser: $(device_config get captive_portal_login captive_portal_custom_tabs 2>/dev/null)$([ -n "$(setting_get LOGIN_TAB_OFF)" ] && echo ' (kept in the login app by the module)')"
+}
+
+_diag_sockets() {
+    local ports file
+    ports="$(printf '(%04X|%04X)' "$UB_PORT" "$HOT_PORT")"
+    for file in /proc/net/udp /proc/net/udp6 /proc/net/tcp /proc/net/tcp6; do
+        grep -iE ":$ports " "$file" 2>/dev/null | awk -v f="${file##*/}" '{print f, $2, "uid", $8}'
+    done
+}
+
+# _diag_rules: our chains, by table. "command table" where both differ.
+_diag_rules() {
+    local ipt table
+    for ipt in iptables ip6tables; do
+        echo "-- $ipt nat"
+        "$ipt" -w -t nat -L OUTPUT -v -n 2>&1 | head -n 6
+        "$ipt" -w -t nat -L "$NAT_CHAIN" -v -n 2>&1
+        echo "-- $ipt filter $DOT_CHAIN"
+        "$ipt" -w -L "$DOT_CHAIN" -v -n 2>&1
+    done
+    for table in mangle nat; do
+        echo "-- iptables $table $LOGIN_CHAIN"
+        iptables -w -t "$table" -L "$LOGIN_CHAIN" -v -n 2>&1
+    done
+    for table in "iptables mangle" "iptables nat" "ip6tables nat" "ip6tables filter"; do
+        echo "-- $table $HOT_CHAIN"
+        "${table% *}" -w -t "${table#* }" -L "$HOT_CHAIN" -v -n 2>&1
+    done
+    echo "-- ip6tables filter $V6_CHAIN"
+    ip6tables -w -L "$V6_CHAIN" -v -n 2>&1
+    echo "::1 answers on (for link-local DNS servers): $(awk '$1 ~ /^0+1$/ && $2 == "80" { printf "%s ", $10 }' /proc/net/ipv6_route 2>/dev/null)"
+}
+
+# _diag_hotspot: its state, the routing rules around ours, and what each of its
+# interfaces ($interfaces) has set.
+_diag_hotspot() {
+    local interfaces ip_version interface value
+    hotspot_info
+    interfaces="$(head -n 1 "$RUN/hotspot" 2>/dev/null)"
+    for ip_version in -4 -6; do
+        _hot_ip "$ip_version" rule show \
+            | grep -E "^($HOT_PREF|21000|18000):|iif lo oif ($(echo "$interfaces" | tr ' ' '|')) lookup" \
+            | sed "s/^/$ip_version /"
+    done
+    for interface in $interfaces; do
+        read -r value 2>/dev/null < "$SYSNET/ipv4/conf/$interface/route_localnet"
+        echo "$interface: route_localnet $value"
+        _hot_tc filter show dev "$interface" ingress | head -n 12
+    done
 }
 
 # cache-clear: empty Unbound's DNS cache. A reload drops every cached
@@ -916,6 +955,143 @@ cmd_takeover() {
     log "install: the new version took over without a reboot"
 }
 
+# --- the smaller commands -------------------------------------------------------
+
+cmd_restart() {
+    touch "$RUN/restart"
+    stop_unbound
+    wake_daemon || cmd_start
+    echo restarting
+}
+
+# cmd_list_add URL [NAME]: a new blocklist; without NAME, its host is the name.
+cmd_list_add() {
+    local name
+    valid_url "$1" || die "invalid URL (https only, no spaces or quotes)"
+    name="$2"
+    [ -n "$name" ] || name="$(printf '%s' "$1" | sed 's|^https://||; s|[/:].*||' | cut -c1-48)"
+    valid_name "$name" || die "invalid name (letters, digits, spaces and ._()+- only)"
+    source_exists "$(url_id "$1")" && die "that list is already added"
+    run_locked update 300 source_add "$1" "$name"
+    echo
+}
+
+cmd_list_remove() {
+    valid_id "$1" || die "invalid list id"
+    source_exists "$1" || die "no such list"
+    run_locked update 300 remove_and_rebuild "$1"
+}
+
+# cmd_list_enable ID 0|1: one switched on that was never downloaded is fetched
+# in the background.
+cmd_list_enable() {
+    valid_id "$1" || die "invalid list id"
+    case "$2" in 0|1) ;; *) die "usage: list-enable ID 0|1" ;; esac
+    run_locked update 300 source_enable "$1" "$2"
+    if [ "$2" = 1 ] && [ ! -f "$CACHE/$1.parsed" ]; then
+        nohup sh "$MODDIR/ctl.sh" update-lists >/dev/null 2>&1 &
+    else
+        run_locked update 300 lists_rebuild
+    fi
+}
+
+# cmd_allow_edit add|remove DOMAIN, cmd_block_edit add|remove DOMAIN: the user's
+# own lists.
+cmd_allow_edit() {
+    local domain
+    domain="$(normalise_domain "$2")" || die "invalid domain name"
+    run_locked update 300 list_edit "$ALLOW" allowlist "$1" "$domain"
+}
+cmd_block_edit() {
+    local domain
+    domain="$(normalise_domain "$2")" \
+        || die "invalid domain name (use example.com or *.example.com; partial patterns are not possible)"
+    run_locked update 300 list_edit "$OWN_BLOCK" "own blocklist" "$1" "$domain"
+}
+
+# cmd_app_add PACKAGE: an app whose lookups are not blocked.
+cmd_app_add() {
+    local app_data
+    valid_package "$1" || die "invalid app: give its package name, like com.example.app"
+    if [ -z "$(app_uids "$1")" ]; then
+        for app_data in "$USERDE"/*/"$1" "$APPDATA/$1" "$USERDATA"/*/"$1"; do
+            [ -d "$app_data" ] && die "$1 runs as part of Android, under an ID many of its parts share: it can't be left out of the blocking"
+        done
+        die "$1 is not installed"
+    fi
+    apps_supported || die "this phone's kernel ($(uname -r)) can't tell which app a lookup comes from; version 4.17 or later can"
+    run_locked apps 30 app_edit add "$1"
+}
+
+cmd_app_remove() {
+    valid_package "$1" || die "invalid app: give its package name, like com.example.app"
+    run_locked apps 30 app_edit remove "$1"
+}
+
+# cmd_update_lists [--force] [--bg]: download the enabled lists that are due
+# (--force: all of them) and make the blocklist again; --bg: in the background.
+cmd_update_lists() {
+    local force background option
+    force=0; background=0
+    for option in "$@"; do
+        case "$option" in
+            --force) force=1 ;;
+            --bg) background=1 ;;
+            *) die "unknown option $option" ;;
+        esac
+    done
+    if [ "$background" = 0 ]; then
+        leave_app_cgroups
+        lists_update "$force"
+        return
+    fi
+    locked update && { echo "already updating"; exit 0; }
+    if [ "$force" = 1 ]; then
+        nohup sh "$MODDIR/ctl.sh" update-lists --force >/dev/null 2>&1 &
+    else
+        nohup sh "$MODDIR/ctl.sh" update-lists >/dev/null 2>&1 &
+    fi
+    echo "update started"
+}
+
+cmd_set() {
+    case "$1" in
+        refresh_hours)
+            num_in "$2" 1 168 || die "hours must be a number from 1 to 168"
+            setting_set REFRESH_HOURS "$2" ;;
+        *) die "unknown setting" ;;
+    esac
+}
+
+# cmd_log [module|unbound] [N]: the last N lines (200) of a log.
+cmd_log() {
+    local which lines argument
+    which=module; lines=200
+    for argument in "$@"; do
+        case "$argument" in
+            module|unbound) which="$argument" ;;
+            *[!0-9]*|'') die "usage: log [module|unbound] [N]" ;;
+            *) lines="$argument" ;;
+        esac
+    done
+    if [ "$which" = unbound ]; then
+        cat "$UBLOG.1" "$UBLOG" 2>/dev/null | ublog_filter | tail -n "$lines"
+    else
+        cat "$MODLOG.1" "$MODLOG" 2>/dev/null | tail -n "$lines"
+    fi
+}
+
+# cmd_netcheck [auto]: see netcheck_run.
+cmd_netcheck() {
+    lock_wait netcheck 60 || die "a network check is still running"
+    netcheck_run "$1"; unlock netcheck
+    # Unbound cannot resolve: the supervisor acts on it (hidename.sh).
+    [ -f "$RUN/health.error" ] && wake_daemon
+    netcheck_json; echo
+}
+
+# --- the commands ---------------------------------------------------------------
+
 [ -d "$RUN" ] || setup_data >/dev/null 2>&1
 
 cmd="${1:-help}"
@@ -929,105 +1105,26 @@ case "$cmd" in
     start) cmd_start ;;
     stop) cmd_stop ;;
     takeover) cmd_takeover ;;
-    restart)
-        touch "$RUN/restart"
-        stop_unbound
-        wake_daemon || cmd_start
-        echo restarting ;;
+    restart) cmd_restart ;;
     redirect) cmd_redirect "${1:-}" ;;
-    list-add)
-        valid_url "${1:-}" || die "invalid URL (https only, no spaces or quotes)"
-        _name="${2:-}"
-        if [ -z "$_name" ]; then
-            _name="$(printf '%s' "$1" | sed 's|^https://||; s|[/:].*||' | cut -c1-48)"
-        fi
-        valid_name "$_name" || die "invalid name (letters, digits, spaces and ._()+- only)"
-        source_exists "$(url_id "$1")" && die "that list is already added"
-        run_locked update 300 source_add "$1" "$_name"; echo ;;
-    list-remove)
-        valid_id "${1:-}" || die "invalid list id"
-        source_exists "$1" || die "no such list"
-        run_locked update 300 remove_and_rebuild "$1" ;;
-    list-enable)
-        valid_id "${1:-}" || die "invalid list id"
-        case "${2:-}" in 0|1) ;; *) die "usage: list-enable ID 0|1" ;; esac
-        run_locked update 300 source_enable "$1" "$2"
-        if [ "$2" = 1 ] && [ ! -f "$CACHE/$1.parsed" ]; then
-            nohup sh "$MODDIR/ctl.sh" update-lists >/dev/null 2>&1 &
-        else
-            run_locked update 300 lists_rebuild
-        fi ;;
-    allow-add|allow-remove)
-        _d="$(normalise_domain "${1:-}")" || die "invalid domain name"
-        run_locked update 300 list_edit "$ALLOW" allowlist "${cmd#allow-}" "$_d" ;;
-    block-add|block-remove)
-        _d="$(normalise_domain "${1:-}")" \
-            || die "invalid domain name (use example.com or *.example.com; partial patterns are not possible)"
-        run_locked update 300 list_edit "$OWN_BLOCK" "own blocklist" "${cmd#block-}" "$_d" ;;
+    list-add) cmd_list_add "${1:-}" "${2:-}" ;;
+    list-remove) cmd_list_remove "${1:-}" ;;
+    list-enable) cmd_list_enable "${1:-}" "${2:-}" ;;
+    allow-add|allow-remove) cmd_allow_edit "${cmd#allow-}" "${1:-}" ;;
+    block-add|block-remove) cmd_block_edit "${cmd#block-}" "${1:-}" ;;
     apps) apps_json ;;
-    app-add)
-        valid_package "${1:-}" || die "invalid app: give its package name, like com.example.app"
-        if [ -z "$(app_uids "$1")" ]; then
-            for _d in "$USERDE"/*/"$1" "$APPDATA/$1" "$USERDATA"/*/"$1"; do
-                [ -d "$_d" ] && die "$1 runs as part of Android, under an ID many of its parts share: it can't be left out of the blocking"
-            done
-            die "$1 is not installed"
-        fi
-        apps_supported || die "this phone's kernel ($(uname -r)) can't tell which app a lookup comes from; version 4.17 or later can"
-        run_locked apps 30 app_edit add "$1" ;;
-    app-remove)
-        valid_package "${1:-}" || die "invalid app: give its package name, like com.example.app"
-        run_locked apps 30 app_edit remove "$1" ;;
-    update-lists)
-        _force=0; _bg=0
-        for _a in "$@"; do
-            case "$_a" in --force) _force=1 ;; --bg) _bg=1 ;; *) die "unknown option $_a" ;; esac
-        done
-        if [ "$_bg" = 1 ]; then
-            locked update && { echo "already updating"; exit 0; }
-            if [ "$_force" = 1 ]; then
-                nohup sh "$MODDIR/ctl.sh" update-lists --force >/dev/null 2>&1 &
-            else
-                nohup sh "$MODDIR/ctl.sh" update-lists >/dev/null 2>&1 &
-            fi
-            echo "update started"
-        else
-            leave_app_cgroups
-            lists_update "$_force"
-        fi ;;
+    app-add) cmd_app_add "${1:-}" ;;
+    app-remove) cmd_app_remove "${1:-}" ;;
+    update-lists) cmd_update_lists "$@" ;;
     rebuild) run_locked update 300 lists_rebuild ;;
-    set)
-        case "${1:-}" in
-            refresh_hours)
-                num_in "${2:-}" 1 168 || die "hours must be a number from 1 to 168"
-                setting_set REFRESH_HOURS "$2" ;;
-            *) die "unknown setting" ;;
-        esac ;;
-    log)
-        _which=module; _n=200
-        for _a in "$@"; do
-            case "$_a" in
-                module|unbound) _which="$_a" ;;
-                *[!0-9]*|'') die "usage: log [module|unbound] [N]" ;;
-                *) _n="$_a" ;;
-            esac
-        done
-        if [ "$_which" = unbound ]; then
-            cat "$UBLOG.1" "$UBLOG" 2>/dev/null | ublog_filter | tail -n "$_n"
-        else
-            cat "$MODLOG.1" "$MODLOG" 2>/dev/null | tail -n "$_n"
-        fi ;;
+    set) cmd_set "${1:-}" "${2:-}" ;;
+    log) cmd_log "$@" ;;
     uninstall-cleanup)
         cmd_stop >/dev/null
         private_dns_restore ;;
     diag) cmd_diag ;;
     network) network_json ;;
-    netcheck)
-        lock_wait netcheck 60 || die "a network check is still running"
-        netcheck_run "${1:-}"; unlock netcheck
-        # Unbound cannot resolve: the supervisor acts on it (hidename.sh).
-        [ -f "$RUN/health.error" ] && wake_daemon
-        netcheck_json; echo ;;
+    netcheck) cmd_netcheck "${1:-}" ;;
     stats-reset) stats_reset && printf '{"ok":true}\n' ;;
     cache-clear) run_locked apply 60 _do_cache_clear ;;
     blocked) blocked_fold; blocked_json ;;

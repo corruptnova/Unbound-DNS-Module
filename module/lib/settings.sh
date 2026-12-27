@@ -187,9 +187,9 @@ doh_zones() {
         }' "$allowlist" "$own_blocklist" "$DOH_LIST"
 }
 
+# write_options_conf: options.conf, what the settings say in Unbound's terms.
 write_options_conf() {
-    local threads slabs message_cache record_cache key_cache resolver cache range domain
-    local server
+    local threads slabs message_cache record_cache key_cache cache
     threads="$(opt THREADS)"
     slabs=1
     [ "$threads" -ge 2 ] && slabs=2
@@ -199,7 +199,6 @@ write_options_conf() {
         large) message_cache=32m; record_cache=64m; key_cache=8m ;;
         *) message_cache=8m; record_cache=16m; key_cache=4m ;;
     esac
-    resolver="$(opt RESOLVER)"
     {
         echo "# Generated from the WebUI settings by ctl.sh; do not edit."
         echo "# Your own settings belong in custom.conf, which is read after this."
@@ -223,42 +222,11 @@ write_options_conf() {
         else
             echo '    module-config: "iterator"'
         fi
-        if [ "$(opt REBIND_PROTECT)" = 1 ]; then
-            # Localhost and unspecified addresses too: a public name pointing
-            # at them reaches what listens on the phone itself.
-            for range in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 \
-                    127.0.0.0/8 0.0.0.0/8 fd00::/8 fe80::/10 ::ffff:0:0/96 ::1/128 ::/128; do
-                echo "    private-address: $range"
-            done
-            # A domain the network announces may answer with local addresses
-            # once the local names (localnames.sh) forward it.
-            for domain in $(localnames_domains); do
-                echo "    private-domain: \"${domain%.}\""
-            done
-        fi
-        # The fixed names always may, so the switch needs no reload (not
-        # forwarded, they get no answer anyway), also when custom.conf sets
-        # private-address itself (without any, these lines do nothing). So
-        # may the exceptions chosen in Settings.
-        for domain in $LOCAL_FIXED; do echo "    private-domain: \"${domain%.}\""; done
-        opt REBIND_ALLOW | tr ',' '\n' | LC_ALL=C sed -n 's/^[A-Za-z0-9._-]\{1,\}$/    private-domain: "&"/p'
+        _options_rebind
         if [ -s "$CA_IN_CHROOT" ]; then
             echo "    tls-cert-bundle: \"$CA_IN_CHROOT\""
         fi
-        # Some networks cut TLS connections whose hello names a known DNS
-        # server (SNI). Without it the certificate is still checked against
-        # the name after "#"; servers that pick their certificate by the name
-        # (ControlD, NextDNS) then fail. By the setting, or on this network
-        # only (hidename.sh).
-        if [ "$resolver" != recursive ] && hide_sni; then
-            echo "    tls-use-sni: no"
-        fi
-        if [ "$resolver" != recursive ]; then
-            echo "forward-zone:"
-            echo '    name: "."'
-            echo "    forward-tls-upstream: yes"
-            configured_forwarders | while read -r server; do echo "    forward-addr: $server"; done
-        fi
+        _options_upstream
         # What the phone's own port has more than hotspot devices' (runtime.conf).
         echo "view:"
         echo '    name: "phone"'
@@ -267,6 +235,47 @@ write_options_conf() {
     } > "$OPTIONS_CONF.tmp.$$" && mv -f "$OPTIONS_CONF.tmp.$$" "$OPTIONS_CONF"
     chown 0:"$UB_UID" "$OPTIONS_CONF" 2>/dev/null
     chmod 0640 "$OPTIONS_CONF"
+}
+
+# _options_rebind: rebind protection: the local addresses that a name on the
+# internet may not have, and the names that may.
+_options_rebind() {
+    local range domain
+    if [ "$(opt REBIND_PROTECT)" = 1 ]; then
+        # Localhost and unspecified addresses too: a public name pointing
+        # at them reaches what listens on the phone itself.
+        for range in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 \
+                127.0.0.0/8 0.0.0.0/8 fd00::/8 fe80::/10 ::ffff:0:0/96 ::1/128 ::/128; do
+            echo "    private-address: $range"
+        done
+        # A domain the network announces may answer with local addresses
+        # once the local names (localnames.sh) forward it.
+        for domain in $(localnames_domains); do
+            echo "    private-domain: \"${domain%.}\""
+        done
+    fi
+    # The fixed names always may, so the switch needs no reload (not
+    # forwarded, they get no answer anyway), also when custom.conf sets
+    # private-address itself (without any, these lines do nothing). So
+    # may the exceptions chosen in Settings.
+    for domain in $LOCAL_FIXED; do echo "    private-domain: \"${domain%.}\""; done
+    opt REBIND_ALLOW | tr ',' '\n' | LC_ALL=C sed -n 's/^[A-Za-z0-9._-]\{1,\}$/    private-domain: "&"/p'
+}
+
+# _options_upstream: the encrypted DNS servers to ask, unless Unbound resolves
+# by itself.
+_options_upstream() {
+    local server
+    [ "$(opt RESOLVER)" != recursive ] || return 0
+    # Some networks cut TLS connections whose hello names a known DNS server
+    # (SNI). Without it the certificate is still checked against the name after
+    # "#"; servers that pick their certificate by the name (ControlD, NextDNS)
+    # then fail. By the setting, or on this network only (hidename.sh).
+    if hide_sni; then echo "    tls-use-sni: no"; fi
+    echo "forward-zone:"
+    echo '    name: "."'
+    echo "    forward-tls-upstream: yes"
+    configured_forwarders | while read -r server; do echo "    forward-addr: $server"; done
 }
 
 # anchor_json: what root.key says about the DNSSEC root keys.
