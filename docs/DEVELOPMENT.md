@@ -72,6 +72,98 @@ node tests/webui/part-home.cjs light         # one part of it, light or dark
   `MODULE_REVISION`, the build scripts, `src/*.c`, the keys) on
   the same runner image; a release builds them all from source.
 
+## Finding your way
+
+**The pieces.** Two things run on the phone: Unbound, and a supervisor that
+starts it and keeps everything around it in step. Everything else is a
+command that changes a file and wakes the supervisor.
+
+| Where | What |
+| --- | --- |
+| `module/ctl.sh` | every command of the module, and the supervisor's entry (`daemon`). The table at its end says which function a command runs; start reading there |
+| `module/lib/*.sh` | what those commands and the supervisor use, one subject a file (below); sourced by `ctl.sh`, so all of it is one program with one set of names |
+| `module/lib/*.awk` | the text work: reading lists, merging them, folding the log, ageing the cache. Each says at its top what goes in and what comes out |
+| `module/webroot/` | the WebUI: `index.html` holds every page, `common.js` what the tabs share, then one script per tab |
+| `module/conf/` | what is shipped as it is: Unbound's main config, the built-in trust anchor, the known DNS-over-HTTPS names |
+| `module/customize.sh`, `service.sh`, `action.sh`, `hotinstall.sh`, `uninstall.sh` | what the root manager runs: at install, at boot, for the Action button, after an install without a reboot, at removal |
+| `src/*.c` | three small helpers for what a shell cannot do ("Building", above) |
+| `scripts/` | building, packaging, looking for new upstream versions |
+| `tests/` | see "Testing", above |
+
+In `module/lib/`:
+
+| File | Subject |
+| --- | --- |
+| `common.sh` | paths, logging, reading settings, checking input. Read this one first |
+| `daemon.sh` | the supervisor: setting up the data folder, starting Unbound, one pass after another |
+| `settings.sh` | every setting: its default, what it may be, and what it writes into Unbound's config |
+| `redirect.sh` | the firewall rules that bring the phone's DNS to Unbound |
+| `apps.sh`, `login.sh`, `hotspot.sh`, `localnet.sh` | who is treated differently: apps without blocking, Android's sign-in app, a hotspot's devices, and Unbound itself on a local network |
+| `fallback.sh`, `hidename.sh`, `localnames.sh` | what changes with the network: its own DNS servers, hiding the server's name, names of devices at home |
+| `lists.sh`, `trust.sh` | downloading and merging blocklists, and the certificates that takes |
+| `blocked.sh`, `cachesave.sh`, `netcheck.sh`, `backup.sh`, `notify.sh` | the record of blocked lookups, the cache across restarts, the "This network" page, backups, waking the supervisor |
+
+**Following one tap.** Someone turns on "Rebind protection" and taps Apply:
+
+1. `settings.js` collects what changed and calls `ctl.sh settings-apply
+   REBIND_PROTECT=1` (`ctlResult` in `common.js`).
+2. `cmd_settings_apply` checks every value first (`setting_valid`) and writes
+   nothing if one is wrong. Then `_do_settings_apply` runs with the `apply`
+   lock held, keeps a copy of the files and writes `settings.conf`.
+3. `apply_with_rollback` writes Unbound's config anew and has Unbound reload
+   it. If Unbound refuses, the copies come back and the reason goes to the
+   WebUI.
+4. The supervisor is woken; its next pass (`_supervisor_pass`) brings the
+   rest in line, such as the status line in the root manager.
+
+**A supervisor pass** calls one function per subject, most of them named
+`..._tick`: each looks at how things are and at how they should be, and
+changes only what differs. So a new feature that follows the network, or must survive something
+else changing it, is a tick of its own, not code in the command that turns it
+on.
+
+**Names.** So that a line can be read where it stands:
+
+- `UPPER_CASE`: paths, constants and settings (`DATA`, `RUN`, `HOT_PORT`).
+  `UNBOUND_...` can be set from outside, which is how the tests point the
+  module at their own folders.
+- `lower_case` words in full for everything else. A function's own variables
+  are `local`. One without `local` is meant for others: the comment above the
+  function says which it sets (`# Sets: $net_dns`), and its name says whose
+  it is (`redirect_applied`, not `applied`).
+- `_name`: a helper, a part of what the functions around it do. Mostly only
+  its own file uses it; the building blocks for firewall and routing rules in
+  `redirect.sh` and `apps.sh` (`_chain_open`, `_ip_rules_del`) are also used
+  by `login.sh` and `hotspot.sh`. `_do_name`: the part of a command that runs
+  with a lock held.
+- `cmd_name`: a command of `ctl.sh`. `name_json`: prints JSON for the WebUI.
+  `name_tick`: a step of the supervisor's pass.
+- Short names stay where they are what everyone expects: `i` in a counting
+  loop, `$1` in a function of one line; `len`, `buf` and `fd` in C.
+- The comment above a function says what it is for, what its arguments
+  (in capitals: `# name WHAT FILE:`) mean and what it answers. A comment
+  inside says why, not what.
+
+**Traps** that have cost time before:
+
+- `local x` in busybox's ash keeps the value of an outer `x` until `x` is
+  set. Set it.
+- Empty a file with `true > file`, not `: > file`: a failed redirection of
+  `:` ends the whole shell.
+- `system`, `index` and `length` are awk functions and cannot be names.
+- A pipe into `grep -q` can end the writer early and, with `pipefail`, fail
+  the line; `tests/emulator/smoke.sh` has `has` for that.
+- Everything in `module/lib/` shares its names with `ctl.sh`. shellcheck reads
+  them as one program for that reason; look a name up in all of it before
+  using it for something new.
+- `tests/emulator/smoke.sh` calls a few functions of `module/lib/` by
+  themselves and reads what they set. `test_build.sh` checks that the names
+  are still there; what they mean it cannot.
+- Some tests make a variant of the code by editing its text with `sed`:
+  `test_login_kernel.sh` and `test_apps_kernel.sh` an older `approute`,
+  `test_ctl_cache.sh` and `test_ctl_truststore.sh` single functions. After a
+  change to a line they look for, change them too.
+
 ## Releases
 
 - **ci** runs on every push except to `main`, and on pull requests from
@@ -299,7 +391,14 @@ connection belongs to whoever accepted it.
   the table is asked once.
 - Taken back when the supervisor stops; a reboot forgets it anyway.
 - Only 3003 gets it. List downloads run as `nobody`, which other programs may
-  use too, so a list on a server at home doesn't download on Android 17.
+  use too, so Android keeps them off a server at home. Where the URL's own
+  host is on a local network (`dropexec local`: the lookup runs as `nobody`,
+  and only the private ranges count), that one download runs as 3003 instead
+  (`home_server_address`), and its curl is pinned to that address with
+  `--connect-to ::ADDR:`, so not even a redirect makes it connect anywhere
+  else. Every other list still runs as `nobody`. Not covered: a server at
+  home known only by a public IPv6 address, and a download while the module
+  is off (3003 has no permission then).
 
 `test_localnet_kernel.sh` (a real table, with a Pixel 10's content),
 `test_ctl_localnet.sh` (the supervisor) and the emulator on Android 17 test it.
@@ -371,7 +470,7 @@ the functions that check the WebUI's input. What is not valid is left out
 and listed as a note in the preview, which also shows `custom.conf`'s lines;
 `backup-show` gives the file's checksum and `backup-restore NAME ID` refuses
 another file. With the storage full it stops before anything is changed:
-`_broom` while reading, `backup_files` before the files are replaced, and
+`_backup_need_room` while reading, `backup_files` before the files are replaced, and
 going back moves the kept files, which needs no room. The restore itself is a
 settings change like the rest (`apply_with_rollback`), with the lists among
 the files that go back when Unbound does not come up. Locks: `apply`, then

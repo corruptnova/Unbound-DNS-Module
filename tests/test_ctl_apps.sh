@@ -3,7 +3,7 @@
 . "${TESTS_DIR:-$(dirname "$0")}/ctl_lib.sh"
 ctl_fixture
 
-LIST="$D/lists/apps.list"
+LIST="$DATA/lists/apps.list"
 # The routing rules, as the fake approute has them (what they do on a real
 # kernel: test_apps_kernel.sh), and the firewall's, which stay as they are.
 A4="$STUB_STATE/approute.4"; A6="$STUB_STATE/approute.6"
@@ -13,9 +13,9 @@ has_app() { grep -qsx "$1" "$A4" && grep -qsx "$1" "$A6"; }
 no_app() { ! cat "$A4" "$A6" 2>/dev/null | grep -qx "$1"; }
 # app NAME UID...: installed, one folder per user as Android has them.
 app() {
-    _an="$1"; shift
-    for _au in "$@"; do
-        mkdir -p "$TMP/userde/$((_au / 100000))/$_an"; chown "$_au" "$TMP/userde/$((_au / 100000))/$_an"
+    _app="$1"; shift
+    for _app_uid in "$@"; do
+        mkdir -p "$TMP/userde/$((_app_uid / 100000))/$_app"; chown "$_app_uid" "$TMP/userde/$((_app_uid / 100000))/$_app"
     done
 }
 app com.bank.app 10200 1010200
@@ -37,11 +37,11 @@ assert_contains "apps: none in settings" '"apps":0' "$(ctl settings)"
 _before="$(cat "$R4")"
 
 # --- added: each user's uid, both families, over live rules -------------------------
-_m="$(calls_mark)"; log_mark="$(wc -l < "$D/log/module.log")"
+mark="$(calls_mark)"; log_mark="$(wc -l < "$DATA/log/module.log")"
 assert_eq "apps: added at once" '{"ok":true,"applied":true}' "$(ctl app-add com.bank.app)"
 has_app 10200 && pass || fail "apps: added: rules there when the command returns: $(cat "$A4" "$A6")"
 has_app 1010200 && pass || fail "apps: added: the second user's too"
-assert_eq "apps: added: the firewall left alone" "" "$(calls_after "$_m" | grep '^ip6\{0,1\}tables ')"
+assert_eq "apps: added: the firewall left alone" "" "$(calls_after "$mark" | grep '^ip6\{0,1\}tables ')"
 assert_eq "apps: the firewall's rules as before" "$_before" "$(cat "$R4")"
 new_log_has 'apps: com.bank.app added to the apps without blocking' && pass || fail "apps: logged"
 assert_contains "apps: port 853 still blocked for it" "$(cat "$STUB_STATE/iptables/filter/UNBOUND_DOT" | grep -c 10200)" 0
@@ -52,13 +52,13 @@ ctl app-add com.game.fun >/dev/null
 has_app 10201 && has_app 10200 && pass || fail "apps: a second one beside the first"
 
 # --- refused ------------------------------------------------------------------------
-_l="$(cat "$LIST")"
+listed_before="$(cat "$LIST")"
 for _b in '' com 'com.a;id' '../x.y' '.a.b' 'com.a b' '1com.a' "$(printf 'com.a\ncom.b')"; do
     assert_fails "apps: refused: '$_b'" ctl app-add "$_b"
 done
 assert_contains "apps: not installed: says so" "is not installed" "$(ctl app-add com.none.here 2>&1)"
 assert_contains "apps: part of Android: says why" "runs as part of Android" "$(ctl app-add com.android.settings 2>&1)"
-assert_eq "apps: refused ones not listed" "$_l" "$(cat "$LIST")"
+assert_eq "apps: refused ones not listed" "$listed_before" "$(cat "$LIST")"
 
 # --- what the page reads ------------------------------------------------------------
 json="$(ctl apps)"
@@ -81,15 +81,15 @@ clear_first() {
     calls_after "$1" | awk '/^approute set 4$/ && !a { a = NR } /^iptables .*-D OUTPUT -j UNBOUND_DNS$/ && !d { d = NR }
         END { exit !(a && d && a < d) }'
 }
-ctl app-add com.bank.app >/dev/null; _m="$(calls_mark)"
+ctl app-add com.bank.app >/dev/null; mark="$(calls_mark)"
 ctl redirect off >/dev/null
 no_app 10200 && pass || fail "apps: redirect off: no rule left"
-clear_first "$_m" && pass || fail "apps: redirect off: the apps' rules go first: $(calls_after "$_m" | grep 'approute\|OUTPUT')"
+clear_first "$mark" && pass || fail "apps: redirect off: the apps' rules go first: $(calls_after "$mark" | grep 'approute\|OUTPUT')"
 ctl app-remove com.bank.app >/dev/null
 assert_eq "apps: redirect off: saved" '{"ok":true,"applied":false}' "$(ctl app-add com.bank.app)"
 ctl redirect on >/dev/null; has_app 10200 && pass || fail "apps: there once the redirect is on"
-_m="$(calls_mark)"; ctl stop >/dev/null; wait_for 10 daemon_gone
-no_app 10200 && clear_first "$_m" && pass || fail "apps: stopped: no rule left, gone before the redirect"
+mark="$(calls_mark)"; ctl stop >/dev/null; wait_for 10 daemon_gone
+no_app 10200 && clear_first "$mark" && pass || fail "apps: stopped: no rule left, gone before the redirect"
 assert_eq "apps: stopped: saved" '{"ok":true,"applied":false}' "$(ctl app-add com.game.fun)"
 
 # --- no redirect, no rule: whatever fails on the way -----------------------------------
@@ -129,24 +129,24 @@ wait_for 10 no_app 10333 && pass || fail "apps: uninstalled: no rule for its uid
 assert_contains "apps: json: uninstalled, still listed" '{"package":"com.game.fun","system":false,"on":true,"installed":false}' "$(ctl apps)"
 assert_eq "apps: an uninstalled one can be removed" '{"ok":true,"applied":true}' "$(ctl app-remove com.game.fun)"
 # A list edited by hand: only what is a package name, never a system uid.
-printf '%s\n' 'com.bank.app' '../..' 'com.android.settings' '; reboot' > "$LIST"; : > "$D/run/apps.changed"; passes
+printf '%s\n' 'com.bank.app' '../..' 'com.android.settings' '; reboot' > "$LIST"; : > "$DATA/run/apps.changed"; passes
 has_app 10200 && no_app 1000 && pass || fail "apps: edited by hand: only valid names, no system uid"
 
 # --- IPv6 switched off by sysctl (no ::1), and rules that cannot be set ------------------
 ctl stop >/dev/null; wait_for 10 daemon_gone; ctl app-remove com.bank.app >/dev/null
 cp "$TMP/if_inet6" "$TMP/if_inet6.keep"
-printf 'fe800000000000000000000000000001 02 40 20 80   dummy0\n' > "$TMP/if_inet6"; log_mark="$(wc -l < "$D/log/module.log")"
+printf 'fe800000000000000000000000000001 02 40 20 80   dummy0\n' > "$TMP/if_inet6"; log_mark="$(wc -l < "$DATA/log/module.log")"
 UNBOUND_MAINT=2 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present
 assert_eq "apps: IPv6 off: added at once" '{"ok":true,"applied":true}' "$(ctl app-add com.bank.app)"
 grep -qsx 10200 "$A4" && [ ! -e "$A6" ] && pass || fail "apps: IPv6 off: a rule for IPv4 alone"
 sleep 5
-assert_eq "apps: IPv6 off: nothing to complain about" "" "$(tail -n "+$((log_mark + 1))" "$D/log/module.log" | grep 'not every rule')"
+assert_eq "apps: IPv6 off: nothing to complain about" "" "$(tail -n "+$((log_mark + 1))" "$DATA/log/module.log" | grep 'not every rule')"
 mv "$TMP/if_inet6.keep" "$TMP/if_inet6"
-: > "$STUB_STATE/approute.fail"; log_mark="$(wc -l < "$D/log/module.log")"
+: > "$STUB_STATE/approute.fail"; log_mark="$(wc -l < "$DATA/log/module.log")"
 wait_for 10 new_log_has 'not every rule could be set' && pass || fail "apps: a rule that cannot be set: logged"
 sleep 5
-assert_eq "apps: a rule that cannot be set: logged once" 1 "$(tail -n "+$((log_mark + 1))" "$D/log/module.log" | grep -c 'not every rule')"
+assert_eq "apps: a rule that cannot be set: logged once" 1 "$(tail -n "+$((log_mark + 1))" "$DATA/log/module.log" | grep -c 'not every rule')"
 rm -f "$STUB_STATE/approute.fail"
 
 # --- without IPv6 redirect, and a kernel that cannot do it ------------------------------
@@ -156,19 +156,19 @@ UNBOUND_MAINT=600 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 grep -qsx 10200 "$A4" && [ ! -e "$A6" ] && pass || fail "apps: IPv6 not redirected: a rule for IPv4 alone"
 ctl stop >/dev/null; wait_for 10 daemon_gone; rm -f "$STUB_STATE/ip6tables.nonat"
 
-: > "$STUB_STATE/approute.old"; log_mark="$(wc -l < "$D/log/module.log")"
+: > "$STUB_STATE/approute.old"; log_mark="$(wc -l < "$DATA/log/module.log")"
 UNBOUND_MAINT=2 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present; wait_for 10 new_log_has 'cannot tell apps. lookups apart' && pass || fail "apps: old kernel: logged"
 sleep 5
 no_app 10200 && pass || fail "apps: old kernel: no rule"
-assert_eq "apps: old kernel: logged once" 1 "$(tail -n "+$((log_mark + 1))" "$D/log/module.log" | grep -c 'lookups apart')"
+assert_eq "apps: old kernel: logged once" 1 "$(tail -n "+$((log_mark + 1))" "$DATA/log/module.log" | grep -c 'lookups apart')"
 # A marker that cannot be written (storage full, say) must not end the
 # supervisor: a shell ends when ":" cannot open the file it should write to.
-ctl stop >/dev/null; wait_for 10 daemon_gone; rm -f "$D/run/apps.old"; mkdir "$D/run/apps.old"
+ctl stop >/dev/null; wait_for 10 daemon_gone; rm -f "$DATA/run/apps.old"; mkdir "$DATA/run/apps.old"
 UNBOUND_MAINT=2 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present; sleep 5
 passes 0 && pass || fail "apps: a marker that cannot be written: the supervisor goes on"
-rmdir "$D/run/apps.old" 2>/dev/null
+rmdir "$DATA/run/apps.old" 2>/dev/null
 assert_eq "no ':' writes a file in the module" "" "$(grep -nE '(^|[;{(]|then|else|do|if|\|\||&&) *: *>' "$REPO_DIR"/module/*.sh "$REPO_DIR"/module/lib/*.sh)"
 assert_contains "apps: old kernel: the page is told" '"supported":false' "$(ctl apps)"
 assert_contains "apps: old kernel: refused, says why" "can't tell which app a lookup comes from" "$(ctl app-add com.android.browser 2>&1)"
@@ -177,33 +177,33 @@ rm -f "$STUB_STATE/approute.old"
 ctl stop >/dev/null; wait_for 10 daemon_gone
 
 # --- the storage full: a list is changed whole, or left as it is ---------------------------
-SM="$TMP/small"; mkdir "$SM"
-if mount -t tmpfs -o size=8m none "$SM" 2>/dev/null; then
+SMALL="$TMP/small"; mkdir "$SMALL"
+if mount -t tmpfs -o size=8m none "$SMALL" 2>/dev/null; then
     printf '%s\n' com.bank.app com.game.fun > "$LIST"
-    printf '%s\n' a.example.org b.example.org > "$D/lists/allow.list"; cp "$D/lists/allow.list" "$D/lists/block.list"
-    _bad=""; _no=0; _yes=0
-    for _free in 4 8 12 16 24 48 96 400; do
-        for _c in "app-add com.android.browser apps com.android.browser" "app-remove com.bank.app apps com.bank.app" \
+    printf '%s\n' a.example.org b.example.org > "$DATA/lists/allow.list"; cp "$DATA/lists/allow.list" "$DATA/lists/block.list"
+    wrong=""; refused=0; accepted=0
+    for free in 4 8 12 16 24 48 96 400; do
+        for command in "app-add com.android.browser apps com.android.browser" "app-remove com.bank.app apps com.bank.app" \
                 "allow-add new.example.org allow new.example.org" "block-remove a.example.org block a.example.org"; do
             # shellcheck disable=SC2086
-            set -- $_c
-            rm -rf "${SM:?}"/*; cp -a "$D/." "$SM/"; _was="$(cat "$SM/lists/$3.list")"
-            case "$1" in *add) _want="$(printf '%s\n%s\n' "$_was" "$4" | sort)" ;; *) _want="$(echo "$_was" | grep -vxF "$4")" ;; esac
-            _av="$(df -k "$SM" | awk 'END { print $(NF - 2) }')"
-            dd if=/dev/zero of="$SM/filler" bs=1024 count=$((_av - _free)) 2>/dev/null
-            _o="$(UNBOUND_DATA="$SM" sh "$MOD/ctl.sh" "$1" "$2" 2>&1)"; _rc=$?; _is="$(cat "$SM/lists/$3.list")"
-            if [ "$_rc" = 0 ]; then
-                _yes=$((_yes + 1)); [ "$_is" = "$_want" ] || _bad="$_bad [$_free KB, $1: said yes: $_is]"
+            set -- $command
+            rm -rf "${SMALL:?}"/*; cp -a "$DATA/." "$SMALL/"; was="$(cat "$SMALL/lists/$3.list")"
+            case "$1" in *add) want="$(printf '%s\n%s\n' "$was" "$4" | sort)" ;; *) want="$(echo "$was" | grep -vxF "$4")" ;; esac
+            available="$(df -k "$SMALL" | awk 'END { print $(NF - 2) }')"
+            dd if=/dev/zero of="$SMALL/filler" bs=1024 count=$((available - free)) 2>/dev/null
+            said="$(UNBOUND_DATA="$SMALL" sh "$MOD/ctl.sh" "$1" "$2" 2>&1)"; status=$?; is_now="$(cat "$SMALL/lists/$3.list")"
+            if [ "$status" = 0 ]; then
+                accepted=$((accepted + 1)); [ "$is_now" = "$want" ] || wrong="$wrong [$free KB, $1: said yes: $is_now]"
             else
-                _no=$((_no + 1)); [ "$_is" = "$_was" ] || _bad="$_bad [$_free KB, $1: said no ($_o): $_is]"
-                case "$_o" in *"storage is full"*|*busy*) ;; *) _bad="$_bad [$_free KB, $1: did not say why: $_o]" ;; esac
+                refused=$((refused + 1)); [ "$is_now" = "$was" ] || wrong="$wrong [$free KB, $1: said no ($said): $is_now]"
+                case "$said" in *"storage is full"*|*busy*) ;; *) wrong="$wrong [$free KB, $1: did not say why: $said]" ;; esac
             fi
-            [ ! -e "$SM/lists/$3.list.tmp" ] || _bad="$_bad [$_free KB, $1: left its temporary file]"
+            [ ! -e "$SMALL/lists/$3.list.tmp" ] || wrong="$wrong [$free KB, $1: left its temporary file]"
         done
     done
-    umount "$SM"
-    assert_eq "storage full: a list is changed whole or not at all" "" "$_bad"
-    [ "$_no" -gt 0 ] && [ "$_yes" -gt 0 ] && pass || fail "storage full: the test had both: $_no refused, $_yes done"
+    umount "$SMALL"
+    assert_eq "storage full: a list is changed whole or not at all" "" "$wrong"
+    [ "$refused" -gt 0 ] && [ "$accepted" -gt 0 ] && pass || fail "storage full: the test had both: $refused refused, $accepted done"
 else
     [ "${CI:-}" != true ] || fail "storage full: no tmpfs could be mounted here"
 fi

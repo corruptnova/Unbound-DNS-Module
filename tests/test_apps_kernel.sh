@@ -23,17 +23,17 @@ fi
 
 # Ubuntu confines /usr/sbin/unbound with AppArmor; profiles attach by path.
 cp "$UNBOUND" "$TMP/unbound"
-T="$TMP/data"
-export UNBOUND_MODDIR="$TMP/module" UNBOUND_DATA="$T" UNBOUND_USERDE="$TMP/userde" \
+DATA="$TMP/data"
+export UNBOUND_MODDIR="$TMP/module" UNBOUND_DATA="$DATA" UNBOUND_USERDE="$TMP/userde" \
     UNBOUND_APPDATA="$TMP/none" UNBOUND_USERDATA="$TMP/none"
 cp -R "$REPO_DIR/module" "$TMP/module"; mkdir -p "$TMP/module/bin"
-AR="$TMP/module/bin/approute"
-assert_ok "approute builds without warnings" "$CC" -O2 -Wall -Wextra -Werror -o "$AR" "$REPO_DIR/src/approute.c"
+APPROUTE="$TMP/module/bin/approute"
+assert_ok "approute builds without warnings" "$CC" -O2 -Wall -Wextra -Werror -o "$APPROUTE" "$REPO_DIR/src/approute.c"
 # As the NDK's compiler sees it, which warns where gcc does not.
 if command -v clang >/dev/null 2>&1; then
     assert_ok "approute builds without warnings: clang" clang -Wall -Wextra -Werror -fsyntax-only "$REPO_DIR/src/approute.c"
 fi
-mkdir -p "$T/run" "$T/lists" "$T/log" "$TMP/w"
+mkdir -p "$DATA/run" "$DATA/lists" "$DATA/log" "$TMP/w"
 for f in common settings lists localnames apps login redirect hotspot daemon; do
     # shellcheck disable=SC1090
     . "$LIB_DIR/$f.sh"
@@ -41,10 +41,10 @@ done
 
 fail_context() {
     "$IP" rule show; "$IP" -6 rule show; "$IP" route show table 533753
-    "$IPT" -t nat -S UNBOUND_DNS; tail -n 5 "$T/log/module.log" "$TMP"/*.out
+    "$IPT" -t nat -S UNBOUND_DNS; tail -n 5 "$DATA/log/module.log" "$TMP"/*.out
 }
-far=""; ub=""
-trap 'kill $far $ub 2>/dev/null; wait; rm -rf "$TMP"' EXIT
+far=""; unbound_pid=""
+trap 'kill $far $unbound_pid 2>/dev/null; wait; rm -rf "$TMP"' EXIT
 
 # --- a phone's network ----------------------------------------------------------
 V6=0; [ -e /proc/net/if_inet6 ] && V6=1
@@ -82,11 +82,11 @@ X
 "$TMP/unbound" -c "$TMP/far.conf" > "$TMP/far.out" 2>&1 & far=$!
 
 # --- the module's Unbound: its own unbound.conf and runtime.conf --------------------
-sed -e "s|/data/adb/unbound|$T|g" -e 's|^\( *username:\).*|\1 ""|' -e 's|^\( *chroot:\).*|\1 ""|' \
-    "$REPO_DIR/module/conf/unbound.conf" > "$T/unbound.conf"
-sed "s|/data/adb/unbound|$T|g" "$REPO_DIR/module/conf/control.conf" > "$T/control.conf"
-: > "$T/custom.conf"
-cat > "$T/options.conf" <<'X'
+sed -e "s|/data/adb/unbound|$DATA|g" -e 's|^\( *username:\).*|\1 ""|' -e 's|^\( *chroot:\).*|\1 ""|' \
+    "$REPO_DIR/module/conf/unbound.conf" > "$DATA/unbound.conf"
+sed "s|/data/adb/unbound|$DATA|g" "$REPO_DIR/module/conf/control.conf" > "$DATA/control.conf"
+: > "$DATA/custom.conf"
+cat > "$DATA/options.conf" <<'X'
 server:
     module-config: "iterator"
     do-not-query-localhost: no
@@ -98,15 +98,15 @@ view:
     view-first: yes
     local-zone: "dns.google." always_nxdomain
 X
-printf 'server:\n    local-zone: "ads.example.com." always_nxdomain\n' > "$T/blocklist.conf"
+printf 'server:\n    local-zone: "ads.example.com." always_nxdomain\n' > "$DATA/blocklist.conf"
 write_runtime_conf
-"$TMP/unbound" -dd -c "$T/unbound.conf" > "$TMP/unbound.out" 2>&1 & ub=$!
+"$TMP/unbound" -dd -c "$DATA/unbound.conf" > "$TMP/unbound.out" 2>&1 & unbound_pid=$!
 
 ask() { python3 "$TESTS_DIR/stubs/dns_ask.py" "$@"; }
 answers() { [ "$(ask 0 127.0.0.1 ok.example.com)" = 192.0.2.7 ]; }
 "$IPT" -t nat -A OUTPUT -d 127.0.0.1 -p udp --dport 53 -j REDIRECT --to-ports 5335    # for answers
-_n=0; until answers; do _n=$((_n + 1)); [ "$_n" -lt 40 ] || break; sleep 0.25; done
-[ "$_n" -lt 40 ] && pass || fail "apps, real kernel: setup: Unbound answers"
+tries=0; until answers; do tries=$((tries + 1)); [ "$tries" -lt 40 ] || break; sleep 0.25; done
+[ "$tries" -lt 40 ] && pass || fail "apps, real kernel: setup: Unbound answers"
 "$IPT" -t nat -F OUTPUT
 
 # --- no app chosen: everyone blocked -------------------------------------------------
@@ -123,7 +123,7 @@ assert_eq "none chosen: other names resolve" 192.0.2.7 "$(ask $BANK $S4 ok.examp
 assert_eq "none chosen: no rule of ours" "$rules0" "$("$IP" rule show)"
 
 # --- approute itself ---------------------------------------------------------------
-assert_ok "check: this kernel can" "$AR" check
+assert_ok "check: this kernel can" "$APPROUTE" check
 # A kernel before 4.17 does not know the port and takes the rule without it.
 # So does this one, asked for something it does not know.
 sed 's/FRA_DPORT_RANGE, &port/200, \&port/' "$REPO_DIR/src/approute.c" > "$TMP/old.c"
@@ -132,26 +132,26 @@ sed 's/FRA_DPORT_RANGE, &port/200, \&port/' "$REPO_DIR/src/approute.c" > "$TMP/o
 # Many times, as it seldom went wrong; for 5 s at most on a slow machine.
 _end=$(($(date +%s) + 5))
 for _i in 1 2 3 4; do
-    ( _j=0; while [ "$_j" -lt 300 ] && [ "$(date +%s)" -lt "$_end" ]; do "$AR" check || echo no; "$TMP/old" set 4; _j=$((_j + 1)); done ) >> "$TMP/checks" 2>&1 &
-    _cp="${_cp:-} $!"
+    ( checks=0; while [ "$checks" -lt 300 ] && [ "$(date +%s)" -lt "$_end" ]; do "$APPROUTE" check || echo no; "$TMP/old" set 4; checks=$((checks + 1)); done ) >> "$TMP/checks" 2>&1 &
+    check_pids="${check_pids:-} $!"
 done
 # shellcheck disable=SC2086
-wait $_cp
+wait $check_pids
 assert_eq "check: several at once: always yes" "" "$(sort "$TMP/checks" | uniq -c)"
 assert_eq "check: leaves nothing" "$rules0" "$("$IP" rule show)"
-assert_ok "set: none for IPv6, whether or not this kernel has it" "$AR" set 6
+assert_ok "set: none for IPv6, whether or not this kernel has it" "$APPROUTE" set 6
 for _b in "" set "set 5" "set 4 999" "set 4 x" "set 4 -1" "set 4 4294967295" "list" "list 4 1" "bogus 4" \
         linklocal "linklocal yes" "linklocal on 1" "set linklocal" "list linklocal"; do
     # shellcheck disable=SC2086
-    "$AR" $_b >/dev/null 2>&1; assert_eq "approute '$_b': refused" 126 $?
+    "$APPROUTE" $_b >/dev/null 2>&1; assert_eq "approute '$_b': refused" 126 $?
 done
-"$AR" set 4 10300 10301 10302; "$AR" set 4 10302 10400
-assert_eq "set: exactly those" "10302 10400" "$("$AR" list 4 | sort | tr '\n' ' ' | sed 's/ $//')"
-"$AR" set 4
+"$APPROUTE" set 4 10300 10301 10302; "$APPROUTE" set 4 10302 10400
+assert_eq "set: exactly those" "10302 10400" "$("$APPROUTE" list 4 | sort | tr '\n' ' ' | sed 's/ $//')"
+"$APPROUTE" set 4
 assert_eq "set: none" "$rules0" "$("$IP" rule show)"
 
 # --- one chosen ---------------------------------------------------------------------
-echo com.bank.app > "$T/lists/apps.list"
+echo com.bank.app > "$DATA/lists/apps.list"
 redirect_apply
 for s in $servers; do
     for how in "" tcp own unconnected; do
@@ -177,11 +177,11 @@ if [ "$V6" = 1 ]; then
     "$IP" link add net1 type veth peer name far1; "$IP" link set far1 up; "$IP" link set net1 up
     # The router is there: what goes out to it is seen on the wire.
     for _a in 2001:db8::1 fe80::1; do "$IP" -6 neigh replace $_a lladdr "$(mac far0)" dev net0 nud permanent; done
-    _n=0; while [ "$("$IP" -6 addr show scope link | grep -c 'inet6 fe80.*link *$')" -lt 4 ] && [ "$_n" -lt 40 ]; do _n=$((_n + 1)); sleep 0.25; done
+    tries=0; while [ "$("$IP" -6 addr show scope link | grep -c 'inet6 fe80.*link *$')" -lt 4 ] && [ "$tries" -lt 40 ]; do tries=$((tries + 1)); sleep 0.25; done
     L0=fe80::1%net0; L1=fe80::1%net1
     # watch, watched: the questions seen on the wire in between.
-    watch() { python3 "$TESTS_DIR/stubs/wire.py" watch far0 60 > "$TMP/wire" 2>&1 & _w=$!; until [ -s "$TMP/wire" ]; do sleep 0.1; done; }
-    watched() { sleep 0.3; kill "$_w"; wait "$_w" 2>/dev/null; sed 1d "$TMP/wire" | sort | uniq -c; }
+    watch() { python3 "$TESTS_DIR/stubs/wire.py" watch far0 60 > "$TMP/wire" 2>&1 & watch_pid=$!; until [ -s "$TMP/wire" ]; do sleep 0.1; done; }
+    watched() { sleep 0.3; kill "$watch_pid"; wait "$watch_pid" 2>/dev/null; sed 1d "$TMP/wire" | sort | uniq -c; }
     redirect_linklocal
     watch
     for how in "" tcp own; do
@@ -200,10 +200,10 @@ if [ "$V6" = 1 ]; then
     done
     assert_eq "link-local server: the chosen app's next one" 192.0.2.9 "$(ask $BANK $S6 $BLOCKED)"
     # The Wi-Fi login app is to get the Wi-Fi's own answers, from its IPv4 server.
-    LOGIN=10300; "$AR" set login6 $LOGIN
+    LOGIN=10300; "$APPROUTE" set login6 $LOGIN
     assert_contains "link-local server: fails at once for the login app" unreachable "$(ask $LOGIN $L0 ok.example.com)"
-    assert_eq "link-local server: not for others then" "192.0.2.7 $BANK $BANK2" "$(ask $OTHER $L0 ok.example.com) $("$AR" list 6 | tr '\n' ' ' | sed 's/ $//')"
-    "$AR" set login6
+    assert_eq "link-local server: not for others then" "192.0.2.7 $BANK $BANK2" "$(ask $OTHER $L0 ok.example.com) $("$APPROUTE" list 6 | tr '\n' ' ' | sed 's/ $//')"
+    "$APPROUTE" set login6
     assert_eq "link-local server: no login app any more" 192.0.2.7 "$(ask $LOGIN $L0 ok.example.com)"
     assert_contains "link-local server: the chosen app still" unreachable "$(ask $BANK $L0 $BLOCKED)"
     assert_eq "::1 as ever" "192.0.2.7 local ::1 from :: dev lo" "$(ask $OTHER ::1 ok.example.com) $("$IP" -6 route get ::1 | cut -d ' ' -f 1-6)"
@@ -214,12 +214,12 @@ if [ "$V6" = 1 ]; then
     watch
     assert_contains "link-local server, before the next pass: fails at once" unreachable "$(ask $OTHER $L0 ok.example.com)"
     assert_eq "link-local server, before the next pass: nothing went out" "" "$(watched)"
-    _n=0; until "$IP" -6 addr show dev net1 | grep -q 'inet6 fe80.*link *$' || [ "$_n" -ge 40 ]; do _n=$((_n + 1)); sleep 0.25; done
+    tries=0; until "$IP" -6 addr show dev net1 | grep -q 'inet6 fe80.*link *$' || [ "$tries" -ge 40 ]; do tries=$((tries + 1)); sleep 0.25; done
     redirect_linklocal
     assert_eq "link-local server, after it: works again" "192.0.2.7 192.0.2.7" "$(ask $OTHER $L0 ok.example.com) $(ask $OTHER $L1 ok.example.com)"
     ours6() { "$IP" -6 rule show | grep -vxF "$rules60"; local6; }
-    _o="$(ours6)"; redirect_linklocal
-    assert_eq "link-local server: said twice, set once" "$_o" "$(ours6)"
+    rules_before="$(ours6)"; redirect_linklocal
+    assert_eq "link-local server: said twice, set once" "$rules_before" "$(ours6)"
     # Nobody on the Wi-Fi reaches what listens on the phone's ::1.
     python3 -c 'import socket
 s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM); s.bind(("::", 5999))
@@ -240,26 +240,26 @@ while True:
 fi
 
 # --- taken back, and the redirect off --------------------------------------------------
-: > "$T/lists/apps.list"
+: > "$DATA/lists/apps.list"
 redirect_apply
 assert_eq "taken back: blocked again" NXDOMAIN "$(ask $BANK $S4 $BLOCKED)"
 assert_ok "taken back: in place" apps_in_place
 assert_eq "taken back: only our rules gone" "$rules0" "$("$IP" rule show)"
-echo com.bank.app > "$T/lists/apps.list"; redirect_apply
+echo com.bank.app > "$DATA/lists/apps.list"; redirect_apply
 assert_ok "chosen again: in place" apps_in_place
 assert_eq "chosen again" 192.0.2.9 "$(ask $BANK $S4 $BLOCKED)"
 redirect_remove
 assert_eq "redirect off: only our rules gone" "$rules0" "$("$IP" rule show)"
 # approute gone (an older version installed over this one): Android's own ip
 # removes the rules, or the app would be left without any DNS.
-redirect_apply; mv "$AR" "$AR.away"; UNBOUND_IP="$IP" redirect_remove
+redirect_apply; mv "$APPROUTE" "$APPROUTE.away"; UNBOUND_IP="$IP" redirect_remove
 assert_eq "approute gone, redirect off: only our rules gone" "$rules0" "$("$IP" rule show)"
 [ "$V6" = 0 ] || assert_eq "approute gone, redirect off: the same for IPv6" "$rules60" "$("$IP" -6 rule show)"
 if [ "$V6" = 1 ]; then
-    mv "$AR.away" "$AR"; "$AR" set login6 $OTHER; mv "$AR" "$AR.away"; UNBOUND_IP="$IP" approute_none login6
+    mv "$APPROUTE.away" "$APPROUTE"; "$APPROUTE" set login6 $OTHER; mv "$APPROUTE" "$APPROUTE.away"; UNBOUND_IP="$IP" approute_none login6
     assert_eq "approute gone: the login app's IPv6 rule too" "$rules60" "$("$IP" -6 rule show)"
 fi
-mv "$AR.away" "$AR"; "$AR" set 4; "$AR" set 6; "$AR" linklocal off
+mv "$APPROUTE.away" "$APPROUTE"; "$APPROUTE" set 4; "$APPROUTE" set 6; "$APPROUTE" linklocal off
 assert_eq "redirect off: and our routes" "" "$("$IP" route show table 533753 2>/dev/null)"
 [ "$V6" = 0 ] || assert_eq "redirect off: the same for IPv6" "$rules60$NL$local60" "$("$IP" -6 rule show)$NL$(local6)"
 

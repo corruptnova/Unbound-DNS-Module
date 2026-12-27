@@ -6,10 +6,10 @@
 const CTL = 'sh /data/adb/modules/unbound-dns/ctl.sh';
 
 const $ = (id) => document.getElementById(id);
-const nf = new Intl.NumberFormat();
-let cbSeq = 0;
+const numbers = new Intl.NumberFormat();
+let callbackCount = 0;
 
-function shq(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
+function shellQuote(text) { return "'" + String(text).replace(/'/g, "'\\''") + "'"; }
 
 // ksu.exec runs the command before it returns, and the page can neither
 // draw nor react meanwhile: a restart freezes it for seconds, and the busy
@@ -17,24 +17,24 @@ function shq(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
 // forks) runs the command in the background and reports its output lines
 // and exit code as events, so the page stays live. Without spawn, the page
 // draws its busy state first and then calls exec.
-function exec(cmd) {
+function exec(command) {
   const ksu = window.ksu;
   if (typeof ksu === 'undefined' || (typeof ksu.spawn !== 'function' && typeof ksu.exec !== 'function')) {
     return Promise.reject(new Error('Open this page from the KernelSU manager.'));
   }
-  if (typeof ksu.spawn !== 'function') return execBlocking(ksu, cmd);
+  if (typeof ksu.spawn !== 'function') return execBlocking(ksu, command);
   // Fall back only when spawn could not start the command, never after.
-  return execSpawn(ksu, cmd).catch((e) => {
-    if (e && e.notStarted && typeof ksu.exec === 'function') return execBlocking(ksu, cmd);
-    throw e;
+  return execSpawn(ksu, command).catch((error) => {
+    if (error && error.notStarted && typeof ksu.exec === 'function') return execBlocking(ksu, command);
+    throw error;
   });
 }
 
 const SPAWN_LIMIT_MS = 15 * 60 * 1000;
 
-function execSpawn(ksu, cmd) {
+function execSpawn(ksu, command) {
   return new Promise((resolve, reject) => {
-    const name = `__unboundSp${Date.now()}_${cbSeq++}`;
+    const name = `__unboundSp${Date.now()}_${callbackCount++}`;
     const out = [];
     const err = [];
     let settled = false;
@@ -48,24 +48,24 @@ function execSpawn(ksu, cmd) {
     };
     timer = setTimeout(() => finish(124, 'No answer from the command.'), SPAWN_LIMIT_MS);
     window[name] = {
-      stdout: { emit: (ev, d) => { if (ev === 'data') out.push(String(d)); } },
-      stderr: { emit: (ev, d) => { if (ev === 'data') err.push(String(d)); } },
-      emit: (ev, arg) => {
-        if (ev === 'exit') finish(Number(arg));
+      stdout: { emit: (event, data) => { if (event === 'data') out.push(String(data)); } },
+      stderr: { emit: (event, data) => { if (event === 'data') err.push(String(data)); } },
+      emit: (event, detail) => {
+        if (event === 'exit') finish(Number(detail));
         // KernelSU follows a failed exit with "error"; one that comes on its
         // own means the command could not run: give a late exit a moment.
-        else if (ev === 'error') {
-          setTimeout(() => finish((arg && arg.exitCode) || 1, String((arg && arg.message) || 'Command failed')), 500);
+        else if (event === 'error') {
+          setTimeout(() => finish((detail && detail.exitCode) || 1, String((detail && detail.message) || 'Command failed')), 500);
         }
       },
     };
     try {
-      ksu.spawn(cmd, '[]', '{}', name);
-    } catch (e) {
+      ksu.spawn(command, '[]', '{}', name);
+    } catch (error) {
       settled = true;
       clearTimeout(timer);
       delete window[name];
-      reject(Object.assign(new Error(String(e && e.message ? e.message : e)), { notStarted: true }));
+      reject(Object.assign(new Error(String(error && error.message ? error.message : error)), { notStarted: true }));
     }
   });
 }
@@ -81,32 +81,32 @@ function nextPaint() {
   });
 }
 
-async function execBlocking(ksu, cmd) {
+async function execBlocking(ksu, command) {
   await nextPaint();
   return new Promise((resolve, reject) => {
-    const cb = `__unboundCb${Date.now()}_${cbSeq++}`;
-    window[cb] = (errno, stdout, stderr) => {
-      delete window[cb];
+    const callback = `__unboundCb${Date.now()}_${callbackCount++}`;
+    window[callback] = (errno, stdout, stderr) => {
+      delete window[callback];
       resolve({ errno, stdout: stdout || '', stderr: stderr || '' });
     };
     try {
-      ksu.exec(cmd, '{}', cb);
-    } catch (e) {
-      delete window[cb];
-      reject(e);
+      ksu.exec(command, '{}', callback);
+    } catch (error) {
+      delete window[callback];
+      reject(error);
     }
   });
 }
 
-function errorText(r) {
-  const msg = (r.stderr || r.stdout || 'Command failed').trim().split('\n').pop();
-  return msg.replace(/^error:\s*/, '');
+function errorText(result) {
+  const message = (result.stderr || result.stdout || 'Command failed').trim().split('\n').pop();
+  return message.replace(/^error:\s*/, '');
 }
 
 async function ctl(...args) {
-  const r = await exec(`${CTL} ${args.map(shq).join(' ')}`);
-  if (r.errno !== 0) throw new Error(errorText(r));
-  return r.stdout.trim();
+  const result = await exec(`${CTL} ${args.map(shellQuote).join(' ')}`);
+  if (result.errno !== 0) throw new Error(errorText(result));
+  return result.stdout.trim();
 }
 
 async function ctlJson(...args) { return JSON.parse(await ctl(...args)); }
@@ -115,12 +115,12 @@ async function ctlJson(...args) { return JSON.parse(await ctl(...args)); }
 // (settings-apply, custom-set, anchor-*): returns {ok, ...} or throws on
 // a validation error that produced no JSON.
 async function ctlResult(...args) {
-  const r = await exec(`${CTL} ${args.map(shq).join(' ')}`);
-  const last = r.stdout.trim().split('\n').pop();
+  const result = await exec(`${CTL} ${args.map(shellQuote).join(' ')}`);
+  const last = result.stdout.trim().split('\n').pop();
   try {
     return JSON.parse(last);
   } catch {
-    throw new Error(errorText(r));
+    throw new Error(errorText(result));
   }
 }
 
@@ -130,15 +130,15 @@ const ICONS = {
   next: 'M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z',
   close: 'M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z',
 };
-function icon(name, cls = '') {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('class', `icon ${cls}`.trim());
+function icon(name, extraClass = '') {
+  const namespace = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(namespace, 'svg');
+  svg.setAttribute('class', `icon ${extraClass}`.trim());
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('aria-hidden', 'true');
-  const p = document.createElementNS(ns, 'path');
-  p.setAttribute('d', ICONS[name]);
-  svg.append(p);
+  const shape = document.createElementNS(namespace, 'path');
+  shape.setAttribute('d', ICONS[name]);
+  svg.append(shape);
   return svg;
 }
 
@@ -148,42 +148,42 @@ addEventListener('scroll', () => {
 }, { passive: true });
 
 let toastTimer = null;
-function toast(msg, bad = false) {
-  const t = $('toast');
-  t.textContent = msg;
-  t.className = bad ? 'toast bad' : 'toast';
-  t.hidden = false;
+function toast(message, bad = false) {
+  const box = $('toast');
+  box.textContent = message;
+  box.className = bad ? 'toast bad' : 'toast';
+  box.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, bad ? 6000 : 2500);
+  toastTimer = setTimeout(() => { box.hidden = true; }, bad ? 6000 : 2500);
 }
 
 // sinceText EPOCH: "12:04" today, "Dec 6 12:04" before.
-const pad = (n) => String(n).padStart(2, '0');
+const pad = (number) => String(number).padStart(2, '0');
 function sinceText(epoch) {
-  const d = new Date(epoch * 1000);
-  const t = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  if (d.toDateString() === new Date().toDateString()) return t;
-  return `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} ${t}`;
+  const date = new Date(epoch * 1000);
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  if (date.toDateString() === new Date().toDateString()) return time;
+  return `${date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} ${time}`;
 }
 
 function el(tag, props = {}, ...children) {
-  const e = document.createElement(tag);
-  for (const [k, v] of Object.entries(props)) {
-    if (k === 'class') e.className = v;
-    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
-    else if (v !== undefined && v !== null && v !== false) e.setAttribute(k, v === true ? '' : v);
+  const element = document.createElement(tag);
+  for (const [name, value] of Object.entries(props)) {
+    if (name === 'class') element.className = value;
+    else if (name.startsWith('on')) element.addEventListener(name.slice(2), value);
+    else if (value !== undefined && value !== null && value !== false) element.setAttribute(name, value === true ? '' : value);
   }
-  for (const c of children) if (c !== null && c !== undefined) e.append(c);
-  return e;
+  for (const child of children) if (child !== null && child !== undefined) element.append(child);
+  return element;
 }
 
-function ago(ts) {
-  if (!ts) return 'never';
-  const s = Math.max(0, Math.floor(Date.now() / 1000) - ts);
-  if (s < 90) return 'just now';
-  if (s < 5400) return `${Math.round(s / 60)} min ago`;
-  if (s < 129600) return `${Math.round(s / 3600)} h ago`;
-  return `${Math.round(s / 86400)} days ago`;
+function ago(epoch) {
+  if (!epoch) return 'never';
+  const seconds = Math.max(0, Math.floor(Date.now() / 1000) - epoch);
+  if (seconds < 90) return 'just now';
+  if (seconds < 5400) return `${Math.round(seconds / 60)} min ago`;
+  if (seconds < 129600) return `${Math.round(seconds / 3600)} h ago`;
+  return `${Math.round(seconds / 86400)} days ago`;
 }
 
 // WebView may not show confirm() dialogs, so ask in place: first tap arms
@@ -191,10 +191,10 @@ function ago(ts) {
 function confirmButton(label, onConfirm, opts = {}) {
   const idle = () => opts.text || icon('close');
   const armed = opts.armedText || 'Remove?';
-  const b = el('button', { type: 'button', class: opts.class || 'icon-btn', 'aria-label': label, title: label }, idle());
+  const button = el('button', { type: 'button', class: opts.class || 'icon-btn', 'aria-label': label, title: label }, idle());
   let timer = null;
-  const reset = () => { b.replaceChildren(idle()); b.classList.remove('armed'); };
-  b.addEventListener('click', () => {
+  const reset = () => { button.replaceChildren(idle()); button.classList.remove('armed'); };
+  button.addEventListener('click', () => {
     if (timer) {
       clearTimeout(timer);
       timer = null;
@@ -202,19 +202,19 @@ function confirmButton(label, onConfirm, opts = {}) {
       onConfirm();
       return;
     }
-    b.textContent = armed;
-    b.classList.add('armed');
+    button.textContent = armed;
+    button.classList.add('armed');
     timer = setTimeout(() => { timer = null; reset(); }, 4000);
   });
-  return b;
+  return button;
 }
 
 // "More" next to a short explanation swaps it for the full one.
 for (const long of document.querySelectorAll('.long')) {
   const short = long.previousElementSibling;
   const more = el('button', { type: 'button', class: 'more', 'aria-expanded': 'false' }, 'More');
-  more.addEventListener('click', (ev) => {
-    ev.preventDefault();
+  more.addEventListener('click', (event) => {
+    event.preventDefault();
     long.hidden = !long.hidden;
     short.hidden = !long.hidden;
     more.textContent = long.hidden ? 'More' : 'Less';
@@ -243,25 +243,25 @@ function source({ args, pages, every, once }) {
   let running = null;
   let again = false;
   const read = async () => {
-    let v;
-    const then = acted;
+    let answer;
+    const actedBefore = acted;
     try {
-      v = await ctlJson(...args);
-      if (acted !== then) { again = true; return true; }
-    } catch (e) {
-      for (const f of fails) f(e);
+      answer = await ctlJson(...args);
+      if (acted !== actedBefore) { again = true; return true; }
+    } catch (error) {
+      for (const onFail of fails) onFail(error);
       return false;
     }
-    const before = s.value;
-    s.value = v;
-    for (const f of draws) f(v, before);
+    const before = reader.value;
+    reader.value = answer;
+    for (const draw of draws) draw(answer, before);
     return true;
   };
-  const s = {
+  const reader = {
     value: null,
     wanted: () => Nav.page !== null && pages(Nav.page),
-    draw(fn) { draws.push(fn); return s; },
-    fail(fn) { fails.push(fn); return s; },
+    draw(fn) { draws.push(fn); return reader; },
+    fail(fn) { fails.push(fn); return reader; },
     // Resolves to whether the last read worked.
     refresh() {
       if (running) { again = true; return running; }
@@ -272,55 +272,55 @@ function source({ args, pages, every, once }) {
       })().finally(() => { running = null; });
       return running;
     },
-    poll() { if (!document.hidden && !acting && !running && s.wanted()) s.refresh(); },
-    opened(path) { if (pages(path) || (once && once(path) && s.value === null)) s.refresh(); },
+    poll() { if (!document.hidden && !acting && !running && reader.wanted()) reader.refresh(); },
+    opened(path) { if (pages(path) || (once && once(path) && reader.value === null)) reader.refresh(); },
   };
   if (every) {
-    setInterval(s.poll, every);
-    document.addEventListener('visibilitychange', s.poll);
+    setInterval(reader.poll, every);
+    document.addEventListener('visibilitychange', reader.poll);
   }
-  sources.push(s);
-  return s;
+  sources.push(reader);
+  return reader;
 }
 
 const live = {
   status: source({
     args: ['status'], every: 3000,
-    pages: (p) => ['home', 'blocking', 'activity/numbers', 'settings/about'].includes(p),
-    once: (p) => p === 'home/network' || p === 'settings',
+    pages: (page) => ['home', 'blocking', 'activity/numbers', 'settings/about'].includes(page),
+    once: (page) => page === 'home/network' || page === 'settings',
   }),
-  network: source({ args: ['network'], every: 15000, pages: (p) => p === 'home' || p === 'home/network' }),
+  network: source({ args: ['network'], every: 15000, pages: (page) => page === 'home' || page === 'home/network' }),
   // On Home only while recording is on.
   blocked: source({
     args: ['blocked'], every: 5000,
-    pages: (p) => p === 'activity' || (p === 'home' && !!live.status.value && live.status.value.blocked_recording),
+    pages: (page) => page === 'activity' || (page === 'home' && !!live.status.value && live.status.value.blocked_recording),
   }),
   lists: source({
     args: ['lists'],
-    pages: (p) => p === 'activity' || (p.startsWith('blocking') && p !== 'blocking/apps'),
+    pages: (page) => page === 'activity' || (page.startsWith('blocking') && page !== 'blocking/apps'),
   }),
   settings: source({
     args: ['settings'],
-    pages: (p) => p === 'blocking' || p === 'settings',
-    once: (p) => p.startsWith('settings/'),
+    pages: (page) => page === 'blocking' || page === 'settings',
+    once: (page) => page.startsWith('settings/'),
   }),
 };
 
-// act(FN, OKTEXT): run an action with the progress line, one after the other,
+// act(ACTION, OKTEXT): run it with the progress line, one after the other,
 // then read what is on screen anew (which also puts back a switch whose
-// change failed). Without OKTEXT, what FN resolves to is said. Resolves to
+// change failed). Without OKTEXT, what ACTION resolves to is said. Resolves to
 // whether it worked.
 let lastAction = Promise.resolve();
-function act(fn, okText) {
+function act(action, okText) {
   acting++;
   document.body.classList.add('busy');
   const mine = lastAction.then(async () => {
     try {
-      const said = await fn();
+      const said = await action();
       toast(okText || said);
       return true;
-    } catch (e) {
-      toast(e.message, true);
+    } catch (error) {
+      toast(error.message, true);
       return false;
     }
   });
@@ -329,28 +329,28 @@ function act(fn, okText) {
     acted++;
     if (acting) return;
     document.body.classList.remove('busy');
-    for (const s of sources) if (s.wanted()) s.refresh();
+    for (const reader of sources) if (reader.wanted()) reader.refresh();
   });
   return mine;
 }
 
 // setNow(KEY, VALUE): one setting at once, for the switches outside Settings.
 async function setNow(key, value) {
-  const r = await ctlResult('settings-apply', `${key}=${value}`);
-  if (!r.ok) throw new Error(r.error || 'Could not change the setting');
-  return r.applied ? 'Applied' : 'Saved; used when Unbound starts';
+  const result = await ctlResult('settings-apply', `${key}=${value}`);
+  if (!result.ok) throw new Error(result.error || 'Could not change the setting');
+  return result.applied ? 'Applied' : 'Saved; used when Unbound starts';
 }
 
 // Run a slow action behind a full-screen "busy" note; one at a time.
 let covered = false;
-async function cover(text, fn) {
+async function cover(text, action) {
   if (covered) return undefined;
   covered = true;
   acting++;
   $('busy-text').textContent = text;
   $('busy').hidden = false;
   try {
-    return await fn();
+    return await action();
   } finally {
     $('busy').hidden = true;
     covered = false;
@@ -358,5 +358,5 @@ async function cover(text, fn) {
   }
 }
 
-const count = (n, one, many = `${one}s`) => `${nf.format(n)} ${n === 1 ? one : many}`;
+const count = (number, one, many = `${one}s`) => `${numbers.format(number)} ${number === 1 ? one : many}`;
 const loadedNow = (page) => document.querySelector(`[data-page="${page}"]`).classList.remove('loading');

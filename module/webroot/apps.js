@@ -24,77 +24,77 @@
     const api = appApi();
     if (!api) return;
     try {
-      const info = JSON.parse(api.getPackagesInfo(JSON.stringify(list.filter((a) => a.installed).map((a) => a.package))));
-      const names = new Map(info.filter((i) => i.appLabel).map((i) => [i.packageName, String(i.appLabel)]));
-      for (const a of list) a.label = names.get(a.package) || '';
+      const info = JSON.parse(api.getPackagesInfo(JSON.stringify(list.filter((app) => app.installed).map((app) => app.package))));
+      const names = new Map(info.filter((entry) => entry.appLabel).map((entry) => [entry.packageName, String(entry.appLabel)]));
+      for (const app of list) app.label = names.get(app.package) || '';
     } catch {
       // Package names, then.
     }
   }
 
-  const nameOf = (a) => a.label || a.package;
+  const nameOf = (app) => app.label || app.package;
 
-  function row(a) {
-    const main = el('span', { class: 'item-main' }, el('span', { class: 'item-title block' }, nameOf(a)));
-    if (a.label && a.label !== a.package) main.append(el('span', { class: 'item-sub block' }, a.package));
-    if (!a.installed) main.append(el('span', { class: 'item-sub block' }, 'Not installed'));
-    const box = el('input', { type: 'checkbox', 'aria-label': `${nameOf(a)} without blocking` });
-    box.checked = busy.has(a.package) ? busy.get(a.package) : a.on;
-    box.disabled = busy.has(a.package) || (!supported && !a.on);
-    box.addEventListener('change', () => choose(a, box));
+  function appRow(app) {
+    const main = el('span', { class: 'item-main' }, el('span', { class: 'item-title block' }, nameOf(app)));
+    if (app.label && app.label !== app.package) main.append(el('span', { class: 'item-sub block' }, app.package));
+    if (!app.installed) main.append(el('span', { class: 'item-sub block' }, 'Not installed'));
+    const checkbox = el('input', { type: 'checkbox', 'aria-label': `${nameOf(app)} without blocking` });
+    checkbox.checked = busy.has(app.package) ? busy.get(app.package) : app.on;
+    checkbox.disabled = busy.has(app.package) || (!supported && !app.on);
+    checkbox.addEventListener('change', () => choose(app, checkbox));
     const label = el('label', { class: 'app-row' });
-    if (appApi() && a.installed) {
-      const img = el('img', { class: 'app-icon', src: `ksu://icon/${a.package}`, alt: '', loading: 'lazy' });
-      img.addEventListener('error', () => img.remove());
-      label.append(img);
+    if (appApi() && app.installed) {
+      const appIcon = el('img', { class: 'app-icon', src: `ksu://icon/${app.package}`, alt: '', loading: 'lazy' });
+      appIcon.addEventListener('error', () => appIcon.remove());
+      label.append(appIcon);
     }
-    label.append(main, el('span', { class: 'switch' }, box, el('span')));
+    label.append(main, el('span', { class: 'switch' }, checkbox, el('span')));
     return el('li', {}, label);
   }
 
   function render() {
-    const q = $('apps-search').value.trim().toLowerCase();
+    const search = $('apps-search').value.trim().toLowerCase();
     const system = $('apps-system').checked;
-    const shown = apps.filter((a) => (a.on || a.pinned || system || !a.system)
-      && (!q || nameOf(a).toLowerCase().includes(q) || a.package.toLowerCase().includes(q)));
-    $('apps-list').replaceChildren(...shown.map(row));
+    const shown = apps.filter((app) => (app.on || app.pinned || system || !app.system)
+      && (!search || nameOf(app).toLowerCase().includes(search) || app.package.toLowerCase().includes(search)));
+    $('apps-list').replaceChildren(...shown.map(appRow));
     $('apps-empty').hidden = shown.length > 0;
     $('apps-empty').textContent = apps.length ? 'No app matches.' : 'Android lists no apps.';
   }
 
-  async function choose(a, box) {
-    const on = box.checked;
-    box.disabled = true;
-    busy.set(a.package, on);
+  async function choose(app, checkbox) {
+    const on = checkbox.checked;
+    checkbox.disabled = true;
+    busy.set(app.package, on);
     try {
-      const r = await ctlResult(on ? 'app-add' : 'app-remove', a.package);
-      if (!r.ok) throw new Error(r.error || 'Could not change the app');
-      a.on = on;
-      toast(r.applied ? 'Applied' : 'Saved; used once DNS goes to Unbound');
-    } catch (e) {
-      toast(e.message, true);
+      const result = await ctlResult(on ? 'app-add' : 'app-remove', app.package);
+      if (!result.ok) throw new Error(result.error || 'Could not change the app');
+      app.on = on;
+      toast(result.applied ? 'Applied' : 'Saved; used once DNS goes to Unbound');
+    } catch (error) {
+      toast(error.message, true);
     } finally {
-      busy.delete(a.package);
-      box.checked = a.on;
-      box.disabled = !supported && !a.on;
-      if (!box.isConnected) render(); // a search meanwhile drew the row anew
+      busy.delete(app.package);
+      checkbox.checked = app.on;
+      checkbox.disabled = !supported && !app.on;
+      if (!checkbox.isConnected) render(); // a search meanwhile drew the row anew
     }
   }
 
   async function load() {
     try {
-      const r = await ctlJson('apps');
-      addLabels(r.apps);
+      const answer = await ctlJson('apps');
+      addLabels(answer.apps);
       // The chosen ones first; they keep their place while this page is open.
-      for (const a of r.apps) a.pinned = a.on;
-      apps = r.apps.sort((x, y) => (y.on - x.on) || nameOf(x).localeCompare(nameOf(y)));
-      supported = r.supported !== false;
+      for (const app of answer.apps) app.pinned = app.on;
+      apps = answer.apps.sort((a, b) => (b.on - a.on) || nameOf(a).localeCompare(nameOf(b)));
+      supported = answer.supported !== false;
       $('apps-unsupported').hidden = supported;
-      $('apps-old').hidden = !supported || !r.sdk || r.sdk >= 30;
+      $('apps-old').hidden = !supported || !answer.sdk || answer.sdk >= 30;
       render();
-    } catch (e) {
+    } catch (error) {
       $('apps-empty').textContent = 'The apps could not be read.';
-      toast(e.message, true);
+      toast(error.message, true);
     }
   }
 

@@ -8,66 +8,70 @@
 // goes from a page to its tab, to Home, and out: not through every tab
 // looked at. history.state.depth says how deep the current entry is.
 const Nav = (() => {
-  const sections = new Map([...document.querySelectorAll('.page')].map((s) => [s.dataset.page, s]));
+  const sections = new Map([...document.querySelectorAll('.page')].map((section) => [section.dataset.page, section]));
   const parts = [...document.querySelectorAll('.part')];
-  const opened = [];              // who wants to know
+  const listeners = [];              // who wants to know
   const scrolled = new Map();     // where a page was left, for Back
   let page = null;
   let wanted = null;              // to be opened once Back has got to its place
 
-  const tabOf = (p) => p.split('/')[0];
-  const isPart = (p) => parts.some((e) => e.dataset.part === p);
-  const known = (p) => sections.has(p) || isPart(p);
-  const level = (p) => (p === 'home' ? 0 : p.startsWith('home/') || !p.includes('/') || isPart(p) ? 1 : 2);
-  const here = () => { const p = location.hash.slice(1); return known(p) ? p : 'home'; };
+  const tabOf = (path) => path.split('/')[0];
+  const isPart = (path) => parts.some((part) => part.dataset.part === path);
+  const known = (path) => sections.has(path) || isPart(path);
+  // How deep a page is in the history: Home, a tab (or part of one), a page of it.
+  const level = (path) => {
+    if (path === 'home') return 0;
+    return path.startsWith('home/') || !path.includes('/') || isPart(path) ? 1 : 2;
+  };
+  const here = () => { const path = location.hash.slice(1); return known(path) ? path : 'home'; };
   const depth = () => (history.state && history.state.depth) || 0;
 
-  function show(p, back) {
+  function show(path, back) {
     const before = page;
-    const section = sections.get(p) || sections.get(tabOf(p));
+    const section = sections.get(path) || sections.get(tabOf(path));
     const same = before !== null && !section.hidden;
     if (before !== null) scrolled.set(before, scrollY);
-    page = p;
-    for (const s of sections.values()) s.hidden = s !== section;
-    for (const e of parts) e.hidden = e.dataset.part !== p;
-    for (const a of document.querySelectorAll('.page a.seg')) a.setAttribute('aria-selected', String(a.hash === `#${p}`));
-    for (const a of document.querySelectorAll('#tabs a')) {
-      if (a.hash === `#${tabOf(p)}`) a.setAttribute('aria-current', 'page');
-      else a.removeAttribute('aria-current');
+    page = path;
+    for (const other of sections.values()) other.hidden = other !== section;
+    for (const part of parts) part.hidden = part.dataset.part !== path;
+    for (const link of document.querySelectorAll('.page a.seg')) link.setAttribute('aria-selected', String(link.hash === `#${path}`));
+    for (const link of document.querySelectorAll('#tabs a')) {
+      if (link.hash === `#${tabOf(path)}`) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
     }
     $('page-title').textContent = section.dataset.title;
     document.title = section.dataset.title;
-    $('back-link').hidden = section.dataset.page === tabOf(p);
+    $('back-link').hidden = section.dataset.page === tabOf(path);
     if (!same) {
       $('apply-error').hidden = true;
-      scrollTo(0, (back && scrolled.get(p)) || 0);
+      scrollTo(0, (back && scrolled.get(path)) || 0);
       // Screen readers say where one is now.
       if (before !== null) $('page-title').focus({ preventScroll: true });
     }
-    for (const f of opened) f(p, before);
+    for (const listener of listeners) listener(path, before);
   }
 
-  function go(p) {
-    if (wanted !== null) { wanted = p; return; }
-    if (p === page) { scrollTo({ top: 0, behavior: 'smooth' }); return; }
-    place(p);
+  function go(path) {
+    if (wanted !== null) { wanted = path; return; }
+    if (path === page) { scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    place(path);
   }
 
-  // Show P at its own level of the history, going back to it first if need be.
-  function place(p) {
-    const to = level(p);
-    const now = depth();
-    if (to < now) { wanted = p; history.go(to - now); return; }
-    if (to > now) history.pushState({ depth: now + 1 }, '', `#${p}`);
-    else history.replaceState({ depth: now }, '', `#${p}`);
-    show(p, false);
+  // Show PATH at its own level of the history, going back to it first if need be.
+  function place(path) {
+    const newDepth = level(path);
+    const oldDepth = depth();
+    if (newDepth < oldDepth) { wanted = path; history.go(newDepth - oldDepth); return; }
+    if (newDepth > oldDepth) history.pushState({ depth: oldDepth + 1 }, '', `#${path}`);
+    else history.replaceState({ depth: oldDepth }, '', `#${path}`);
+    show(path, false);
   }
 
   addEventListener('popstate', () => {
-    const p = wanted;
+    const path = wanted;
     wanted = null;
     // It may be another page than the one Back was for (a quick second tap).
-    if (p !== null) place(p);
+    if (path !== null) place(path);
     else show(here(), true);
   });
 
@@ -79,11 +83,11 @@ const Nav = (() => {
   }
 
   // A tap on the tab one is in goes to its own page, then to the top.
-  document.addEventListener('click', (ev) => {
-    const a = ev.target.closest('a[href^="#"]');
-    if (!a) return;
-    ev.preventDefault();
-    go(a.hash.slice(1));
+  document.addEventListener('click', (event) => {
+    const link = event.target.closest('a[href^="#"]');
+    if (!link) return;
+    event.preventDefault();
+    go(link.hash.slice(1));
   });
 
   // The keyboard is open when a field is being typed in and the page has got
@@ -91,14 +95,14 @@ const Nav = (() => {
   let width = 0;
   let tallest = 0;
   function typing() {
-    const h = window.visualViewport ? visualViewport.height : innerHeight;
+    const height = window.visualViewport ? visualViewport.height : innerHeight;
     if (innerWidth !== width) { width = innerWidth; tallest = 0; }
-    tallest = Math.max(tallest, h);
-    const f = document.activeElement;
-    const field = f && f.matches('textarea, input:not([type=checkbox]):not([type=radio])');
-    document.body.classList.toggle('typing', !!field && h < tallest - 120);
+    tallest = Math.max(tallest, height);
+    const focused = document.activeElement;
+    const field = focused && focused.matches('textarea, input:not([type=checkbox]):not([type=radio])');
+    document.body.classList.toggle('typing', !!field && height < tallest - 120);
   }
-  for (const t of [window, window.visualViewport]) if (t) t.addEventListener('resize', typing);
+  for (const target of [window, window.visualViewport]) if (target) target.addEventListener('resize', typing);
   document.addEventListener('focusin', typing);
   document.addEventListener('focusout', () => setTimeout(typing));
 
@@ -113,7 +117,7 @@ const Nav = (() => {
       if (level(first) === 2) history.pushState({ depth: 1 }, '', `#${tabOf(first)}`);
       if (level(first) > 0) history.pushState({ depth: level(first) }, '', `#${first}`);
     }
-    opened.push((p) => { for (const s of sources) s.opened(p); });
+    listeners.push((path) => { for (const reader of sources) reader.opened(path); });
     show(first, false);
   }
   // Once every tab's script has run.
@@ -123,6 +127,6 @@ const Nav = (() => {
     get page() { return page; },
     get tab() { return tabOf(page); },
     go, up,
-    onShow(fn) { opened.push(fn); },
+    onShow(listener) { listeners.push(listener); },
   };
 })();

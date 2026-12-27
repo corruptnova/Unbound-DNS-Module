@@ -18,9 +18,9 @@ fi
 cp "$UNBOUND" "$TMP/unbound" && UNBOUND="$TMP/unbound"
 cp "$UCTL" "$TMP/unbound-control" && UCTL="$TMP/unbound-control"
 
-T="$TMP/data"
+DATA="$TMP/data"
 PORT=53535
-mkdir -p "$T/var" "$T/run"
+mkdir -p "$DATA/var" "$DATA/run"
 # Like on the phone, Unbound starts as root and switches to an unprivileged
 # user ("nobody" here, "inet" there): the control socket in the root-only
 # run/ folder and reloads must keep working after the switch.
@@ -29,61 +29,61 @@ if id nobody >/dev/null 2>&1; then UB_USER=nobody; UB_GROUP="$(id -gn nobody)"; 
 # Same files the module installs, with the chroot off and paths moved to a
 # temp dir.
 for f in unbound.conf control.conf custom.conf; do
-    sed -e "s|/data/adb/unbound|$T|g" -e "s|^\\( *username:\\).*|\\1 \"$UB_USER\"|" \
+    sed -e "s|/data/adb/unbound|$DATA|g" -e "s|^\\( *username:\\).*|\\1 \"$UB_USER\"|" \
         -e 's|^\( *chroot:\).*|\1 ""|' -e "s|5335|$PORT|g" \
-        "$REPO_DIR/module/conf/$f" > "$T/$f"
+        "$REPO_DIR/module/conf/$f" > "$DATA/$f"
 done
-cp "$REPO_DIR/module/conf/root.key" "$T/var/root.key"
-printf 'server:\n    interface: 127.0.0.1@%s\n' "$PORT" > "$T/runtime.conf"
-cat >> "$T/custom.conf" <<'EOF'
+cp "$REPO_DIR/module/conf/root.key" "$DATA/var/root.key"
+printf 'server:\n    interface: 127.0.0.1@%s\n' "$PORT" > "$DATA/runtime.conf"
+cat >> "$DATA/custom.conf" <<'EOF'
 server:
     local-data: "ok.ads.example.com. A 192.0.2.1"
     local-data: "ads.example.com. A 192.0.2.2"
     # The network's DNS server in this test runs on 127.0.0.1.
     do-not-query-localhost: no
 EOF
-printf 'B ads.example.com\nA ok.ads.example.com\nB other.test\n' | lists_merge "$T/blocklist.conf" "$T/count"
+printf 'B ads.example.com\nA ok.ads.example.com\nB other.test\n' | lists_merge "$DATA/blocklist.conf" "$DATA/count"
 
 # Render options.conf exactly as the module does, for every resolver and a
 # spread of settings, and let real Unbound check each result.
-export UNBOUND_DATA="$T" UNBOUND_MODDIR="$REPO_DIR/module"
+export UNBOUND_DATA="$DATA" UNBOUND_MODDIR="$REPO_DIR/module"
 . "$LIB_DIR/common.sh"
 . "$LIB_DIR/settings.sh"
 . "$LIB_DIR/hidename.sh"
 . "$LIB_DIR/apps.sh"
 . "$LIB_DIR/localnames.sh"                  # options.conf names the announced domains forwarded
 for b in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt; do
-    [ -s "$b" ] && cp "$b" "$T/ca.pem" && break
+    [ -s "$b" ] && cp "$b" "$DATA/ca.pem" && break
 done
 render() { : > "$SETTINGS"; for kv in "$@"; do echo "$kv" >> "$SETTINGS"; done; write_options_conf; }
 if [ -n "$CHECK" ]; then
-    printf '192.0.2.53#dns.example\n2001:db8::53@8853#dns.example\n' > "$T/forwarders.list"
+    printf '192.0.2.53#dns.example\n2001:db8::53@8853#dns.example\n' > "$DATA/forwarders.list"
     for r in cloudflare quad9 controld custom; do
         render "RESOLVER=$r"
-        assert_ok "unbound-checkconf with resolver $r" "$CHECK" "$T/unbound.conf"
+        assert_ok "unbound-checkconf with resolver $r" "$CHECK" "$DATA/unbound.conf"
     done
     render CACHE_SIZE=large THREADS=4 DNSSEC=0 REBIND_PROTECT=1 QNAME_MIN=0 LOG_LEVEL=3 \
         CACHE_MIN_TTL=300 CACHE_MAX_TTL=7200 PREFETCH=0 SERVE_EXPIRED=0
-    assert_ok "unbound-checkconf with many settings" "$CHECK" "$T/unbound.conf"
+    assert_ok "unbound-checkconf with many settings" "$CHECK" "$DATA/unbound.conf"
     render RESOLVER=quad9 HIDE_SNI=1
-    assert_ok "unbound-checkconf with the server's name hidden" "$CHECK" "$T/unbound.conf"
-    assert_eq "the server's name hidden, as Unbound reads it" no "$("$CHECK" -o tls-use-sni "$T/unbound.conf")"
+    assert_ok "unbound-checkconf with the server's name hidden" "$CHECK" "$DATA/unbound.conf"
+    assert_eq "the server's name hidden, as Unbound reads it" no "$("$CHECK" -o tls-use-sni "$DATA/unbound.conf")"
     render DNSSEC_PERMISSIVE=1 CACHE_SIZE=small THREADS=2
-    assert_ok "unbound-checkconf with permissive DNSSEC" "$CHECK" "$T/unbound.conf"
+    assert_ok "unbound-checkconf with permissive DNSSEC" "$CHECK" "$DATA/unbound.conf"
 fi
 render
 if [ -n "$CHECK" ]; then
-    assert_ok "unbound-checkconf" "$CHECK" "$T/unbound.conf"
-    assert_eq "live: spoofing defence on" 10000000 "$("$CHECK" -o unwanted-reply-threshold "$T/unbound.conf")"
+    assert_ok "unbound-checkconf" "$CHECK" "$DATA/unbound.conf"
+    assert_eq "live: spoofing defence on" 10000000 "$("$CHECK" -o unwanted-reply-threshold "$DATA/unbound.conf")"
     # The settings at the end of unbound.conf win over custom.conf, so even a
     # custom.conf the module's check missed cannot undo where Unbound runs.
-    cp "$T/custom.conf" "$T/custom.conf.keep"
-    printf 'server:\n    username: "root"\n    pidfile: "%s/x.pid"\n    do-daemonize: yes\n    port: 53\n' "$T" >> "$T/custom.conf"
-    assert_eq "user kept over custom.conf" "$UB_USER" "$("$CHECK" -o username "$T/unbound.conf")"
-    assert_eq "no pidfile over custom.conf" "" "$("$CHECK" -o pidfile "$T/unbound.conf")"
-    assert_eq "no daemonizing over custom.conf" "no" "$("$CHECK" -o do-daemonize "$T/unbound.conf")"
-    assert_eq "port kept over custom.conf" "$PORT" "$("$CHECK" -o port "$T/unbound.conf")"
-    mv -f "$T/custom.conf.keep" "$T/custom.conf"
+    cp "$DATA/custom.conf" "$DATA/custom.conf.keep"
+    printf 'server:\n    username: "root"\n    pidfile: "%s/x.pid"\n    do-daemonize: yes\n    port: 53\n' "$DATA" >> "$DATA/custom.conf"
+    assert_eq "user kept over custom.conf" "$UB_USER" "$("$CHECK" -o username "$DATA/unbound.conf")"
+    assert_eq "no pidfile over custom.conf" "" "$("$CHECK" -o pidfile "$DATA/unbound.conf")"
+    assert_eq "no daemonizing over custom.conf" "no" "$("$CHECK" -o do-daemonize "$DATA/unbound.conf")"
+    assert_eq "port kept over custom.conf" "$PORT" "$("$CHECK" -o port "$DATA/unbound.conf")"
+    mv -f "$DATA/custom.conf.keep" "$DATA/custom.conf"
 fi
 
 # The network DNS fallback's test Unbound: the module's own rules applied
@@ -96,43 +96,43 @@ ub_read() { cat "$VAR/$1"; }                # root here; the Unbound user on the
 # it), and it sends from IPv4 alone.
 LO6=0; grep -Eq '^0{31}1 .* lo$' /proc/net/if_inet6 2>/dev/null && LO6=1
 HOT_PORT=$((PORT + 4))                      # hotspot devices' port, on the phone 5339
-render UPSTREAM_IPV6=0; write_runtime_conf "$PORT" "$T/runtime.conf"; render
+render UPSTREAM_IPV6=0; write_runtime_conf "$PORT" "$DATA/runtime.conf"; render
 if [ "$LO6" = 1 ]; then
-    assert_contains "IPv6 to servers off: IPv4 out only" "outgoing-interface: 0.0.0.0" "$(cat "$T/runtime.conf")"
-    [ -z "$CHECK" ] || assert_ok "unbound-checkconf with IPv6 to servers off" "$CHECK" "$T/unbound.conf"
+    assert_contains "IPv6 to servers off: IPv4 out only" "outgoing-interface: 0.0.0.0" "$(cat "$DATA/runtime.conf")"
+    [ -z "$CHECK" ] || assert_ok "unbound-checkconf with IPv6 to servers off" "$CHECK" "$DATA/unbound.conf"
 fi
 TEST_PORT=$((PORT + 2))
 write_test_conf
 
 if [ -n "$UB_USER" ]; then
     chmod 0711 "$TMP"
-    chown -R "root:$UB_GROUP" "$T"; chmod -R g+rX,o-rwx "$T"
-    chown -R "$UB_USER:$UB_GROUP" "$T/var"
-    chown root:root "$T/run"; chmod 0700 "$T/run"
+    chown -R "root:$UB_GROUP" "$DATA"; chmod -R g+rX,o-rwx "$DATA"
+    chown -R "$UB_USER:$UB_GROUP" "$DATA/var"
+    chown root:root "$DATA/run"; chmod 0700 "$DATA/run"
 else
     echo "note: no 'nobody' user; Unbound keeps running as root in this test"
 fi
-"$UNBOUND" -d -c "$T/test.conf" > "$TMP/test-unbound.out" 2>&1 &
-TU=$!
-i=0
+"$UNBOUND" -d -c "$DATA/test.conf" > "$TMP/test-unbound.out" 2>&1 &
+TEST_UNBOUND_PID=$!
+tries=0
 until [ "$(dig +time=1 +tries=1 @127.0.0.1 -p "$TEST_PORT" +short localhost. A 2>/dev/null)" = 127.0.0.1 ]; do
-    i=$((i + 1)); [ $i -gt 50 ] && break
+    tries=$((tries + 1)); [ $tries -gt 50 ] && break
     sleep 0.2
 done
 # custom.conf's answer for a name the blocklist blocks: no blocklist here.
-alive "$TU" && [ ! -e "$T/run/unbound.sock" ] \
+alive "$TEST_UNBOUND_PID" && [ ! -e "$DATA/run/unbound.sock" ] \
     && [ "$(dig +time=3 +tries=1 @127.0.0.1 -p "$TEST_PORT" +short ads.example.com A)" = 192.0.2.2 ] && pass \
     || fail "live: test config starts without control or blocklist: $(cat "$TMP/test-unbound.out")"
 assert_eq "live: test config answers" "127.0.0.1" "$(dig +time=3 +tries=1 @127.0.0.1 -p "$TEST_PORT" +short localhost. A)"
-kill "$TU"; wait "$TU" 2>/dev/null
+kill "$TEST_UNBOUND_PID"; wait "$TEST_UNBOUND_PID" 2>/dev/null
 
-"$UNBOUND" -d -c "$T/unbound.conf" > "$TMP/unbound.out" 2>&1 &
-UB=$!
-trap 'kill $UB 2>/dev/null; rm -rf "$TMP"' EXIT
-i=0
-until "$UCTL" -c "$T/control.conf" status >/dev/null 2>&1; do
-    i=$((i + 1))
-    if [ $i -gt 50 ]; then cat "$TMP/unbound.out" 2>/dev/null; fail "unbound did not start"; done_testing; exit 1; fi
+"$UNBOUND" -d -c "$DATA/unbound.conf" > "$TMP/unbound.out" 2>&1 &
+UNBOUND_PID=$!
+trap 'kill $UNBOUND_PID 2>/dev/null; rm -rf "$TMP"' EXIT
+tries=0
+until "$UCTL" -c "$DATA/control.conf" status >/dev/null 2>&1; do
+    tries=$((tries + 1))
+    if [ $tries -gt 50 ]; then cat "$TMP/unbound.out" 2>/dev/null; fail "unbound did not start"; done_testing; exit 1; fi
     sleep 0.2
 done
 pass
@@ -140,7 +140,7 @@ pass
 q() { dig +time=3 +tries=1 @127.0.0.1 -p "$PORT" "$@"; }
 if [ -n "$UB_USER" ]; then
     assert_eq "unbound switched to $UB_USER" "$(id -u "$UB_USER")" \
-        "$(awk '/^Uid:/ { print $2 }' "/proc/$UB/status")"
+        "$(awk '/^Uid:/ { print $2 }' "/proc/$UNBOUND_PID/status")"
 fi
 assert_contains "blocked name is NXDOMAIN" "status: NXDOMAIN" "$(q ads.example.com A)"
 assert_contains "blocked subdomain is NXDOMAIN" "status: NXDOMAIN" "$(q x.y.ads.example.com A)"
@@ -155,14 +155,14 @@ if [ -n "$SRC" ]; then
 else
     echo "note: no global IPv4 address; skipped the non-loopback source check"
 fi
-assert_ok "reload_keep_cache over unix socket" "$UCTL" -c "$T/control.conf" reload_keep_cache
+assert_ok "reload_keep_cache over unix socket" "$UCTL" -c "$DATA/control.conf" reload_keep_cache
 # What the status reads for the DNS cache tile.
-_st="$("$UCTL" -c "$T/control.conf" stats_noreset)"
+stats="$("$UCTL" -c "$DATA/control.conf" stats_noreset)"
 for k in mem.cache.message mem.cache.rrset msg.cache.count; do
-    printf '%s\n' "$_st" | grep -q "^$k=[0-9]" && pass || fail "stats_noreset has no $k"
+    printf '%s\n' "$stats" | grep -q "^$k=[0-9]" && pass || fail "stats_noreset has no $k"
 done
-assert_eq "cache limit from Unbound" "8388608" "$("$UCTL" -c "$T/control.conf" get_option msg-cache-size)"
-assert_ok "plain reload (Clear DNS cache) over unix socket" "$UCTL" -c "$T/control.conf" reload
+assert_eq "cache limit from Unbound" "8388608" "$("$UCTL" -c "$DATA/control.conf" get_option msg-cache-size)"
+assert_ok "plain reload (Clear DNS cache) over unix socket" "$UCTL" -c "$DATA/control.conf" reload
 assert_contains "still blocking after reload" "status: NXDOMAIN" "$(q ads.example.com A)"
 assert_contains "identity hidden" "status: REFUSED" "$(q id.server CH TXT)"
 
@@ -171,7 +171,7 @@ assert_contains "identity hidden" "status: REFUSED" "$(q id.server CH TXT)"
 # name and nothing of DNSSEC, like many routers: Unbound, which has the root
 # trust anchor, cannot validate through it.
 # (Going back to DNS-over-TLS, "forward_add +t", needs Unbound 1.20 or later.)
-ubctl() { "$UCTL" -c "$T/control.conf" "$@"; }
+ubctl() { "$UCTL" -c "$DATA/control.conf" "$@"; }
 cat > "$TMP/net.conf" <<EOF
 server:
     interface: 127.0.0.1@$((PORT + 1))
@@ -197,10 +197,10 @@ server:
 EOF
 "$UNBOUND" -d -c "$TMP/net.conf" > "$TMP/net.out" 2>&1 &
 NET=$!
-trap 'kill $UB $NET 2>/dev/null; rm -rf "$TMP"' EXIT
-i=0
+trap 'kill $UNBOUND_PID $NET 2>/dev/null; rm -rf "$TMP"' EXIT
+tries=0
 until [ "$(dig +time=1 +tries=1 @127.0.0.1 -p "$((PORT + 1))" +short net.example.com A 2>/dev/null)" = 192.0.2.7 ]; do
-    i=$((i + 1)); [ $i -gt 50 ] && { fail "the network's DNS server did not start: $(cat "$TMP/net.out")"; break; }
+    tries=$((tries + 1)); [ $tries -gt 50 ] && { fail "the network's DNS server did not start: $(cat "$TMP/net.out")"; break; }
     sleep 0.2
 done
 upstream_network "127.0.0.1@$((PORT + 1))" && pass || fail "live: switched to the network's DNS server"
@@ -211,12 +211,12 @@ assert_contains "live: still blocking through the network's DNS server" "status:
 # their own (apps.sh), which Unbound answers from a view without the lists.
 qa() { q -b "$APP_SRC4" "$@"; }
 ubctl set_option log-local-actions: yes >/dev/null
-_lm="$(wc -l < "$TMP/unbound.out")"
+log_mark="$(wc -l < "$TMP/unbound.out")"
 assert_eq "live: chosen app: a blocked name resolves" 192.0.2.9 "$(qa +short shop.ads.example.com A)"
 assert_eq "live: chosen app: a DNS-over-HTTPS server's name resolves" 192.0.2.10 "$(qa +short dns.google A)"
 assert_eq "live: chosen app: localhost still answered here" 127.0.0.1 "$(qa +short localhost. A)"
 assert_eq "live: chosen app: over TCP" 192.0.2.9 "$(qa +tcp +short shop.ads.example.com A)"
-assert_eq "live: chosen app: nothing counted as blocked" "" "$(tail -n "+$((_lm + 1))" "$TMP/unbound.out" | grep always_n)"
+assert_eq "live: chosen app: nothing counted as blocked" "" "$(tail -n "+$((log_mark + 1))" "$TMP/unbound.out" | grep always_n)"
 [ "$LO6" = 0 ] || assert_eq "live: chosen app: over IPv6" 192.0.2.9 \
     "$(dig +time=3 +tries=1 @::1 -p "$PORT" +short shop.ads.example.com A)"
 assert_contains "live: the same name still blocked for others" "status: NXDOMAIN" "$(q shop.ads.example.com A)"
@@ -233,11 +233,11 @@ if [ -n "$SRC" ]; then
     assert_eq "live: hotspot device: its encrypted DNS server's name resolves" 192.0.2.10 "$(qh +short dns.google A)"
     assert_eq "live: hotspot device: over TCP" 192.0.2.10 "$(qh +tcp +short dns.google A)"
     assert_eq "live: hotspot device: other names resolve" 192.0.2.7 "$(qh +short net.example.com A)"
-    _lm="$(wc -l < "$TMP/unbound.out")"
+    log_mark="$(wc -l < "$TMP/unbound.out")"
     assert_contains "live: hotspot device: a name on a list blocked" "status: NXDOMAIN" "$(qh shop.ads.example.com A)"
     assert_contains "live: hotspot device: over TCP" "status: NXDOMAIN" "$(qh +tcp shop.ads.example.com A)"
     sleep 0.5
-    tail -n "+$((_lm + 1))" "$TMP/unbound.out" | LC_ALL=C awk -v tally=/dev/null -v now=0 -f "$LIB_DIR/blocked.awk" \
+    tail -n "+$((log_mark + 1))" "$TMP/unbound.out" | LC_ALL=C awk -v tally=/dev/null -v now=0 -f "$LIB_DIR/blocked.awk" \
         | grep -q 'shop\.ads\.example\.com' && pass || fail "live: hotspot device: a blocked name is recorded"
 fi
 ubctl set_option log-local-actions: no >/dev/null
@@ -249,7 +249,7 @@ else
 fi
 # Settings apply with a reload that keeps the cache (ctl.sh apply_reload);
 # Unbound itself empties it when the cache size changes.
-echo "$UB" > "$RUN/unbound.pid"
+echo "$UNBOUND_PID" > "$RUN/unbound.pid"
 cnt() { ubctl stats_noreset | sed -n 's/^msg\.cache\.count=//p'; }
 # options.conf as the module writes it (group 3003, the phone's Unbound
 # user), readable by this test's Unbound user.
@@ -272,8 +272,8 @@ upstream_network "127.0.0.1@$((PORT + 1))"  # the reloads dropped the switch the
 # answers would otherwise be bogus, which Unbound caches for 60 s only.
 # (Not DNSSEC off: changing the module list on a reload kills Unbound
 # 1.24.2, as on CI; 1.26.2 has the fix.)
-cp "$T/custom.conf" "$TMP/custom.keep"
-printf 'server:\n    domain-insecure: "example.com"\n' >> "$T/custom.conf"
+cp "$DATA/custom.conf" "$TMP/custom.keep"
+printf 'server:\n    domain-insecure: "example.com"\n' >> "$DATA/custom.conf"
 reload_unbound; upstream_network "127.0.0.1@$((PORT + 1))"
 q +short short.example.com A >/dev/null; q +short net.example.com A >/dev/null
 ubctl dump_cache > "$TMP/cache.dump"
@@ -281,12 +281,12 @@ assert_eq "live: the dump ends with EOF" EOF "$(tail -n 1 "$TMP/cache.dump")"
 LC_ALL=C awk -v age=200 -f "$LIB_DIR/cacheage.awk" "$TMP/cache.dump" > "$TMP/aged.dump"
 reload_unbound fresh                        # an empty cache, as at a start
 assert_eq "live: the aged cache loads" ok "$(ubctl load_cache < "$TMP/aged.dump")"
-_d="$(ubctl dump_cache)"
-_t="$(printf '%s\n' "$_d" | awk '$1 == "net.example.com." && $4 == "A" { print $2; exit }')"
-[ -n "$_t" ] && [ "$_t" -le 3400 ] && pass || fail "live: net.example.com back with 200 s less (${_t:-not there})"
-printf '%s\n' "$_d" | grep -q '^short\.example\.com\.' && fail "live: short.example.com ran out, not loaded" || pass
+dump="$(ubctl dump_cache)"
+ttl="$(printf '%s\n' "$dump" | awk '$1 == "net.example.com." && $4 == "A" { print $2; exit }')"
+[ -n "$ttl" ] && [ "$ttl" -le 3400 ] && pass || fail "live: net.example.com back with 200 s less (${ttl:-not there})"
+printf '%s\n' "$dump" | grep -q '^short\.example\.com\.' && fail "live: short.example.com ran out, not loaded" || pass
 assert_eq "live: answered from the loaded cache" 192.0.2.7 "$(q +short net.example.com A)"
-cp "$TMP/custom.keep" "$T/custom.conf"; reload_unbound
+cp "$TMP/custom.keep" "$DATA/custom.conf"; reload_unbound
 upstream_network "127.0.0.1@$((PORT + 1))"  # the reloads dropped the switch the next test undoes
 upstream_restore && pass || fail "live: switched back"
 [ -z "$(ubctl list_forwards)" ] && pass || fail "live: recursive again"
@@ -347,14 +347,14 @@ assert_eq "live: the exception taken away, cache kept: still answered" 192.168.1
 _fresh=fresh upd REBIND_PROTECT=1
 assert_eq "live: the exception taken away, cache emptied: stripped again" "" "$(corp)"
 for z in loop. corp.; do ubctl forward_remove +i "$z" >/dev/null; ubctl flush_zone "$z" >/dev/null; done
-cp "$T/custom.conf" "$TMP/custom.keep"
-printf 'server:\n    private-domain: "corp"\n' >> "$T/custom.conf"
+cp "$DATA/custom.conf" "$TMP/custom.keep"
+printf 'server:\n    private-domain: "corp"\n' >> "$DATA/custom.conf"
 reload_unbound
 assert_eq "live: private-domain in the config lets it through" 192.168.1.51 "$(ub_ask corp)"
 ubctl forward_remove +i corp. >/dev/null
-cp "$TMP/custom.keep" "$T/custom.conf"; reload_unbound
-_so="$(ubctl set_option private-domain: corp 2>&1)"
-echo "note: set_option private-domain: corp said '$_so'; the answer is then '$(ub_ask corp)' (empty: no effect)"
+cp "$TMP/custom.keep" "$DATA/custom.conf"; reload_unbound
+said="$(ubctl set_option private-domain: corp 2>&1)"
+echo "note: set_option private-domain: corp said '$said'; the answer is then '$(ub_ask corp)' (empty: no effect)"
 for z in corp. lan.; do ubctl forward_remove +i "$z" >/dev/null; ubctl flush_zone "$z" >/dev/null; done
 render_live; reload_unbound
 [ -z "$(ubctl list_forwards)" ] && pass || fail "live: no forwards left after the local-names checks"
@@ -393,25 +393,25 @@ server:
 EOT
     "$UNBOUND" -d -c "$TMP/tls.conf" > "$TMP/tls.out" 2>&1 &
     TLSU=$!
-    trap 'kill $UB $NET $TLSU 2>/dev/null; rm -rf "$TMP"' EXIT
+    trap 'kill $UNBOUND_PID $NET $TLSU 2>/dev/null; rm -rf "$TMP"' EXIT
     sleep 1
     alive "$TLSU" || fail "the DNS-over-TLS server did not start: $(cat "$TMP/tls.out")"
     restart_ub() {      # the module's Unbound stopped and started again
-        kill "$UB"; wait "$UB" 2>/dev/null
-        "$UNBOUND" -d -c "$T/unbound.conf" >> "$TMP/unbound.out" 2>&1 &
-        UB=$!
-        trap 'kill $UB $NET $TLSU 2>/dev/null; rm -rf "$TMP"' EXIT
-        _ri=0
-        until "$UCTL" -c "$T/control.conf" status >/dev/null 2>&1; do
-            _ri=$((_ri + 1)); [ "$_ri" -gt 50 ] && { fail "live: Unbound did not start again"; break; }
+        kill "$UNBOUND_PID"; wait "$UNBOUND_PID" 2>/dev/null
+        "$UNBOUND" -d -c "$DATA/unbound.conf" >> "$TMP/unbound.out" 2>&1 &
+        UNBOUND_PID=$!
+        trap 'kill $UNBOUND_PID $NET $TLSU 2>/dev/null; rm -rf "$TMP"' EXIT
+        tries=0
+        until "$UCTL" -c "$DATA/control.conf" status >/dev/null 2>&1; do
+            tries=$((tries + 1)); [ "$tries" -gt 50 ] && { fail "live: Unbound did not start again"; break; }
             sleep 0.2
         done
     }
-    cp "$T/custom.conf" "$TMP/custom.keep"
-    cp "$TLS/ca.pem" "$T/tls-ca.pem"; chmod 0644 "$T/tls-ca.pem"
-    cat >> "$T/custom.conf" <<EOT
+    cp "$DATA/custom.conf" "$TMP/custom.keep"
+    cp "$TLS/ca.pem" "$DATA/tls-ca.pem"; chmod 0644 "$DATA/tls-ca.pem"
+    cat >> "$DATA/custom.conf" <<EOT
 server:
-    tls-cert-bundle: "$T/tls-ca.pem"
+    tls-cert-bundle: "$DATA/tls-ca.pem"
     domain-insecure: "tls.example."
 forward-zone:
     name: "tls.example."
@@ -420,13 +420,13 @@ forward-zone:
 EOT
     restart_ub
     assert_eq "live: DNS-over-TLS with the right bundle" 192.0.2.80 "$(q +short a.tls.example A)"
-    cp "$TLS/other.pem" "$T/tls-ca.pem"
+    cp "$TLS/other.pem" "$DATA/tls-ca.pem"
     restart_ub
     assert_contains "live: after a restart an unrelated bundle fails" "status: SERVFAIL" "$(q b.tls.example A)"
-    cp "$TLS/ca.pem" "$T/tls-ca.pem"
+    cp "$TLS/ca.pem" "$DATA/tls-ca.pem"
     restart_ub
     assert_eq "live: the right bundle again, after a restart" 192.0.2.80 "$(q +short c.tls.example A)"
-    cp "$TMP/custom.keep" "$T/custom.conf"
+    cp "$TMP/custom.keep" "$DATA/custom.conf"
 
     # A network that cuts connections by the server's name (snicut.py), and
     # the name hidden there (hidename.sh) with the module's own options.conf:
@@ -434,38 +434,38 @@ EOT
     if command -v python3 >/dev/null 2>&1; then
         python3 "$TESTS_DIR/snicut.py" $((PORT + 6)) $((PORT + 3)) tls.example "$TMP/snicut.log" &
         CUTP=$!
-        trap 'kill $UB $NET $TLSU $CUTP 2>/dev/null; rm -rf "$TMP"' EXIT
-        cat >> "$T/custom.conf" <<EOT
+        trap 'kill $UNBOUND_PID $NET $TLSU $CUTP 2>/dev/null; rm -rf "$TMP"' EXIT
+        cat >> "$DATA/custom.conf" <<EOT
 server:
-    tls-cert-bundle: "$T/tls-ca.pem"
+    tls-cert-bundle: "$DATA/tls-ca.pem"
     domain-insecure: "tls.example."
 EOT
         # to NAME: Unbound's server is the one behind the filter, its
         # certificate checked against NAME.
-        to() { echo "127.0.0.1@$((PORT + 6))#$1" > "$T/forwarders.list"; render RESOLVER=custom; chmod 0644 "$T/options.conf"; }
+        to() { echo "127.0.0.1@$((PORT + 6))#$1" > "$DATA/forwarders.list"; render RESOLVER=custom; chmod 0644 "$DATA/options.conf"; }
         # A reload that keeps the cache also keeps which servers did not
         # answer, and asks them nothing: forgotten first, as health_probe does.
         again() { : > "$TMP/snicut.log"; ubctl reload_keep_cache >/dev/null || fail "live: a reload"; ubctl flush_infra all >/dev/null; }
         to tls.example; restart_ub; again
-        trap 'kill $UB $NET $TLSU $CUTP 2>/dev/null; rm -rf "$TMP"' EXIT
+        trap 'kill $UNBOUND_PID $NET $TLSU $CUTP 2>/dev/null; rm -rf "$TMP"' EXIT
         assert_contains "live: a network that cuts by name: nothing resolves" "status: SERVFAIL" "$(q d.tls.example A)"
         assert_eq "live: with the name, every connection cut" cut "$(sort -u "$TMP/snicut.log")"
         # The test Unbound tries it without the name, while the main one goes on.
         # test_q CONF-ARG NAME: what it answers.
         # shellcheck disable=SC2086  # none, or one word
         test_q() {
-            write_test_conf $1; chmod 0644 "$T"/test*.conf "$T/test-root.key"
-            "$UNBOUND" -d -c "$T/test.conf" > "$TMP/test-unbound.out" 2>&1 &
-            TU=$!; i=0
+            write_test_conf $1; chmod 0644 "$DATA"/test*.conf "$DATA/test-root.key"
+            "$UNBOUND" -d -c "$DATA/test.conf" > "$TMP/test-unbound.out" 2>&1 &
+            TEST_UNBOUND_PID=$!; tries=0
             until dig +time=1 +tries=1 @127.0.0.1 -p "$TEST_PORT" +short localhost. A 2>/dev/null | grep -q 127.0.0.1; do
-                i=$((i + 1)); [ $i -gt 50 ] && break; sleep 0.2
+                tries=$((tries + 1)); [ $tries -gt 50 ] && break; sleep 0.2
             done
             dig +time=3 +tries=1 @127.0.0.1 -p "$TEST_PORT" "$2" A
-            kill "$TU"; wait "$TU" 2>/dev/null
+            kill "$TEST_UNBOUND_PID"; wait "$TEST_UNBOUND_PID" 2>/dev/null
         }
         assert_contains "live: the test Unbound, as the main one: cut too" "status: SERVFAIL" "$(test_q "" e.tls.example)"
         assert_contains "live: the test Unbound without the name: resolves" 192.0.2.80 "$(test_q hide e.tls.example)"
-        assert_eq "live: the main one still sends it" "" "$(grep tls-use-sni "$T/options.conf")"
+        assert_eq "live: the main one still sends it" "" "$(grep tls-use-sni "$DATA/options.conf")"
         # Hidden on this network: a reload is enough, with the cache kept.
         echo "100 on" > "$HIDENAME"; to tls.example; again
         assert_eq "live: the name hidden: resolves" 192.0.2.80 "$(q +short f.tls.example A)"
@@ -479,7 +479,7 @@ EOT
         assert_contains "live: sent again: cut again" "status: SERVFAIL" "$(q h.tls.example A)"
         assert_eq "live: sent again" cut "$(sort -u "$TMP/snicut.log")"
         kill "$CUTP"; wait "$CUTP" 2>/dev/null
-        cp "$TMP/custom.keep" "$T/custom.conf"; rm -f "$T/forwarders.list"; render; chmod 0644 "$T/options.conf"
+        cp "$TMP/custom.keep" "$DATA/custom.conf"; rm -f "$DATA/forwarders.list"; render; chmod 0644 "$DATA/options.conf"
     else
         echo "note: no python3; the network that cuts by the server's name is skipped"
     fi
@@ -511,8 +511,8 @@ else
 fi
 
 # "Blocked names answer 0.0.0.0" setting.
-printf 'U null.example\n' | lists_merge "$T/blocklist.conf" "$T/count" always_null
-"$UCTL" -c "$T/control.conf" reload_keep_cache >/dev/null 2>&1
+printf 'U null.example\n' | lists_merge "$DATA/blocklist.conf" "$DATA/count" always_null
+"$UCTL" -c "$DATA/control.conf" reload_keep_cache >/dev/null 2>&1
 assert_eq "always_null answers 0.0.0.0" "0.0.0.0" "$(q +short null.example A)"
 assert_eq "always_null answers ::" "::" "$(q +short null.example AAAA)"
 # log-local-actions lines for blocked names: blocked.awk reads what Unbound writes.
@@ -526,7 +526,7 @@ ubctl set_option log-local-actions: no >/dev/null
 # Apps' own encrypted DNS: the listed names answer "no such domain", also
 # with blocked names answering 0.0.0.0, and one a list blocks too still
 # loads (Unbound warns of the duplicate) and stays blocked.
-printf 'U null.example\nU dns.google\nU deep.chrome.cloudflare-dns.com\n' | lists_merge "$T/blocklist.conf" "$T/count" always_null
+printf 'U null.example\nU dns.google\nU deep.chrome.cloudflare-dns.com\n' | lists_merge "$DATA/blocklist.conf" "$DATA/count" always_null
 mkdir -p "$LISTS"
 echo chrome.cloudflare-dns.com > "$ALLOW"; echo deep.chrome.cloudflare-dns.com > "$OWN_BLOCK"
 render_live BLOCK_ANSWER=null; reload_unbound
@@ -535,19 +535,19 @@ assert_contains "live: one under a listed name too" "status: NXDOMAIN" "$(q mozi
 assert_contains "live: a name a list blocks too stays blocked" "status: NXDOMAIN" "$(q dns.google A)"
 [ -z "$SRC" ] || assert_eq "live: hotspot device: that name blocked, by the list" "0.0.0.0" "$(qh +short dns.google A)"
 # Asked of the internet: an answer where there is one (CI), SERVFAIL where not.
-_o="$(q chrome.cloudflare-dns.com A)"
-case "$_o" in
-    *"status: NXDOMAIN"*|*0.0.0.0*) fail "live: a name under a listed one that you allow: refused: $_o" ;;
+answer="$(q chrome.cloudflare-dns.com A)"
+case "$answer" in
+    *"status: NXDOMAIN"*|*0.0.0.0*) fail "live: a name under a listed one that you allow: refused: $answer" ;;
     *"status: NOERROR"*|*"status: SERVFAIL"*) pass ;;
-    *) fail "live: a name under a listed one that you allow: $_o" ;;
+    *) fail "live: a name under a listed one that you allow: $answer" ;;
 esac
 assert_eq "live: one you block under that stays blocked" "0.0.0.0" "$(q +short x.deep.chrome.cloudflare-dns.com A)"
 rm -f "$ALLOW" "$OWN_BLOCK"
-[ -z "$CHECK" ] || assert_ok "live: unbound-checkconf with the DoH zones" "$CHECK" "$T/unbound.conf"
+[ -z "$CHECK" ] || assert_ok "live: unbound-checkconf with the DoH zones" "$CHECK" "$DATA/unbound.conf"
 render_live; reload_unbound
 assert_contains "logs to stderr (saved by the module)" "start of service" "$(cat "$TMP/unbound.out")"
 others=""
-for f in "$T"/var/* "$T"/var/.[!.]*; do
+for f in "$DATA"/var/* "$DATA"/var/.[!.]*; do
     [ -e "$f" ] || continue
     case "${f##*/}" in root.key|root.key.*) ;; *) others="$others ${f##*/}" ;; esac
 done
@@ -558,17 +558,17 @@ assert_eq "var/ holds only root.key" "" "$others"
 # Unbound exits afterwards. Last: that ends this Unbound.
 . "$LIB_DIR/daemon.sh"
 BIN="$TMP"                                  # the copied unbound-control
-echo "$UB" > "$RUN/unbound.pid"
-printf 'U reloaded.example\n' | lists_merge "$T/blocklist.conf" "$T/count"
+echo "$UNBOUND_PID" > "$RUN/unbound.pid"
+printf 'U reloaded.example\n' | lists_merge "$DATA/blocklist.conf" "$DATA/count"
 assert_ok "reload_unbound: a blocklist that loads" reload_unbound
 assert_contains "reloaded blocklist served" "status: NXDOMAIN" "$(q reloaded.example A)"
 # Big, so that Unbound is still reading it when the reload says "ok", as
 # with a list too big for the phone; the error is at the very end.
 LC_ALL=C awk 'BEGIN { print "server:"; for (i = 0; i < 200000; i++) printf "    local-zone: \"d%d.example.\" always_nxdomain\n", i
-                      print "    local-zone: \"unloadable.example.\" no_such_type" }' > "$T/blocklist.conf"
-reload_unbound >/dev/null 2>&1; rc=$?
-assert_eq "reload_unbound: a blocklist Unbound cannot load (1)" "1" "$rc"
-kill -0 "$UB" 2>/dev/null && fail "Unbound still running after a failed load" || pass
+                      print "    local-zone: \"unloadable.example.\" no_such_type" }' > "$DATA/blocklist.conf"
+reload_unbound >/dev/null 2>&1; status=$?
+assert_eq "reload_unbound: a blocklist Unbound cannot load (1)" "1" "$status"
+kill -0 "$UNBOUND_PID" 2>/dev/null && fail "Unbound still running after a failed load" || pass
 
 # What Unbound said, when something failed (CI keeps nothing else).
 [ "$FAILS" -eq 0 ] || { echo "--- unbound log (last 30 lines)"; tail -n 30 "$TMP/unbound.out" 2>/dev/null; } >&2

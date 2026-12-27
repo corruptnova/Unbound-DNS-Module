@@ -62,9 +62,17 @@
  *       means the resolver proved that NAME does not exist. Same waiting,
  *       matching and exit status as probe.
  *
- * Exit status: 0 done, 125 file refused (read), not everything removed
- * (clear) or no answer (probe, prove), 126 bad use or setup error, 127 PROG
- * could not be run.
+ *   dropexec local UID GID GROUPS HOST
+ *       Look up HOST (a name, or an address) as any program does, with
+ *       UID:GID's rights (GROUPS as for run), and print the first of its
+ *       addresses that is on a local network: 10.0.0.0/8, 172.16.0.0/12,
+ *       192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10 or fc00::/7. The module
+ *       asks before it downloads a blocklist from a server at home. A lookup
+ *       that takes over 20 s ends the program (SIGALRM).
+ *
+ * Exit status: 0 done, 1 HOST has no such address (local), 125 file refused
+ * (read), not everything removed (clear), no answer (probe, prove) or HOST
+ * not found (local), 126 bad use or setup error, 127 PROG could not be run.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -72,6 +80,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <stdio.h>
@@ -103,51 +112,51 @@ static void fail(int code, const char *what)
     die(code, what);
 }
 
-static unsigned long number(const char *s, unsigned long max)
+static unsigned long number(const char *text, unsigned long max)
 {
     char *end;
-    unsigned long v;
+    unsigned long value;
 
-    if (*s < '0' || *s > '9')
+    if (*text < '0' || *text > '9')
         fail(126, "bad number");
     errno = 0;
-    v = strtoul(s, &end, 10);
-    if (errno || *end != '\0' || v > max)
+    value = strtoul(text, &end, 10);
+    if (errno || *end != '\0' || value > max)
         fail(126, "bad number");
-    return v;
+    return value;
 }
 
-static unsigned long id(const char *s)
+static unsigned long id(const char *text)
 {
-    unsigned long v = number(s, 2147483647UL);
+    unsigned long value = number(text, 2147483647UL);
 
-    if (v == 0)
+    if (value == 0)
         fail(126, "refusing to keep root's user or group");
-    return v;
+    return value;
 }
 
 /* Become UID:GID for good: no supplementary groups but GROUPS, no way
  * back to root, and no gaining privileges through exec. */
-static void drop(const char *uid_s, const char *gid_s, const char *groups_s)
+static void drop(const char *uid_text, const char *gid_text, const char *groups_text)
 {
-    uid_t uid = (uid_t)id(uid_s);
-    gid_t gid = (gid_t)id(gid_s);
+    uid_t uid = (uid_t)id(uid_text);
+    gid_t gid = (gid_t)id(gid_text);
     gid_t groups[16];
-    size_t n = 0;
+    size_t count = 0;
 
-    if (strcmp(groups_s, "-") != 0) {
-        char buf[256], *tok, *save = NULL;
+    if (strcmp(groups_text, "-") != 0) {
+        char buf[256], *group, *rest = NULL;
 
-        if (strlen(groups_s) >= sizeof buf)
+        if (strlen(groups_text) >= sizeof buf)
             fail(126, "group list too long");
-        strcpy(buf, groups_s);
-        for (tok = strtok_r(buf, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
-            if (n == sizeof groups / sizeof groups[0])
+        strcpy(buf, groups_text);
+        for (group = strtok_r(buf, ",", &rest); group; group = strtok_r(NULL, ",", &rest)) {
+            if (count == sizeof groups / sizeof groups[0])
                 fail(126, "too many groups");
-            groups[n++] = (gid_t)id(tok);
+            groups[count++] = (gid_t)id(group);
         }
     }
-    if (setgroups(n, groups) != 0)
+    if (setgroups(count, groups) != 0)
         die(126, "setgroups");
     if (setresgid(gid, gid, gid) != 0)
         die(126, "setresgid");
@@ -165,50 +174,50 @@ static void drop(const char *uid_s, const char *gid_s, const char *groups_s)
  * may have left some open, and they must not reach the user. */
 static void close_above_3(int keep)
 {
-    DIR *d = opendir("/proc/self/fd");
-    struct dirent *e;
-    long i, max;
+    DIR *folder = opendir("/proc/self/fd");
+    struct dirent *entry;
+    long fd, max;
 
-    if (d) {
-        while ((e = readdir(d)) != NULL) {
+    if (folder) {
+        while ((entry = readdir(folder)) != NULL) {
             char *end;
 
-            i = strtol(e->d_name, &end, 10);
-            if (*end == '\0' && end != e->d_name && i > 3 && i != keep && i != dirfd(d))
-                close((int)i);
+            fd = strtol(entry->d_name, &end, 10);
+            if (*end == '\0' && end != entry->d_name && fd > 3 && fd != keep && fd != dirfd(folder))
+                close((int)fd);
         }
-        closedir(d);
+        closedir(folder);
         return;
     }
     max = sysconf(_SC_OPEN_MAX);
     if (max < 0 || max > 65536)
         max = 65536;
-    for (i = 4; i < max; i++)
-        if (i != keep)
-            close((int)i);
+    for (fd = 4; fd < max; fd++)
+        if (fd != keep)
+            close((int)fd);
 }
 
 /* Set a limit: the program may lower it but never raise the hard value.
  * WHAT names it when it cannot be set ("setrlimit RLIMIT_CPU"). */
 #define LIMIT(res, soft, hard) limit(res, "setrlimit " #res, soft, hard)
-static void limit(int res, const char *what, rlim_t soft, rlim_t hard)
+static void limit(int resource, const char *what, rlim_t soft, rlim_t hard)
 {
-    struct rlimit rl = { soft, hard };
+    struct rlimit limits = { soft, hard };
 
-    if (setrlimit(res, &rl) != 0)
+    if (setrlimit(resource, &limits) != 0)
         die(126, what);
 }
 
-static int do_run(char **a)    /* UID GID GROUPS PROG [ARG...] */
+static int do_run(char **args) /* UID GID GROUPS PROG [ARG...] */
 {
-    char head[2];
+    char **prog = args + 3, first_bytes[2];
     int fd;
 
-    if (a[3][0] != '/')
+    if (*prog[0] != '/')
         fail(126, "PROG needs an absolute path");
-    fd = open(a[3], O_RDONLY);
+    fd = open(prog[0], O_RDONLY);
     if (fd < 0)
-        die(127, a[3]);
+        die(127, prog[0]);
     close_above_3(fd);
     LIMIT(RLIMIT_CORE, 0, 0);
     LIMIT(RLIMIT_CPU, 120, 125);
@@ -217,60 +226,67 @@ static int do_run(char **a)    /* UID GID GROUPS PROG [ARG...] */
     LIMIT(RLIMIT_NOFILE, 128, 128);
     /* A script's interpreter reads it as /dev/fd/N; anything else needs no
      * descriptor of it. */
-    if (pread(fd, head, 2, 0) != 2 || head[0] != '#' || head[1] != '!')
+    if (pread(fd, first_bytes, 2, 0) != 2 || first_bytes[0] != '#' || first_bytes[1] != '!')
         fcntl(fd, F_SETFD, FD_CLOEXEC);
-    drop(a[0], a[1], a[2]);
+    drop(args[0], args[1], args[2]);
     if (chdir("/") != 0)
         die(126, "chdir");
-    syscall(SYS_execveat, fd, "", a + 3, environ, AT_EMPTY_PATH);
-    die(127, a[3]);
+    syscall(SYS_execveat, fd, "", prog, environ, AT_EMPTY_PATH);
+    die(127, prog[0]);
     return 127;
 }
 
-static int do_read(char **a)   /* UID GID DIR NAME MAX */
+/* Write all of buf to stdout. */
+static void write_all(const char *buf, size_t len)
 {
-    unsigned long max = number(a[4], 1UL << 30), total = 0;
-    struct stat st;
-    char buf[8192];
-    ssize_t r;
-    int dir, fd;
+    size_t written = 0;
 
-    if (a[3][0] == '\0' || strchr(a[3], '/') || !strcmp(a[3], ".") || !strcmp(a[3], ".."))
-        fail(126, "NAME must be a plain file name");
-    dir = open(a[2], O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dir < 0)
-        die(125, a[2]);
-    drop(a[0], a[1], "-");
-    fd = openat(dir, a[3], O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
-    if (fd < 0)
-        die(125, a[3]);
-    if (fstat(fd, &st) != 0)
-        die(125, a[3]);
-    if (!S_ISREG(st.st_mode))
-        fail(125, "not a regular file");
-    if ((unsigned long long)st.st_size > max)
-        fail(125, "file too large");
-    while ((r = read(fd, buf, sizeof buf)) != 0) {
-        ssize_t off = 0;
+    while (written < len) {
+        ssize_t n = write(STDOUT_FILENO, buf + written, len - written);
 
-        if (r < 0) {
+        if (n < 0) {
             if (errno == EINTR)
                 continue;
-            die(125, a[3]);
+            die(126, "write");
         }
-        total += (unsigned long)r;
-        if (total > max)
-            fail(125, "file too large");
-        while (off < r) {
-            ssize_t w = write(STDOUT_FILENO, buf + off, (size_t)(r - off));
+        written += (size_t)n;
+    }
+}
 
-            if (w < 0) {
-                if (errno == EINTR)
-                    continue;
-                die(126, "write");
-            }
-            off += w;
+static int do_read(char **args) /* UID GID DIR NAME MAX */
+{
+    const char *dir_path = args[2], *name = args[3];
+    unsigned long max = number(args[4], 1UL << 30), total = 0;
+    struct stat info;
+    char buf[8192];
+    ssize_t got;
+    int dir, fd;
+
+    if (name[0] == '\0' || strchr(name, '/') || !strcmp(name, ".") || !strcmp(name, ".."))
+        fail(126, "NAME must be a plain file name");
+    dir = open(dir_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir < 0)
+        die(125, dir_path);
+    drop(args[0], args[1], "-");
+    fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
+    if (fd < 0)
+        die(125, name);
+    if (fstat(fd, &info) != 0)
+        die(125, name);
+    if (!S_ISREG(info.st_mode))
+        fail(125, "not a regular file");
+    if ((unsigned long long)info.st_size > max)
+        fail(125, "file too large");
+    while ((got = read(fd, buf, sizeof buf)) != 0) {
+        if (got < 0) {
+            if (errno == EINTR)
+                continue;
+            die(125, name);
         }
+        total += (unsigned long)got;
+        if (total > max)            /* it grew meanwhile */
+            fail(125, "file too large");
+        write_all(buf, (size_t)got);
     }
     return 0;
 }
@@ -279,9 +295,9 @@ static int do_read(char **a)   /* UID GID DIR NAME MAX */
  * keeps adding them only makes it fail. */
 #define CLEAR_BUDGET 1000000UL
 
-static int dots(const char *n)
+static int dots(const char *name)
 {
-    return !strcmp(n, ".") || !strcmp(n, "..");
+    return !strcmp(name, ".") || !strcmp(name, "..");
 }
 
 /* Give the folder open as fd (perhaps with O_PATH) its owner's full rights
@@ -291,45 +307,45 @@ static int dots(const char *n)
  * for a folder the user does not own. */
 static void owner_rwx(int fd)
 {
-    struct stat st;
-    char p[40];
-    mode_t m;
+    struct stat info;
+    char path[40];
+    mode_t mode;
 
-    if (fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode) || (st.st_mode & S_IRWXU) == S_IRWXU)
+    if (fstat(fd, &info) != 0 || !S_ISDIR(info.st_mode) || (info.st_mode & S_IRWXU) == S_IRWXU)
         return;
-    m = (st.st_mode & 07777) | S_IRWXU;
-    if (fchmod(fd, m) != 0 && errno == EBADF) {
-        snprintf(p, sizeof p, "/proc/self/fd/%d", fd);
-        (void)chmod(p, m);
+    mode = (info.st_mode & 07777) | S_IRWXU;
+    if (fchmod(fd, mode) != 0 && errno == EBADF) {
+        snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
+        (void)chmod(path, mode);
     }
 }
 
-/* Give the folder NAME in dfd its owner's full rights, without following a
+/* Give the folder NAME in parent its owner's full rights, without following a
  * link (O_PATH needs no rights; a link is not a folder). */
-static void owner_rwx_at(int dfd, const char *name)
+static void owner_rwx_at(int parent, const char *name)
 {
-    int p = openat(dfd, name, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    int fd = openat(parent, name, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 
-    if (p >= 0) {
-        owner_rwx(p);
-        close(p);
+    if (fd >= 0) {
+        owner_rwx(fd);
+        close(fd);
     }
 }
 
-/* Open the folder NAME in dfd for reading, never through a link. One its
+/* Open the folder NAME in parent for reading, never through a link. One its
  * owner made unreadable gets its rights back first, and is then reopened
  * through that same descriptor, not by name. */
-static int open_dir_at(int dfd, const char *name)
+static int open_dir_at(int parent, const char *name)
 {
-    int fd = openat(dfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    int fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 
     if (fd < 0 && errno == EACCES) {
-        int p = openat(dfd, name, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        int path_only = openat(parent, name, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 
-        if (p >= 0) {
-            owner_rwx(p);
-            fd = openat(p, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-            close(p);
+        if (path_only >= 0) {
+            owner_rwx(path_only);
+            fd = openat(path_only, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            close(path_only);
         }
     }
     return fd;
@@ -337,15 +353,15 @@ static int open_dir_at(int dfd, const char *name)
 
 /* Move NAME from the folder open as from up into top, under a new name.
  * renameat works on names: a link is moved, not followed. */
-static int move_up(int from, const char *name, int top, unsigned long *seq)
+static int move_up(int from, const char *name, int top, unsigned long *sequence)
 {
     int tries;
 
     for (tries = 0; tries < 4; tries++) {
-        char nn[40];
+        char new_name[40];
 
-        snprintf(nn, sizeof nn, ".dropexec-clear.%lu", (*seq)++);
-        if (renameat(from, name, top, nn) == 0)
+        snprintf(new_name, sizeof new_name, ".dropexec-clear.%lu", (*sequence)++);
+        if (renameat(from, name, top, new_name) == 0)
             return 1;
         if (errno == EACCES)
             /* A folder moved to another parent must be writable, as its
@@ -359,25 +375,25 @@ static int move_up(int from, const char *name, int top, unsigned long *seq)
 
 /* Lift what the folder NAME in top holds up into top, and remove NAME once
  * it is empty. Returns how many entries it moved or removed. */
-static unsigned long lift(int top, const char *name, unsigned long *seq)
+static unsigned long lift(int top, const char *name, unsigned long *sequence)
 {
     unsigned long done = 0;
-    struct dirent *e;
-    DIR *d;
-    int sub = open_dir_at(top, name);
+    struct dirent *entry;
+    DIR *folder;
+    int fd = open_dir_at(top, name);
 
-    if (sub < 0)
+    if (fd < 0)
         return 0;
-    owner_rwx(sub);
-    d = fdopendir(sub);
-    if (!d) {
-        close(sub);
+    owner_rwx(fd);
+    folder = fdopendir(fd);
+    if (!folder) {
+        close(fd);
         return 0;
     }
-    while ((e = readdir(d)) != NULL)
-        if (!dots(e->d_name))
-            done += (unsigned long)move_up(dirfd(d), e->d_name, top, seq);
-    closedir(d);
+    while ((entry = readdir(folder)) != NULL)
+        if (!dots(entry->d_name))
+            done += (unsigned long)move_up(dirfd(folder), entry->d_name, top, sequence);
+    closedir(folder);
     if (unlinkat(top, name, AT_REMOVEDIR) == 0)
         done++;
     return done;
@@ -391,201 +407,281 @@ static unsigned long lift(int top, const char *name, unsigned long *seq)
  * removes or moves nothing, or the budget running out, makes it fail. */
 static int clear_fd(int top)
 {
-    unsigned long looked = 0, seq = 0;
-    int rc = -1;
-    DIR *d;
+    unsigned long looked = 0, sequence = 0;
+    int result = -1;
+    DIR *folder;
 
     owner_rwx(top);
-    d = fdopendir(top);
-    if (!d) {
+    folder = fdopendir(top);
+    if (!folder) {
         close(top);
         return -1;
     }
     for (;;) {
         unsigned long seen = 0, done = 0;
-        struct dirent *e;
+        struct dirent *entry;
 
-        rewinddir(d);
-        while ((e = readdir(d)) != NULL) {
-            const char *n = e->d_name;
+        rewinddir(folder);
+        while ((entry = readdir(folder)) != NULL) {
+            const char *name = entry->d_name;
 
-            if (dots(n))
+            if (dots(name))
                 continue;
             seen++;
-            if (unlinkat(dirfd(d), n, 0) == 0)
+            if (unlinkat(dirfd(folder), name, 0) == 0)
                 done++;
             else if (errno == EISDIR || errno == EPERM)
-                done += lift(dirfd(d), n, &seq);
+                done += lift(dirfd(folder), name, &sequence);
         }
         if (seen == 0) {
-            rc = 0;
+            result = 0;
             break;
         }
         looked += seen;
         if (done == 0 || looked > CLEAR_BUDGET)
             break;
     }
-    closedir(d);
-    return rc;
+    closedir(folder);
+    return result;
 }
 
-static int do_clear(char **a)  /* UID GID DIR */
+static int do_clear(char **args) /* UID GID DIR */
 {
-    int dir = open(a[2], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    int dir = open(args[2], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 
     if (dir < 0)
-        die(125, a[2]);
-    drop(a[0], a[1], "-");
+        die(125, args[2]);
+    drop(args[0], args[1], "-");
     if (clear_fd(dir) != 0)
         fail(125, "could not remove everything");
     return 0;
 }
 
-/* NAME in DNS wire format, lower case: labels of 1-63 letters, digits, '-'
- * or '_', at most 253 characters in all (a final dot is allowed). */
+/* NAME in DNS wire format, lower case, into out; returns its length. Its
+ * labels have 1-63 letters, digits, '-' or '_', at most 253 characters in all
+ * (a final dot is allowed). */
 static size_t wire_name(const char *name, unsigned char *out)
 {
-    size_t o = 0, len, i;
-    const char *p = name, *dot;
+    size_t used = 0, label_len, i;
+    const char *label = name, *dot;
 
     if (*name == '\0' || strlen(name) > 253)
         fail(126, "bad NAME");
-    while (*p) {
-        dot = strchr(p, '.');
-        len = dot ? (size_t)(dot - p) : strlen(p);
-        if (len == 0 || len > 63)
+    while (*label) {
+        dot = strchr(label, '.');
+        label_len = dot ? (size_t)(dot - label) : strlen(label);
+        if (label_len == 0 || label_len > 63)
             fail(126, "bad NAME");
-        out[o++] = (unsigned char)len;
-        for (i = 0; i < len; i++) {
-            char c = p[i];
+        out[used++] = (unsigned char)label_len;
+        for (i = 0; i < label_len; i++) {
+            char letter = label[i];
 
-            if (c >= 'A' && c <= 'Z')
-                c = (char)(c - 'A' + 'a');
-            else if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_'))
+            if (letter >= 'A' && letter <= 'Z')
+                letter = (char)(letter - 'A' + 'a');
+            else if (!((letter >= 'a' && letter <= 'z') || (letter >= '0' && letter <= '9')
+                       || letter == '-' || letter == '_'))
                 fail(126, "bad NAME");
-            out[o++] = (unsigned char)c;
+            out[used++] = (unsigned char)letter;
         }
-        p += len;
-        if (*p == '.')
-            p++;
+        label += label_len;
+        if (*label == '.')
+            label++;
     }
-    out[o++] = 0;
-    return o;
+    out[used++] = 0;
+    return used;
 }
 
 static long long now_ms(void)
 {
-    struct timespec ts;
+    struct timespec now;
 
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
 #define PROBE_RESEND_MS 1000
+#define DNS_HEADER 12               /* bytes; the question follows */
+#define TYPE_A 1
+#define TYPE_SOA 6
+#define CLASS_IN 1
 
-/* For probe and prove, a holding UID GID GROUPS PORT NAME SECONDS: ask for
- * qtype records of NAME, with the AD bit in the query if ad, and print the
- * answer's response code (and its AD bit if ad). */
-static int ask(char **a, unsigned short qtype, int ad)
+/* An id for a query that nobody can guess. */
+static unsigned short random_id(void)
 {
-    unsigned long port = number(a[3], 65535), secs = number(a[5], 60);
-    unsigned char q[12 + 255 + 4], r[4096];
-    unsigned short qid = (unsigned short)(getpid() ^ time(NULL));
-    struct sockaddr_in sa;
-    long long deadline, resend;
-    size_t qlen, i;
-    int fd, u;
+    unsigned short id = (unsigned short)(getpid() ^ time(NULL));
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
 
-    if (port == 0 || secs == 0)
-        fail(126, "bad number");
-    memset(q, 0, 12);
-    qlen = 12 + wire_name(a[4], q + 12);
-    u = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-    if (u >= 0) {
-        if (read(u, &qid, sizeof qid) != (ssize_t)sizeof qid)
-            qid = (unsigned short)(qid ^ (unsigned short)now_ms());
-        close(u);
+    if (fd >= 0) {
+        if (read(fd, &id, sizeof id) != (ssize_t)sizeof id)
+            id = (unsigned short)(id ^ (unsigned short)now_ms());
+        close(fd);
     }
-    q[0] = (unsigned char)(qid >> 8);
-    q[1] = (unsigned char)qid;
-    q[2] = 0x01;                        /* RD: recursion desired */
-    if (ad)
-        q[3] = 0x20;                    /* AD: wants the answer's AD bit */
-    q[5] = 1;                           /* one question */
-    q[qlen++] = (unsigned char)(qtype >> 8);
-    q[qlen++] = (unsigned char)qtype;
-    q[qlen++] = 0; q[qlen++] = 1;       /* class IN */
+    return id;
+}
 
-    drop(a[0], a[1], a[2]);
-    fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+/* The DNS query for type records of name, into query (big enough for any);
+ * its length. With want_ad, it asks for the AD bit in the answer. */
+static size_t make_query(unsigned char *query, const char *name, unsigned short type, int want_ad)
+{
+    unsigned short id = random_id();
+    size_t len = DNS_HEADER + wire_name(name, query + DNS_HEADER);
+
+    memset(query, 0, DNS_HEADER);
+    query[0] = (unsigned char)(id >> 8);
+    query[1] = (unsigned char)id;
+    query[2] = 0x01;                    /* RD: recursion desired */
+    query[3] = want_ad ? 0x20 : 0;  /* AD */
+    query[5] = 1;                       /* one question */
+    query[len++] = (unsigned char)(type >> 8);
+    query[len++] = (unsigned char)type;
+    query[len++] = 0;
+    query[len++] = CLASS_IN;
+    return len;
+}
+
+/* Is this an answer to that query: a reply, with its id and its question? */
+static int answers(const unsigned char *reply, ssize_t reply_len, const unsigned char *query, size_t query_len)
+{
+    size_t i;
+
+    if ((size_t)reply_len < query_len || reply[0] != query[0] || reply[1] != query[1]
+            || !(reply[2] & 0x80) || reply[4] != 0 || reply[5] != 1)
+        return 0;
+    for (i = DNS_HEADER; i < query_len; i++) {
+        unsigned char letter = reply[i];
+
+        if (letter >= 'A' && letter <= 'Z')
+            letter = (unsigned char)(letter - 'A' + 'a');
+        if (letter != query[i])
+            return 0;
+    }
+    return 1;
+}
+
+/* A socket that talks to 127.0.0.1 port PORT alone. */
+static int connect_local(unsigned long port)
+{
+    struct sockaddr_in server;
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+
     if (fd < 0)
         die(126, "socket");
-    memset(&sa, 0, sizeof sa);
-    sa.sin_family = AF_INET;
-    sa.sin_port = htons((unsigned short)port);
-    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    memset(&server, 0, sizeof server);
+    server.sin_family = AF_INET;
+    server.sin_port = htons((unsigned short)port);
+    server.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     /* Connected: the kernel passes on only what comes from that port. */
-    if (connect(fd, (struct sockaddr *)&sa, sizeof sa) != 0)
+    if (connect(fd, (struct sockaddr *)&server, sizeof server) != 0)
         die(126, "connect");
-    deadline = now_ms() + (long long)secs * 1000;
-    resend = 0;                         /* asked at once */
-    for (;;) {
-        long long t = now_ms();
-        struct pollfd pfd;
-        ssize_t n;
+    return fd;
+}
 
-        if (t >= deadline)
+/* For probe and prove, args holding UID GID GROUPS PORT NAME SECONDS: ask for
+ * type records of NAME, with the AD bit in the query if want_ad, and print the
+ * answer's response code (and its AD bit if want_ad). */
+static int ask(char **args, unsigned short type, int want_ad)
+{
+    unsigned long port = number(args[3], 65535), seconds = number(args[5], 60);
+    unsigned char query[DNS_HEADER + 255 + 4], reply[4096];
+    long long deadline, resend_at = 0;  /* asked at once */
+    size_t query_len;
+    int fd;
+
+    if (port == 0 || seconds == 0)
+        fail(126, "bad number");
+    query_len = make_query(query, args[4], type, want_ad);
+    drop(args[0], args[1], args[2]);
+    fd = connect_local(port);
+    deadline = now_ms() + (long long)seconds * 1000;
+    for (;;) {
+        long long now = now_ms();
+        struct pollfd wait = { .fd = fd, .events = POLLIN };
+        ssize_t got;
+
+        if (now >= deadline)
             fail(125, "no answer");
-        if (t >= resend) {
-            if (send(fd, q, qlen, 0) != (ssize_t)qlen)
+        if (now >= resend_at) {
+            if (send(fd, query, query_len, 0) != (ssize_t)query_len)
                 die(125, "send");
-            resend = t + PROBE_RESEND_MS;
+            resend_at = now + PROBE_RESEND_MS;
         }
-        pfd.fd = fd;
-        pfd.events = POLLIN;
-        pfd.revents = 0;
-        if (poll(&pfd, 1, (int)((resend < deadline ? resend : deadline) - t)) < 0) {
+        if (poll(&wait, 1, (int)((resend_at < deadline ? resend_at : deadline) - now)) < 0) {
             if (errno == EINTR)
                 continue;
             die(126, "poll");
         }
-        if (pfd.revents == 0)
+        if (wait.revents == 0)
             continue;
-        n = recv(fd, r, sizeof r, 0);
-        if (n < 0) {
+        got = recv(fd, reply, sizeof reply, 0);
+        if (got < 0) {
             if (errno == EINTR)
                 continue;
             die(125, "no answer");      /* e.g. nothing listens on PORT */
         }
-        if ((size_t)n < qlen || r[0] != q[0] || r[1] != q[1] || !(r[2] & 0x80)
-                || r[4] != 0 || r[5] != 1)
+        if (!answers(reply, got, query, query_len))
             continue;
-        for (i = 12; i < qlen; i++) {
-            unsigned char c = r[i];
-
-            if (c >= 'A' && c <= 'Z')
-                c = (unsigned char)(c - 'A' + 'a');
-            if (c != q[i])
-                break;
-        }
-        if (i < qlen)
-            continue;
-        if (ad)
-            printf("%d %d\n", r[3] & 0x0f, (r[3] >> 5) & 1);
+        if (want_ad)
+            printf("%d %d\n", reply[3] & 0x0f, (reply[3] >> 5) & 1);
         else
-            printf("%d\n", r[3] & 0x0f);
+            printf("%d\n", reply[3] & 0x0f);
         return 0;
     }
 }
 
-static int do_probe(char **a)  /* UID GID GROUPS PORT NAME SECONDS */
+static int do_probe(char **args) /* UID GID GROUPS PORT NAME SECONDS */
 {
-    return ask(a, 1, 0);                /* type A */
+    return ask(args, TYPE_A, 0);
 }
 
-static int do_prove(char **a)  /* UID GID GROUPS PORT NAME SECONDS */
+static int do_prove(char **args) /* UID GID GROUPS PORT NAME SECONDS */
 {
-    return ask(a, 6, 1);                /* type SOA */
+    return ask(args, TYPE_SOA, 1);
+}
+
+static int on_local_network(const struct sockaddr *address)
+{
+    if (address->sa_family == AF_INET) {
+        uint32_t ip = ntohl(((const struct sockaddr_in *)address)->sin_addr.s_addr);
+
+        return (ip & 0xff000000) == 0x0a000000      /* 10.0.0.0/8 */
+            || (ip & 0xfff00000) == 0xac100000      /* 172.16.0.0/12 */
+            || (ip & 0xffff0000) == 0xc0a80000      /* 192.168.0.0/16 */
+            || (ip & 0xffff0000) == 0xa9fe0000      /* 169.254.0.0/16 */
+            || (ip & 0xffc00000) == 0x64400000;     /* 100.64.0.0/10 */
+    }
+    if (address->sa_family == AF_INET6)             /* fc00::/7 */
+        return (((const struct sockaddr_in6 *)address)->sin6_addr.s6_addr[0] & 0xfe) == 0xfc;
+    return 0;
+}
+
+#define LOOKUP_SECONDS 20
+
+static int do_local(char **args) /* UID GID GROUPS HOST */
+{
+    const char *host = args[3];
+    struct addrinfo want, *found, *each;
+    char text[INET6_ADDRSTRLEN];
+    int error;
+
+    if (*host == '\0')
+        fail(126, "bad HOST");
+    drop(args[0], args[1], args[2]);
+    alarm(LOOKUP_SECONDS);
+    memset(&want, 0, sizeof want);
+    want.ai_family = AF_UNSPEC;
+    want.ai_socktype = SOCK_STREAM;
+    error = getaddrinfo(host, NULL, &want, &found);
+    if (error != 0)
+        fail(125, gai_strerror(error));
+    for (each = found; each != NULL; each = each->ai_next) {
+        if (!on_local_network(each->ai_addr))
+            continue;
+        if (getnameinfo(each->ai_addr, each->ai_addrlen, text, sizeof text, NULL, 0, NI_NUMERICHOST) != 0)
+            fail(126, "getnameinfo");
+        puts(text);
+        return 0;
+    }
+    return 1;
 }
 
 int main(int argc, char **argv)
@@ -600,11 +696,14 @@ int main(int argc, char **argv)
         return do_probe(argv + 2);
     if (argc == 8 && strcmp(argv[1], "prove") == 0)
         return do_prove(argv + 2);
+    if (argc == 6 && strcmp(argv[1], "local") == 0)
+        return do_local(argv + 2);
     fprintf(stderr,
             "usage: dropexec run UID GID GROUPS PROG [ARG...]\n"
             "       dropexec read UID GID DIR NAME MAX\n"
             "       dropexec clear UID GID DIR\n"
             "       dropexec probe UID GID GROUPS PORT NAME SECONDS\n"
-            "       dropexec prove UID GID GROUPS PORT NAME SECONDS\n");
+            "       dropexec prove UID GID GROUPS PORT NAME SECONDS\n"
+            "       dropexec local UID GID GROUPS HOST\n");
     return 126;
 }

@@ -12,7 +12,8 @@
 # main one does not even then. "prove" prints $STUB_STATE/prove.NAME (NAME, the
 # 5th word after "prove") if that file exists, else "3 0"; with
 # $STUB_STATE/prove-dies, Unbound exits meanwhile and there is no answer
-# (once).
+# (once). "local" prints the address in $STUB_STATE/home/HOST; without that
+# file, HOST is on the internet.
 echo "dropexec $*" >> "$STUB_STATE/calls.log"
 mode="$1"; shift
 case "$mode" in
@@ -27,6 +28,7 @@ case "$mode" in
         if [ -L "$d" ] || [ ! -d "$d" ]; then echo "dropexec: $d: refused" >&2; exit 125; fi
         find "$d" -mindepth 1 -depth -delete 2>/dev/null   # removes links, never follows them
         [ -z "$(ls -A "$d")" ] || exit 125 ;;
+    local) cat "$STUB_STATE/home/$4" 2>/dev/null ;;
     probe)
         [ -f "$STUB_STATE/probe-delay" ] && sleep "$(cat "$STUB_STATE/probe-delay")"
         r="$(cat "$STUB_STATE/probe" 2>/dev/null || echo 3)"

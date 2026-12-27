@@ -4,6 +4,8 @@
 
 require('./harness.cjs')(async (t) => {
   const { page, check } = t;
+  // now PAGE [SECTION]: the address says PAGE, and SECTION of the page shows.
+  // go NAME PAGE [SECTION]: a check of that.
   const at = () => page.evaluate(() => [location.hash.slice(1) || 'home', document.querySelector('.page:not([hidden])').dataset.page].join(' '));
   const now = async (p, section = p) => { await page.waitForTimeout(60); const a = await at(); check.last = a; return a === `${p} ${section}`; };
   const go = async (name, p, section) => check(name, await now(p, section), check.last);

@@ -13,28 +13,10 @@ blocked_mark_end() {
     unlock blocked
 }
 
-# _blocked_setpos N: the read position, replaced in one step (a power cut
-# leaves the old one or the new one, never an empty file).
-_blocked_setpos() {
-    printf '%s\n' "$1" > "$BLOCKED_POS.tmp" && mv -f "$BLOCKED_POS.tmp" "$BLOCKED_POS"
-}
-
 # _blocked_mark: the same, for a caller that holds the blocked lock.
 _blocked_mark() {
-    _bme="$(wc -c 2>/dev/null < "$UBLOG")"
-    _blocked_setpos "$((${_bme:-0} + 0))"
-}
-
-# _blocked_state: the log's size in $_bfs and how far it has been read in
-# $_bfp ($_bfr: as stored). A log smaller than the position is a new one (it
-# was rotated), read from its start.
-_blocked_state() {
-    _bfs="$(wc -c 2>/dev/null < "$UBLOG")"; _bfs="$((${_bfs:-0} + 0))"
-    _bfp=""
-    [ -f "$BLOCKED_POS" ] && read -r _bfp < "$BLOCKED_POS"
-    case "$_bfp" in ""|*[!0-9]*) _bfp=0 ;; esac
-    _bfr="$_bfp"
-    [ "$_bfs" -ge "$_bfp" ] || _bfp=0
+    ublog_state "$BLOCKED_POS"
+    ublog_setpos "$BLOCKED_POS" "$log_size"
 }
 
 # blocked_fold: the new complete lines of unbound.log into the tally. Does
@@ -42,10 +24,9 @@ _blocked_state() {
 # has not changed (no lock taken then). Always returns 0.
 blocked_fold() {
     setting_var LOG_BLOCKED 0
-    # shellcheck disable=SC2154  # _sv is set by setting_var (common.sh)
-    [ "$_sv" = 1 ] && [ -f "$UBLOG" ] || return 0
-    _blocked_state
-    [ "$_bfs" -ne "$_bfr" ] || return 0
+    [ "$setting_value" = 1 ] && [ -f "$UBLOG" ] || return 0
+    ublog_state "$BLOCKED_POS"
+    [ "$log_size" -ne "$log_read_to" ] || return 0
     lock_wait blocked 10 || return 0
     _blocked_fold
     unlock blocked
@@ -57,51 +38,50 @@ blocked_fold() {
 # counted is exactly what the position covers. A last line still being
 # written waits for the next fold.
 _blocked_fold() {
+    local new_lines
     setting_var LOG_BLOCKED 0
-    # shellcheck disable=SC2154  # _sv is set by setting_var (common.sh)
-    [ "$_sv" = 1 ] && [ -f "$UBLOG" ] || return 0
-    _blocked_state
-    [ "$_bfs" -ge "$_bfr" ] || _blocked_setpos 0
-    [ "$_bfs" -gt "$_bfp" ] || return 0
-    _bfi="$BLOCKED_FILE.tmp.$$.in"
-    # Only the bytes seen above, up to the last newline.
-    tail -c +"$((_bfp + 1))" "$UBLOG" 2>/dev/null | head -c "$((_bfs - _bfp))" > "$_bfi" 2>/dev/null
-    _blocked_count "$_bfi" && [ "$_bfk" -gt 0 ] && _blocked_setpos "$((_bfp + _bfk))"
-    rm -f "$_bfi"
+    [ "$setting_value" = 1 ] && [ -f "$UBLOG" ] || return 0
+    ublog_state "$BLOCKED_POS"
+    [ "$log_size" -ge "$log_read_to" ] || ublog_setpos "$BLOCKED_POS" 0
+    [ "$log_size" -gt "$log_from" ] || return 0
+    new_lines="$BLOCKED_FILE.tmp.$$.in"
+    ublog_new "$new_lines"
+    _blocked_count "$new_lines" && [ "$whole_bytes" -gt 0 ] && ublog_setpos "$BLOCKED_POS" "$((log_from + whole_bytes))"
+    rm -f "$new_lines"
     return 0
 }
 
-# _blocked_count FILE: FILE's complete lines (up to its last newline) into
-# the tally, for a caller that holds the blocked lock. Sets $_bfk to the
-# bytes counted. Returns 1, having counted nothing, when the new tally
-# could not be written.
+# _blocked_count FILE: FILE's complete lines (up to its last newline) into the
+# tally, for a caller that holds the blocked lock; $whole_bytes: how many bytes
+# those are. Returns 1, having counted nothing, when the new tally could not be
+# written.
 _blocked_count() {
-    _bfc="$(wc -c < "$1")"
-    if [ -z "$(tail -c 1 "$1")" ]; then _bfk="$_bfc"
-    else _bfk="$((_bfc - $(tail -n 1 "$1" | wc -c)))"; fi
-    [ "$_bfk" -gt 0 ] || return 0
-    _bft="$BLOCKED_FILE.tmp.$$"
-    true > "$_bft"; chmod 0600 "$_bft"
+    local new_tally header
+    whole_lines "$1"
+    [ "$whole_bytes" -gt 0 ] || return 0
+    new_tally="$BLOCKED_FILE.tmp.$$"
+    true > "$new_tally"; chmod 0600 "$new_tally"
     # BusyBox awk exits 0 when its writes fail (a full disk): the new
     # tally must be there and start with its header line.
-    if head -c "$_bfk" "$1" | LC_ALL=C awk -v tally="$BLOCKED_FILE" -v now="$(now)" \
-            -f "$LIB_DIR/blocked.awk" > "$_bft" 2>/dev/null \
-            && [ -s "$_bft" ] && IFS= read -r _bfh < "$_bft" && case "$_bfh" in "#$TAB"*) true ;; *) false ;; esac; then
-        if cmp -s "$_bft" "$BLOCKED_FILE" 2>/dev/null; then rm -f "$_bft"
-        else mv -f "$_bft" "$BLOCKED_FILE"; fi
+    if head -c "$whole_bytes" "$1" | LC_ALL=C awk -v tally="$BLOCKED_FILE" -v now="$(now)" \
+            -f "$LIB_DIR/blocked.awk" > "$new_tally" 2>/dev/null \
+            && [ -s "$new_tally" ] && IFS= read -r header < "$new_tally" && case "$header" in "#$TAB"*) true ;; *) false ;; esac; then
+        if cmp -s "$new_tally" "$BLOCKED_FILE" 2>/dev/null; then rm -f "$new_tally"
+        else mv -f "$new_tally" "$BLOCKED_FILE"; fi
         return 0
     fi
-    rm -f "$_bft"; _bfk=0
+    rm -f "$new_tally"
     return 1
 }
 
 # blocked_clear: an empty tally from now, the log's end as the new start.
 blocked_clear() {
+    local new_tally
     lock_wait blocked 10 || return 1
-    _bct="$BLOCKED_FILE.tmp.$$"
-    true > "$_bct"; chmod 0600 "$_bct"
-    printf '#\t%s\t0\t0\n' "$(now)" > "$_bct"
-    mv -f "$_bct" "$BLOCKED_FILE"
+    new_tally="$BLOCKED_FILE.tmp.$$"
+    true > "$new_tally"; chmod 0600 "$new_tally"
+    printf '#\t%s\t0\t0\n' "$(now)" > "$new_tally"
+    mv -f "$new_tally" "$BLOCKED_FILE"
     _blocked_mark
     unlock blocked
 }
@@ -111,25 +91,25 @@ blocked_clear() {
 blocked_json() {
     printf '{"on":%s,' "$(json_bool "$(opt LOG_BLOCKED)")"
     LC_ALL=C awk -v now="$(now)" '
-        function esc(s,   i, c, o) {
-            o = ""
-            for (i = 1; i <= length(s); i++) {
-                c = substr(s, i, 1)
-                if (c < " ") continue
-                if (c == "\\") o = o "\\\\"
-                else if (c == "\"") o = o "\\\""
-                else o = o c
+        function escaped(text,    i, char, result) {
+            result = ""
+            for (i = 1; i <= length(text); i++) {
+                char = substr(text, i, 1)
+                if (char < " ") continue
+                if (char == "\\") result = result "\\\\"
+                else if (char == "\"") result = result "\\\""
+                else result = result char
             }
-            return o
+            return result
         }
-        BEGIN { FS = "\t"; since = now; total = 0; n = 0 }
+        BEGIN { FS = "\t"; since = now; total = 0; names = 0 }
         NR == 1 && $1 == "#" { since = $2 + 0; total = $3 + 0; next }
-        $4 != "" { n++; nm[n] = $4; zn[n] = $5; ct[n] = $2 + 0; tm[n] = $3 }
+        $4 != "" { names++; name[names] = $4; zone[names] = $5; count[names] = $2 + 0; last[names] = $3 }
         END {
             printf "\"since\":%d,\"total\":%d,\"names\":[", since, total
-            for (i = n; i >= 1; i--)
+            for (i = names; i >= 1; i--)
                 printf "%s{\"name\":\"%s\",\"zone\":\"%s\",\"count\":%d,\"last\":\"%s\"}", \
-                    (i < n ? "," : ""), esc(nm[i]), esc(zn[i]), ct[i], esc(tm[i])
+                    (i < names ? "," : ""), escaped(name[i]), escaped(zone[i]), count[i], escaped(last[i])
             printf "]}\n"
         }' "$(if [ -f "$BLOCKED_FILE" ]; then echo "$BLOCKED_FILE"; else echo /dev/null; fi)" \
         || printf '"since":0,"total":0,"names":[]}\n'

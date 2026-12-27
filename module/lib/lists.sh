@@ -14,10 +14,10 @@ lists_parse() {
 # always_nxdomain (default) or always_null (answer 0.0.0.0 / ::).
 # Entries for one name sort strongest first (A, U, E, B): only that one counts.
 lists_merge() {
-    LC_ALL=C awk '{ n = split($2, l, "."); r = l[n]
-                    for (i = n - 1; i >= 1; i--) r = r "!" l[i]
+    LC_ALL=C awk '{ count = split($2, label, "."); reversed = label[count]
+                    for (i = count - 1; i >= 1; i--) reversed = reversed "!" label[i]
                     rank = $1 == "A" ? 1 : $1 == "U" ? 2 : $1 == "E" ? 3 : 4
-                    print r " " rank " " $1 }' \
+                    print reversed " " rank " " $1 }' \
         | LC_ALL=C sort -u \
         | LC_ALL=C awk -v countfile="$2" -v blocktype="${3:-always_nxdomain}" -f "$LIB_DIR/merge.awk" > "$1"
 }
@@ -31,19 +31,21 @@ meta_get() { sed -n "s/^$2=//p" "$CACHE/$1.meta" 2>/dev/null | tail -n 1; }
 
 # meta_write ID key=value...
 meta_write() {
-    _id="$1"; shift
-    printf '%s\n' "$@" > "$CACHE/$_id.meta.tmp" && mv -f "$CACHE/$_id.meta.tmp" "$CACHE/$_id.meta"
+    local id
+    id="$1"; shift
+    printf '%s\n' "$@" > "$CACHE/$id.meta.tmp" && mv -f "$CACHE/$id.meta.tmp" "$CACHE/$id.meta"
 }
 
 source_exists() { [ -f "$SOURCES" ] && cut -f1 "$SOURCES" | grep -qx "$1"; }
 
 source_add() {
-    _url="$1"; _name="$2"
-    _id="$(url_id "$_url")"
-    source_exists "$_id" && die "that list is already added"
-    printf '%s\t1\t%s\t%s\n' "$_id" "$_name" "$_url" >> "$SOURCES"
-    log "lists: added $_name ($_url)"
-    printf '%s' "$_id"
+    local url name id
+    url="$1"; name="$2"
+    id="$(url_id "$url")"
+    source_exists "$id" && die "that list is already added"
+    printf '%s\t1\t%s\t%s\n' "$id" "$name" "$url" >> "$SOURCES"
+    log "lists: added $name ($url)"
+    printf '%s' "$id"
 }
 
 source_remove() {
@@ -55,7 +57,7 @@ source_remove() {
 
 source_enable() {
     source_exists "$1" || die "no such list"
-    awk -F '\t' -v OFS='\t' -v id="$1" -v en="$2" '$1 == id { $2 = en } { print }' \
+    awk -F '\t' -v OFS='\t' -v id="$1" -v enabled="$2" '$1 == id { $2 = enabled } { print }' \
         "$SOURCES" > "$SOURCES.tmp" && mv -f "$SOURCES.tmp" "$SOURCES"
 }
 
@@ -65,10 +67,11 @@ source_enable() {
 # use; "failing" keeps when the downloads started failing (for the
 # supervisor's notification about lists that keep failing).
 _meta_failed() {
-    _fs="$(meta_get "$1" failing)"
-    [ -n "$_fs" ] || _fs="$(now)"
+    local failing_since
+    failing_since="$(meta_get "$1" failing)"
+    [ -n "$failing_since" ] || failing_since="$(now)"
     meta_write "$1" "updated=$(meta_get "$1" updated)" "status=error" \
-        "message=$2" "count=$(meta_get "$1" count)" "failing=$_fs"
+        "message=$2" "count=$(meta_get "$1" count)" "failing=$failing_since"
 }
 
 # limit_words CODE: what a program stopped by one of dropexec's limits (exit
@@ -88,33 +91,43 @@ limit_words() {
 # the unprivileged DL_UID, with only the "inet" group for network access.
 # It cannot open anything under /data/adb itself: root hands it the CA
 # bundle on fd 3 and takes the download from its stdout into run/.
+#
+# Android 17 keeps that user off local networks. A list on a server at home
+# is downloaded as Unbound's user, which may go there (localnet.sh), and that
+# curl can connect to that one server only, wherever a redirect points.
 download_source() {
-    _id="$1"; _url="$2"; _tmp="$RUN/dl.$_id"
-    _ca="$(ca_bundle)" || { _meta_failed "$_id" "no CA certificates found"; return 1; }
-    _cx=0
-    _err="$("$BIN/dropexec" run "$DL_UID" "$DL_UID" "$UB_UID" \
+    local id url download download_user home_server ca_file curl_status error count
+    local result limit_message
+    id="$1"; url="$2"; download="$RUN/dl.$id"
+    download_user="$DL_UID"; set --
+    if home_server="$(home_server_address "$url")"; then
+        download_user="$UB_UID"; set -- --connect-to "::$home_server:"
+    fi
+    ca_file="$(ca_bundle)" || { _meta_failed "$id" "no CA certificates found"; return 1; }
+    curl_status=0
+    error="$("$BIN/dropexec" run "$download_user" "$download_user" "$UB_UID" \
             "$BIN/curl" -q --fail --silent --show-error --location \
             --proto '=https' --proto-redir '=https' --cacert /proc/self/fd/3 \
             --connect-timeout 20 --max-time 300 --retry 2 --retry-delay 3 \
             --max-filesize 104857600 --user-agent "unbound-dns-module" \
-            "$_url" 3< "$_ca" 2>&1 > "$_tmp")" || _cx=$?
-    if [ "$_cx" = 0 ] && lists_parse "$_tmp" "$CACHE/$_id.parsed.new"; then
-        _count="$(grep -c '^B ' "$CACHE/$_id.parsed.new")"
-        mv -f "$CACHE/$_id.parsed.new" "$CACHE/$_id.parsed"
-        meta_write "$_id" "updated=$(now)" "status=ok" "message=" "count=$_count"
-        log "lists: updated $_url ($_count domains)"
-        _rc=0
+            "$@" "$url" 3< "$ca_file" 2>&1 > "$download")" || curl_status=$?
+    if [ "$curl_status" = 0 ] && lists_parse "$download" "$CACHE/$id.parsed.new"; then
+        count="$(grep -c '^B ' "$CACHE/$id.parsed.new")"
+        mv -f "$CACHE/$id.parsed.new" "$CACHE/$id.parsed"
+        meta_write "$id" "updated=$(now)" "status=ok" "message=" "count=$count"
+        log "lists: updated $url ($count domains)"
+        result=0
     else
-        rm -f "$CACHE/$_id.parsed.new"
-        _err="$(printf '%s\n' "$_err" | awk '/^curl: \(/ { c = $0 } { l = $0 } END { print (c != "" ? c : l) }' | tr -d '\000-\037' | cut -c1-160)"
-        _lw="$(limit_words "$_cx")"
-        [ -n "$_lw" ] && _err="$_lw"
-        _meta_failed "$_id" "${_err:-download failed}"
-        log "lists: failed $_url: $_err"
-        _rc=1
+        rm -f "$CACHE/$id.parsed.new"
+        error="$(printf '%s\n' "$error" | awk '/^curl: \(/ { of_curl = $0 } { last = $0 } END { print (of_curl != "" ? of_curl : last) }' | tr -d '\000-\037' | cut -c1-160)"
+        limit_message="$(limit_words "$curl_status")"
+        [ -n "$limit_message" ] && error="$limit_message"
+        _meta_failed "$id" "${error:-download failed}"
+        log "lists: failed $url: $error"
+        result=1
     fi
-    rm -f "$_tmp"
-    return $_rc
+    rm -f "$download"
+    return $result
 }
 
 # --- rebuilding blocklist.conf ------------------------------------------------
@@ -123,13 +136,14 @@ download_source() {
 # allowlist and your own blocklist. A list's exceptions are parsed as "A";
 # they are passed on as "E", so that they never count as your allowlist.
 _all_entries() {
+    local id enabled name url file
     {
-        [ -f "$SOURCES" ] && while IFS="$TAB" read -r _id _en _name _url; do
-            [ "$_en" = 1 ] && [ -f "$CACHE/$_id.parsed" ] && cat "$CACHE/$_id.parsed"
+        [ -f "$SOURCES" ] && while IFS="$TAB" read -r id enabled name url; do
+            [ "$enabled" = 1 ] && [ -f "$CACHE/$id.parsed" ] && cat "$CACHE/$id.parsed"
         done < "$SOURCES"
-        for _f in "$LOCAL_LISTS"/*; do
-            [ -f "$_f" ] || continue
-            lists_parse "$_f" "$RUN/local.parsed" && cat "$RUN/local.parsed"
+        for file in "$LOCAL_LISTS"/*; do
+            [ -f "$file" ] || continue
+            lists_parse "$file" "$RUN/local.parsed" && cat "$RUN/local.parsed"
         done
         rm -f "$RUN/local.parsed"
     } | sed 's/^A /E /'
@@ -179,31 +193,33 @@ block_type() {
 # The supervisor is woken afterwards: the module list shows the count.
 # shellcheck disable=SC2120  # ctl.sh passes "noreload"
 lists_rebuild() {
-    _lists_rebuild "$@"; _lr=$?
+    local result
+    _lists_rebuild "$@"; result=$?
     wake_daemon
-    return $_lr
+    return $result
 }
 
 _lists_rebuild() {
-    _new="$BLOCK_CONF.new"
-    _all_entries | lists_merge "$_new" "$RUN/count.new" "$(block_type)" || { rm -f "$_new"; return 1; }
+    local new_conf load_now
+    new_conf="$BLOCK_CONF.new"
+    _all_entries | lists_merge "$new_conf" "$RUN/count.new" "$(block_type)" || { rm -f "$new_conf"; return 1; }
     # Belt and braces: every line must be one we generate.
-    if grep -Ev '^(server:|local-zone: "[a-z0-9_.-]+\." (always_nxdomain|always_null|transparent))$' "$_new" | grep -q .; then
+    if grep -Ev '^(server:|local-zone: "[a-z0-9_.-]+\." (always_nxdomain|always_null|transparent))$' "$new_conf" | grep -q .; then
         log "lists: generated config failed validation; keeping the old one"
-        rm -f "$_new"; return 1
+        rm -f "$new_conf"; return 1
     fi
-    chmod 0644 "$_new"
-    _load=0
-    [ "${1:-}" != noreload ] && unbound_running && _load=1
+    chmod 0644 "$new_conf"
+    load_now=0
+    [ "${1:-}" != noreload ] && unbound_running && load_now=1
     # Kept by every start and reload; not by module versions before this one.
-    [ "$_load" = 1 ] && [ ! -f "$BLOCK_GOOD" ] && blocklist_keep blocklist.good
-    mv -f "$_new" "$BLOCK_CONF"
+    [ "$load_now" = 1 ] && [ ! -f "$BLOCK_GOOD" ] && blocklist_keep blocklist.good
+    mv -f "$new_conf" "$BLOCK_CONF"
     mv -f "$RUN/count.new" "$BLOCK_COUNT"
     # Newer than one a fallback cut short held aside (daemon_main).
     rm -f "$RUN/blocklist.held" "$RUN/blocklist.held.count"
     rm -f "$RUN/blocklist.error"
     log "lists: blocklist rebuilt ($(cat "$BLOCK_COUNT") zones)"
-    [ "$_load" = 1 ] || return 0
+    [ "$load_now" = 1 ] || return 0
     stats_bank                          # a reload zeroes Unbound's counters
     reload_unbound
     case $? in
@@ -219,13 +235,14 @@ _lists_rebuild() {
 # in place. Put the last one it loaded back (an empty one if there is none)
 # and have Unbound started afresh with it.
 _blocklist_restore() {
+    local message
     if [ -f "$BLOCK_GOOD" ]; then blocklist_install blocklist.good; else blocklist_empty; fi
-    _msg="Unbound could not load the new blocklist ($1 domains), most likely for lack of memory, so the previous one ($(cat "$BLOCK_COUNT") domains) is in use again. Use fewer or smaller lists."
-    printf '%s\n' "$_msg" > "$RUN/blocklist.error"
-    log "lists: $_msg"
+    message="Unbound could not load the new blocklist ($1 domains), most likely for lack of memory, so the previous one ($(cat "$BLOCK_COUNT") domains) is in use again. Use fewer or smaller lists."
+    printf '%s\n' "$message" > "$RUN/blocklist.error"
+    log "lists: $message"
     restart_unbound_wait \
         || log "lists: Unbound does not answer yet with the previous blocklist; see the Unbound log"
-    printf 'error: %s\n' "$_msg" >&2
+    printf 'error: %s\n' "$message" >&2
 }
 
 # lists_update [force]: download due (or all, with force) enabled sources,
@@ -234,32 +251,33 @@ _blocklist_restore() {
 # comes with the next regular refresh and fresh lists, not within the hour
 # with the very blocklist Unbound just could not load.
 lists_update() {
-    _force="${1:-0}"
+    local force hours failed rows id enabled name url updated rebuild_status
+    force="${1:-0}"
     lock update || { echo "an update is already running" >&2; return 2; }
-    _hours="$(refresh_hours)"
-    _failed=0
+    hours="$(refresh_hours)"
+    failed=0
     if [ -f "$SOURCES" ]; then
         # Read the list up front; downloads get no stdin, so none can take
         # the rest of it.
-        _rows="$(cat "$SOURCES")"
-        while IFS="$TAB" read -r _id _en _name _url; do
-            [ "$_en" = 1 ] || continue
-            _upd="$(meta_get "$_id" updated)"
-            if [ "$_force" != 1 ] && [ -n "$_upd" ] && [ -f "$CACHE/$_id.parsed" ] \
-                && [ $(( $(now) - _upd )) -lt $(( _hours * 3600 )) ]; then
+        rows="$(cat "$SOURCES")"
+        while IFS="$TAB" read -r id enabled name url; do
+            [ "$enabled" = 1 ] || continue
+            updated="$(meta_get "$id" updated)"
+            if [ "$force" != 1 ] && [ -n "$updated" ] && [ -f "$CACHE/$id.parsed" ] \
+                && [ $(( $(now) - updated )) -lt $(( hours * 3600 )) ]; then
                 continue
             fi
-            download_source "$_id" "$_url" < /dev/null || _failed=1
+            download_source "$id" "$url" < /dev/null || failed=1
         done <<EOR
-$_rows
+$rows
 EOR
     fi
-    lists_rebuild; _rb=$?
-    [ "$_rb" = 0 ] || [ "$_rb" = 2 ] || _failed=1
+    lists_rebuild; rebuild_status=$?
+    [ "$rebuild_status" = 0 ] || [ "$rebuild_status" = 2 ] || failed=1
     setting_set LAST_UPDATE "$(now)"
-    setting_set LAST_UPDATE_OK "$([ $_failed = 0 ] && echo 1 || echo 0)"
+    setting_set LAST_UPDATE_OK "$([ $failed = 0 ] && echo 1 || echo 0)"
     unlock update
     wake_daemon
-    [ "$_rb" = 2 ] && return 1
-    return $_failed
+    [ "$rebuild_status" = 2 ] && return 1
+    return $failed
 }

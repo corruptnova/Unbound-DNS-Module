@@ -69,44 +69,51 @@
 struct kind {
     const char *name;
     int family;
-    uint32_t priority, table;
-    const char *src;            /* as APP_SRC4, APP_SRC6 and LOGIN_SRC in lib/ */
-    int add_src;                /* src is no address of the phone: make it one */
+    uint32_t priority, table;   /* table 0: none */
+    const char *source;         /* as APP_SRC4, APP_SRC6 and LOGIN_SRC in lib/ */
+    int add_source;             /* that is no address of the phone: make it one */
     uint32_t unmarked;          /* not for what has this mark bit: see below */
     const char *to;             /* or, without a table: what goes there fails */
     unsigned char to_len;
 };
 static const struct kind kinds[] = {
-    { "4", AF_INET, 5337, 533753, "127.53.53.7", 0, 0, NULL, 0 },
-    { "6", AF_INET6, 5337, 533753, "::1", 0, 0, NULL, 0 },
+    { .name = "4", .family = AF_INET, .priority = 5337, .table = 533753, .source = "127.53.53.7" },
+    { .name = "6", .family = AF_INET6, .priority = 5337, .table = 533753, .source = "::1" },
     /* The firewall marks these lookups (LOGIN_MARK in lib/login.sh), and the
      * kernel then looks for their route again: that time not here. */
-    { "login", AF_INET, 5336, 533754, "203.0.113.53", 1, 0x200000, NULL, 0 },
-    { "login6", AF_INET6, 5336, 0, NULL, 0, 0, "::", 0 },
+    { .name = "login", .family = AF_INET, .priority = 5336, .table = 533754,
+      .source = "203.0.113.53", .add_source = 1, .unmarked = 0x200000 },
+    { .name = "login6", .family = AF_INET6, .priority = 5336, .to = "::", .to_len = 0 },
 };
+#define LINK_LOCAL_LEN 10        /* fe80::/10 */
 /* Beside each rule of kind 6; and the one rule for everybody, any port. */
-static const struct kind refused6 = { "6", AF_INET6, 5337, 0, NULL, 0, 0, "fe80::", 10 };
-static const struct kind loopback6 = { NULL, AF_INET6, 5338, 0, NULL, 0, 0, "::1", 128 };
+static const struct kind refused6 = {
+    .name = "6", .family = AF_INET6, .priority = 5337, .to = "fe80::", .to_len = LINK_LOCAL_LEN
+};
+static const struct kind loopback6 = {
+    .name = NULL, .family = AF_INET6, .priority = 5338, .to = "::1", .to_len = 128
+};
+#define DNS_PORT 53
 #define NOBODY 4294967294U      /* no app's uid; 4294967295 is no uid at all */
 
-static int nl;                  /* the rtnetlink socket */
-static uint32_t seq;
+static int netlink;             /* the rtnetlink socket */
+static uint32_t sequence;
 
 struct request {
-    struct nlmsghdr h;
+    struct nlmsghdr header;
     union {
         struct fib_rule_hdr rule;
         struct rtmsg route;
-    } u;
+    } body;
     char attrs[128];
 };
 
 /* A rule of ours, as the kernel has it. */
 struct rule {
     struct fib_rule_uid_range uid;
-    int port;                   /* it matches port 53 alone */
+    int port;                   /* 1: it matches port 53 alone */
     uint32_t unmarked;          /* the mark bits that must not be set */
-    unsigned char to_len;       /* how much of k->to it matches (up to r7,
+    unsigned char to_len;       /* how much of kind->to it matches (up to r7,
                                  * login6 was for link-local servers only) */
 };
 
@@ -125,250 +132,250 @@ static void usage(void)
     exit(126);
 }
 
-static void begin(struct request *r, int type, int flags, size_t body)
+static void begin(struct request *request, int type, int flags, size_t body_size)
 {
-    memset(r, 0, sizeof *r);
-    r->h.nlmsg_type = (uint16_t)type;
-    r->h.nlmsg_flags = (uint16_t)(NLM_F_REQUEST | flags);
-    r->h.nlmsg_len = (uint32_t)NLMSG_LENGTH(body);
-    r->h.nlmsg_seq = ++seq;
+    memset(request, 0, sizeof *request);
+    request->header.nlmsg_type = (uint16_t)type;
+    request->header.nlmsg_flags = (uint16_t)(NLM_F_REQUEST | flags);
+    request->header.nlmsg_len = (uint32_t)NLMSG_LENGTH(body_size);
+    request->header.nlmsg_seq = ++sequence;
 }
 
-static void attr(struct request *r, int type, const void *data, size_t len)
+static void attr(struct request *request, int type, const void *data, size_t len)
 {
-    size_t at = NLMSG_ALIGN(r->h.nlmsg_len);
-    struct rtattr *a = (struct rtattr *)(void *)((char *)r + at);
+    size_t offset = NLMSG_ALIGN(request->header.nlmsg_len);
+    struct rtattr *attribute = (struct rtattr *)(void *)((char *)request + offset);
 
-    if (at + RTA_LENGTH(len) > sizeof *r) {
+    if (offset + RTA_LENGTH(len) > sizeof *request) {
         errno = EMSGSIZE;
         die("request");
     }
-    a->rta_type = (uint16_t)type;
-    a->rta_len = (uint16_t)RTA_LENGTH(len);
-    memcpy(RTA_DATA(a), data, len);
-    r->h.nlmsg_len = (uint32_t)(at + RTA_LENGTH(len));
+    attribute->rta_type = (uint16_t)type;
+    attribute->rta_len = (uint16_t)RTA_LENGTH(len);
+    memcpy(RTA_DATA(attribute), data, len);
+    request->header.nlmsg_len = (uint32_t)(offset + RTA_LENGTH(len));
 }
 
-/* Send r; the kernel's answer: 0, or an errno value. */
-static int change(struct request *r)
+/* Send request; the kernel's answer: 0, or an errno value. */
+static int change(struct request *request)
 {
     char buf[4096] __attribute__((aligned(NLMSG_ALIGNTO)));
 
-    r->h.nlmsg_flags |= NLM_F_ACK;
-    if (send(nl, r, r->h.nlmsg_len, 0) < 0)
+    request->header.nlmsg_flags |= NLM_F_ACK;
+    if (send(netlink, request, request->header.nlmsg_len, 0) < 0)
         die("send");
     for (;;) {
-        ssize_t n = recv(nl, buf, sizeof buf, 0);
-        long long left = n;     /* wide enough for NLMSG_OK's unsigned lengths */
-        struct nlmsghdr *h = (struct nlmsghdr *)(void *)buf;
+        ssize_t received = recv(netlink, buf, sizeof buf, 0);
+        long long left = received; /* wide enough for NLMSG_OK's unsigned lengths */
+        struct nlmsghdr *header = (struct nlmsghdr *)(void *)buf;
 
-        if (n < 0) {
+        if (received < 0) {
             if (errno == EINTR)
                 continue;
             die("receive");
         }
-        for (; NLMSG_OK(h, left); h = NLMSG_NEXT(h, left))
-            if (h->nlmsg_seq == r->h.nlmsg_seq && h->nlmsg_type == NLMSG_ERROR)
-                return -((struct nlmsgerr *)NLMSG_DATA(h))->error;
+        for (; NLMSG_OK(header, left); header = NLMSG_NEXT(header, left))
+            if (header->nlmsg_seq == request->header.nlmsg_seq && header->nlmsg_type == NLMSG_ERROR)
+                return -((struct nlmsgerr *)NLMSG_DATA(header))->error;
     }
 }
 
 /* Add or delete a rule of ours. */
-static int change_rule(const struct kind *k, int type, struct rule x)
+static int change_rule(const struct kind *kind, int type, struct rule rule)
 {
-    struct fib_rule_port_range port = { 53, 53 };
+    struct fib_rule_port_range port = { DNS_PORT, DNS_PORT };
     unsigned char to[16];
     uint32_t none = 0;
-    struct request r;
+    struct request request;
 
-    begin(&r, type, type == RTM_NEWRULE ? NLM_F_CREATE | NLM_F_EXCL : 0, sizeof r.u.rule);
-    r.u.rule.family = (uint8_t)k->family;
-    r.u.rule.action = k->to ? FR_ACT_UNREACHABLE : FR_ACT_TO_TBL;
-    r.u.rule.table = RT_TABLE_UNSPEC;
-    attr(&r, FRA_PRIORITY, &k->priority, sizeof k->priority);
-    if (k->to) {
+    begin(&request, type, type == RTM_NEWRULE ? NLM_F_CREATE | NLM_F_EXCL : 0, sizeof request.body.rule);
+    request.body.rule.family = (uint8_t)kind->family;
+    request.body.rule.action = kind->to ? FR_ACT_UNREACHABLE : FR_ACT_TO_TBL;
+    request.body.rule.table = RT_TABLE_UNSPEC;
+    attr(&request, FRA_PRIORITY, &kind->priority, sizeof kind->priority);
+    if (kind->to) {
         /* As the rule has it, not the kind: to delete one of an older release. */
-        if (inet_pton(k->family, x.to_len == 10 ? "fe80::" : k->to, to) != 1)
+        if (inet_pton(kind->family, rule.to_len == LINK_LOCAL_LEN ? "fe80::" : kind->to, to) != 1)
             die("address");
-        r.u.rule.dst_len = x.to_len;
-        if (x.to_len)
-            attr(&r, FRA_DST, to, sizeof to);
+        request.body.rule.dst_len = rule.to_len;
+        if (rule.to_len)
+            attr(&request, FRA_DST, to, sizeof to);
     } else {
-        attr(&r, FRA_TABLE, &k->table, sizeof k->table);
+        attr(&request, FRA_TABLE, &kind->table, sizeof kind->table);
     }
-    if (k->name)
-        attr(&r, FRA_UID_RANGE, &x.uid, sizeof x.uid);
-    if (x.port)
-        attr(&r, FRA_DPORT_RANGE, &port, sizeof port);
-    if (x.unmarked) {
-        attr(&r, FRA_FWMARK, &none, sizeof none);
-        attr(&r, FRA_FWMASK, &x.unmarked, sizeof x.unmarked);
+    if (kind->name)
+        attr(&request, FRA_UID_RANGE, &rule.uid, sizeof rule.uid);
+    if (rule.port)
+        attr(&request, FRA_DPORT_RANGE, &port, sizeof port);
+    if (rule.unmarked) {
+        attr(&request, FRA_FWMARK, &none, sizeof none);
+        attr(&request, FRA_FWMASK, &rule.unmarked, sizeof rule.unmarked);
     }
-    return change(&r);
+    return change(&request);
 }
 
-/* Add or delete a local route. In k's table: everything, sent from k's
+/* Add or delete a local route. In the kind's table: everything, sent from its
  * address. Or, for that address, in the kernel's table of the phone's own:
  * it is one then, though no interface shows it. */
-static int change_route(const struct kind *k, int type, int own_address)
+static int change_route(const struct kind *kind, int type, int own_address)
 {
-    uint32_t table = own_address ? RT_TABLE_LOCAL : k->table, lo = if_nametoindex("lo");
-    size_t len = k->family == AF_INET ? 4 : 16;
-    unsigned char src[16];
-    struct request r;
+    uint32_t table = own_address ? RT_TABLE_LOCAL : kind->table, loopback = if_nametoindex("lo");
+    size_t len = kind->family == AF_INET ? 4 : 16;
+    unsigned char source[16];
+    struct request request;
 
-    if (inet_pton(k->family, k->src, src) != 1)
+    if (inet_pton(kind->family, kind->source, source) != 1)
         die("address");
-    begin(&r, type, type == RTM_NEWROUTE ? NLM_F_CREATE | NLM_F_REPLACE : 0, sizeof r.u.route);
-    r.u.route.rtm_family = (uint8_t)k->family;
-    r.u.route.rtm_table = RT_TABLE_UNSPEC;
-    r.u.route.rtm_protocol = RTPROT_STATIC;
-    r.u.route.rtm_scope = RT_SCOPE_HOST;
-    r.u.route.rtm_type = RTN_LOCAL;
+    begin(&request, type, type == RTM_NEWROUTE ? NLM_F_CREATE | NLM_F_REPLACE : 0, sizeof request.body.route);
+    request.body.route.rtm_family = (uint8_t)kind->family;
+    request.body.route.rtm_table = RT_TABLE_UNSPEC;
+    request.body.route.rtm_protocol = RTPROT_STATIC;
+    request.body.route.rtm_scope = RT_SCOPE_HOST;
+    request.body.route.rtm_type = RTN_LOCAL;
     if (own_address) {
-        r.u.route.rtm_dst_len = (unsigned char)(len * 8);
-        attr(&r, RTA_DST, src, len);
+        request.body.route.rtm_dst_len = (unsigned char)(len * 8);
+        attr(&request, RTA_DST, source, len);
     }
-    attr(&r, RTA_TABLE, &table, sizeof table);
-    attr(&r, RTA_OIF, &lo, sizeof lo);
-    attr(&r, RTA_PREFSRC, src, len);
-    return change(&r);
+    attr(&request, RTA_TABLE, &table, sizeof table);
+    attr(&request, RTA_OIF, &loopback, sizeof loopback);
+    attr(&request, RTA_PREFSRC, source, len);
+    return change(&request);
 }
 
-/* Both routes of k, or neither. The address first: the other names it. */
-static int change_routes(const struct kind *k, int add)
+/* Both routes of that kind, or neither. The address first: the other names it. */
+static int change_routes(const struct kind *kind, int add)
 {
-    int type = add ? RTM_NEWROUTE : RTM_DELROUTE, bad = 0, i;
+    int type = add ? RTM_NEWROUTE : RTM_DELROUTE, failed = 0, step;
 
-    for (i = 0; i < 2; i++) {
-        int own_address = add ? !i : i, e;
+    for (step = 0; step < 2; step++) {
+        int own_address = add ? !step : step, error;
 
-        if (own_address && !k->add_src)
+        if (own_address && !kind->add_source)
             continue;
-        e = change_route(k, type, own_address);
+        error = change_route(kind, type, own_address);
         /* Nothing to remove: no such route, or a kernel without this family. */
-        if (!e || (!add && (e == ESRCH || e == ENOENT || e == EOPNOTSUPP)))
+        if (!error || (!add && (error == ESRCH || error == ENOENT || error == EOPNOTSUPP)))
             continue;
-        fprintf(stderr, "approute: route: %s\n", strerror(e));
-        bad = 1;
+        fprintf(stderr, "approute: route: %s\n", strerror(error));
+        failed = 1;
         if (add)
             break;
     }
-    return bad;
+    return failed;
 }
 
-/* Make ::1 the phone itself on interface dev too, or no longer. */
-static int change_loopback(uint32_t dev, int type)
+/* Make ::1 the phone itself on that interface too, or no longer. */
+static int change_loopback(uint32_t interface, int type)
 {
-    static const unsigned char one[16] = { [15] = 1 };
-    struct request r;
+    static const unsigned char loopback_address[16] = { [15] = 1 };
+    struct request request;
 
-    begin(&r, type, type == RTM_NEWROUTE ? NLM_F_CREATE : 0, sizeof r.u.route);
-    r.u.route.rtm_family = AF_INET6;
-    r.u.route.rtm_table = RT_TABLE_LOCAL;
-    r.u.route.rtm_protocol = RTPROT_STATIC;
-    r.u.route.rtm_scope = RT_SCOPE_HOST;
-    r.u.route.rtm_type = RTN_LOCAL;
-    r.u.route.rtm_dst_len = 128;
-    attr(&r, RTA_DST, one, sizeof one);
-    attr(&r, RTA_OIF, &dev, sizeof dev);
-    return change(&r);
+    begin(&request, type, type == RTM_NEWROUTE ? NLM_F_CREATE : 0, sizeof request.body.route);
+    request.body.route.rtm_family = AF_INET6;
+    request.body.route.rtm_table = RT_TABLE_LOCAL;
+    request.body.route.rtm_protocol = RTPROT_STATIC;
+    request.body.route.rtm_scope = RT_SCOPE_HOST;
+    request.body.route.rtm_type = RTN_LOCAL;
+    request.body.route.rtm_dst_len = 128;
+    attr(&request, RTA_DST, loopback_address, sizeof loopback_address);
+    attr(&request, RTA_OIF, &interface, sizeof interface);
+    return change(&request);
 }
 
-/* Is h a rule of ours? Then what it matches, in *out. */
-static int ours(const struct nlmsghdr *h, const struct kind *k, struct rule *out)
+/* Is header a rule of ours? Then what it matches, in *out. */
+static int ours(const struct nlmsghdr *header, const struct kind *kind, struct rule *out)
 {
-    struct fib_rule_hdr *f = NLMSG_DATA(h);
-    struct rtattr *a = (struct rtattr *)(void *)((char *)f + NLMSG_ALIGN(sizeof *f));
-    int left = (int)NLMSG_PAYLOAD(h, sizeof *f);
-    uint32_t prio = 0, table = f->table;
-    int uid = 0;
+    struct fib_rule_hdr *rule = NLMSG_DATA(header);
+    struct rtattr *attribute = (struct rtattr *)(void *)((char *)rule + NLMSG_ALIGN(sizeof *rule));
+    int left = (int)NLMSG_PAYLOAD(header, sizeof *rule);
+    uint32_t priority = 0, table = rule->table;
+    int has_uid = 0;
 
-    if (h->nlmsg_type != RTM_NEWRULE || f->family != k->family)
+    if (header->nlmsg_type != RTM_NEWRULE || rule->family != kind->family)
         return 0;
     out->port = 0;
     out->unmarked = 0;
-    out->to_len = f->dst_len;
-    for (; RTA_OK(a, left); a = RTA_NEXT(a, left)) {
-        size_t len = RTA_PAYLOAD(a);
+    out->to_len = rule->dst_len;
+    for (; RTA_OK(attribute, left); attribute = RTA_NEXT(attribute, left)) {
+        size_t len = RTA_PAYLOAD(attribute);
 
-        if (a->rta_type == FRA_PRIORITY && len >= 4)
-            memcpy(&prio, RTA_DATA(a), 4);
-        else if (a->rta_type == FRA_TABLE && len >= 4)
-            memcpy(&table, RTA_DATA(a), 4);
-        else if (a->rta_type == FRA_UID_RANGE && len >= sizeof out->uid) {
-            memcpy(&out->uid, RTA_DATA(a), sizeof out->uid);
-            uid = 1;
-        } else if (a->rta_type == FRA_FWMASK && len >= 4) {
-            memcpy(&out->unmarked, RTA_DATA(a), 4);
-        } else if (a->rta_type == FRA_DPORT_RANGE && len >= sizeof(struct fib_rule_port_range)) {
-            struct fib_rule_port_range p;
+        if (attribute->rta_type == FRA_PRIORITY && len >= 4)
+            memcpy(&priority, RTA_DATA(attribute), 4);
+        else if (attribute->rta_type == FRA_TABLE && len >= 4)
+            memcpy(&table, RTA_DATA(attribute), 4);
+        else if (attribute->rta_type == FRA_UID_RANGE && len >= sizeof out->uid) {
+            memcpy(&out->uid, RTA_DATA(attribute), sizeof out->uid);
+            has_uid = 1;
+        } else if (attribute->rta_type == FRA_FWMASK && len >= 4) {
+            memcpy(&out->unmarked, RTA_DATA(attribute), 4);
+        } else if (attribute->rta_type == FRA_DPORT_RANGE && len >= sizeof(struct fib_rule_port_range)) {
+            struct fib_rule_port_range ports;
 
-            memcpy(&p, RTA_DATA(a), sizeof p);
-            out->port = p.start == 53 && p.end == 53;
+            memcpy(&ports, RTA_DATA(attribute), sizeof ports);
+            out->port = ports.start == DNS_PORT && ports.end == DNS_PORT;
         }
     }
-    return prio == k->priority && table == k->table && uid == (k->name != NULL)
-        && (f->dst_len == k->to_len || (k->to && f->dst_len == 10))
-        && f->action == (k->to ? FR_ACT_UNREACHABLE : FR_ACT_TO_TBL);
+    return priority == kind->priority && table == kind->table && has_uid == (kind->name != NULL)
+        && (rule->dst_len == kind->to_len || (kind->to && rule->dst_len == LINK_LOCAL_LEN))
+        && rule->action == (kind->to ? FR_ACT_UNREACHABLE : FR_ACT_TO_TBL);
 }
 
-/* Every rule of kind k, in *out (malloced); returns how many. None on a
+/* Every rule of that kind, in *out (malloced); returns how many. None on a
  * kernel without that family. */
-static size_t rules(const struct kind *k, struct rule **out)
+static size_t rules(const struct kind *kind, struct rule **out)
 {
     static char buf[65536] __attribute__((aligned(NLMSG_ALIGNTO)));
-    size_t n = 0, room = 0;
-    struct request r;
+    size_t count = 0, room = 0;
+    struct request request;
 
     *out = NULL;
-    begin(&r, RTM_GETRULE, NLM_F_DUMP, sizeof r.u.rule);
-    r.u.rule.family = (uint8_t)k->family;
-    if (send(nl, &r, r.h.nlmsg_len, 0) < 0)
+    begin(&request, RTM_GETRULE, NLM_F_DUMP, sizeof request.body.rule);
+    request.body.rule.family = (uint8_t)kind->family;
+    if (send(netlink, &request, request.header.nlmsg_len, 0) < 0)
         die("send");
     for (;;) {
-        ssize_t got = recv(nl, buf, sizeof buf, 0);
-        long long left = got;
-        struct nlmsghdr *h = (struct nlmsghdr *)(void *)buf;
+        ssize_t received = recv(netlink, buf, sizeof buf, 0);
+        long long left = received;
+        struct nlmsghdr *header = (struct nlmsghdr *)(void *)buf;
 
-        if (got < 0) {
+        if (received < 0) {
             if (errno == EINTR)
                 continue;
             die("receive");
         }
-        for (; NLMSG_OK(h, left); h = NLMSG_NEXT(h, left)) {
-            struct rule x;
+        for (; NLMSG_OK(header, left); header = NLMSG_NEXT(header, left)) {
+            struct rule rule;
 
-            if (h->nlmsg_seq != r.h.nlmsg_seq)
+            if (header->nlmsg_seq != request.header.nlmsg_seq)
                 continue;
-            if (h->nlmsg_type == NLMSG_DONE || h->nlmsg_type == NLMSG_ERROR) {
-                int e = 0;      /* either begins with 0, or minus an errno value */
+            if (header->nlmsg_type == NLMSG_DONE || header->nlmsg_type == NLMSG_ERROR) {
+                int error = 0;  /* either begins with 0, or minus an errno value */
 
-                if (NLMSG_PAYLOAD(h, 0) >= sizeof e)
-                    memcpy(&e, NLMSG_DATA(h), sizeof e);
-                if (!e || e == -EAFNOSUPPORT || e == -EOPNOTSUPP)
-                    return n;
-                errno = -e;
+                if (NLMSG_PAYLOAD(header, 0) >= sizeof error)
+                    memcpy(&error, NLMSG_DATA(header), sizeof error);
+                if (!error || error == -EAFNOSUPPORT || error == -EOPNOTSUPP)
+                    return count;
+                errno = -error;
                 die("list the rules");
             }
-            if (!ours(h, k, &x))
+            if (!ours(header, kind, &rule))
                 continue;
-            if (n == room) {
+            if (count == room) {
                 room = room ? room * 2 : 64;
                 *out = realloc(*out, room * sizeof **out);
                 if (!*out)
                     die("memory");
             }
-            (*out)[n++] = x;
+            (*out)[count++] = rule;
         }
     }
 }
 
-/* Does x do what a rule of kind k for uid should? */
-static int fits(const struct kind *k, struct rule x, uint32_t uid)
+/* Does rule do what one of that kind for uid should? */
+static int fits(const struct kind *kind, struct rule rule, uint32_t uid)
 {
-    return x.port && x.unmarked == k->unmarked && x.to_len == k->to_len
-        && x.uid.start == uid && x.uid.end == uid;
+    return rule.port && rule.unmarked == kind->unmarked && rule.to_len == kind->to_len
+        && rule.uid.start == uid && rule.uid.end == uid;
 }
 
 /* Set a rule that matches nobody and read it back. An older kernel keeps it
@@ -376,118 +383,131 @@ static int fits(const struct kind *k, struct rule x, uint32_t uid)
  * took it away; then again. */
 static int check(void)
 {
-    int yes = -1, tries;
+    int works = -1, tries;
 
-    for (tries = 0; tries < 100 && yes < 0; tries++) {
-        struct rule probe = { { NOBODY, NOBODY }, 1, 0, 0 }, *have;
-        int e = change_rule(kinds, RTM_NEWRULE, probe);
-        size_t i, n;
+    for (tries = 0; tries < 100 && works < 0; tries++) {
+        struct rule probe = { .uid = { NOBODY, NOBODY }, .port = 1 }, *found;
+        int error = change_rule(kinds, RTM_NEWRULE, probe);
+        size_t i, count;
 
-        if (e && e != EEXIST)
+        if (error && error != EEXIST)
             return 1;
-        n = rules(kinds, &have);
-        for (i = 0; i < n; i++)
-            if (have[i].uid.start == NOBODY)
-                yes = fits(kinds, have[i], NOBODY);
+        count = rules(kinds, &found);
+        for (i = 0; i < count; i++)
+            if (found[i].uid.start == NOBODY)
+                works = fits(kinds, found[i], NOBODY);
         probe.port = 0;         /* matches either */
         change_rule(kinds, RTM_DELRULE, probe);
-        free(have);
+        free(found);
     }
-    return yes != 1;
+    return works != 1;
 }
 
-static int list(const struct kind *k)
+static int list(const struct kind *kind)
 {
-    struct rule *have;
-    size_t i, n = rules(k, &have);
+    struct rule *found;
+    size_t i, count = rules(kind, &found);
 
-    for (i = 0; i < n; i++)
-        if (fits(k, have[i], have[i].uid.start) && have[i].uid.start != NOBODY)
-            printf("%u\n", have[i].uid.start);
-    free(have);
+    for (i = 0; i < count; i++)
+        if (fits(kind, found[i], found[i].uid.start) && found[i].uid.start != NOBODY)
+            printf("%u\n", found[i].uid.start);
+    free(found);
     return fflush(stdout) ? 1 : 0;
 }
 
-static int set(const struct kind *k, uint32_t *uids, size_t count)
+static int set(const struct kind *kind, uint32_t *uids, size_t count)
 {
-    struct rule *have;
-    size_t i, j, n;
-    int e, bad;
+    struct rule *present;
+    size_t i, j, present_count;
+    int error, failed;
 
     /* The route is what makes the rules do anything: there before the first,
      * and gone, in one step, before the last. */
-    bad = k->to ? 0 : change_routes(k, count > 0);
-    if (bad && count)
+    failed = kind->to ? 0 : change_routes(kind, count > 0);
+    if (failed && count)
         return 1;
-    n = rules(k, &have);
+    present_count = rules(kind, &present);
     /* Away first: beside an older release's rule for the same uid, the kernel
      * takes a wider one for that and says it is there already. */
-    for (j = 0; j < n; j++) {
-        for (i = 0; i < count && !fits(k, have[j], uids[i]); i++)
+    for (j = 0; j < present_count; j++) {
+        for (i = 0; i < count && !fits(kind, present[j], uids[i]); i++)
             ;
-        if (i < count || !(e = change_rule(k, RTM_DELRULE, have[j])) || e == ENOENT)
+        if (i < count || !(error = change_rule(kind, RTM_DELRULE, present[j])) || error == ENOENT)
             continue;
-        fprintf(stderr, "approute: remove the rule for %u: %s\n", have[j].uid.start, strerror(e));
-        bad = 1;
+        fprintf(stderr, "approute: remove the rule for %u: %s\n", present[j].uid.start, strerror(error));
+        failed = 1;
     }
     for (i = 0; i < count; i++) {
-        struct rule want = { { uids[i], uids[i] }, 1, k->unmarked, k->to_len };
+        struct rule want = {
+            .uid = { uids[i], uids[i] }, .port = 1, .unmarked = kind->unmarked, .to_len = kind->to_len
+        };
 
-        for (j = 0; j < n && !fits(k, have[j], uids[i]); j++)
+        for (j = 0; j < present_count && !fits(kind, present[j], uids[i]); j++)
             ;
-        if (j < n || !(e = change_rule(k, RTM_NEWRULE, want)) || e == EEXIST)
+        if (j < present_count || !(error = change_rule(kind, RTM_NEWRULE, want)) || error == EEXIST)
             continue;
-        fprintf(stderr, "approute: rule for %u: %s\n", uids[i], strerror(e));
-        bad = 1;
+        fprintf(stderr, "approute: rule for %u: %s\n", uids[i], strerror(error));
+        failed = 1;
     }
-    free(have);
-    return bad;
+    free(present);
+    return failed;
+}
+
+/* The rule for ::1 that goes for everybody: there once, or not at all. */
+static int change_loopback_rule(int on)
+{
+    struct rule *present, everybody = { .to_len = loopback6.to_len };
+    size_t present_count = rules(&loopback6, &present);
+    size_t changes = on ? present_count == 0 : present_count;
+    int failed = 0;
+
+    free(present);
+    while (changes--) {
+        int error = change_rule(&loopback6, on ? RTM_NEWRULE : RTM_DELRULE, everybody);
+
+        if (!error || error == (on ? EEXIST : ENOENT))
+            continue;
+        fprintf(stderr, "approute: rule for ::1: %s\n", strerror(error));
+        failed = 1;
+    }
+    return failed;
 }
 
 static int linklocal(int on)
 {
-    struct rule *have, all = { { 0, 0 }, 0, 0, loopback6.to_len };
-    size_t n = rules(&loopback6, &have), i;
-    uint32_t dev, scope, lo = if_nametoindex("lo");
-    FILE *f;
-    int e, bad = 0;
+    uint32_t interface, scope, loopback = if_nametoindex("lo");
+    int failed = change_loopback_rule(on);
+    FILE *addresses = fopen("/proc/net/if_inet6", "re");
 
-    free(have);
-    for (i = on ? n : 0; i < (on ? 1 : n); i++) {
-        e = change_rule(&loopback6, on ? RTM_NEWRULE : RTM_DELRULE, all);
-        if (!e || e == (on ? EEXIST : ENOENT))
-            continue;
-        fprintf(stderr, "approute: rule for ::1: %s\n", strerror(e));
-        bad = 1;
-    }
-    f = fopen("/proc/net/if_inet6", "re");
     /* Address, interface, prefix, scope (0x20: link-local), flags, name. */
-    while (f && fscanf(f, "%*32s %x %*x %x %*x %*s", &dev, &scope) == 2) {
-        if (scope != 0x20 || dev == lo)
+    while (addresses && fscanf(addresses, "%*32s %x %*x %x %*x %*s", &interface, &scope) == 2) {
+        int error;
+
+        if (scope != 0x20 || interface == loopback)
             continue;
-        e = change_loopback(dev, on ? RTM_NEWROUTE : RTM_DELROUTE);
+        error = change_loopback(interface, on ? RTM_NEWROUTE : RTM_DELROUTE);
         /* There already; or it, or its interface, went meanwhile. */
-        if (!e || e == EEXIST || e == ESRCH || e == ENODEV || e == ENETDOWN)
+        if (!error || error == EEXIST || error == ESRCH || error == ENODEV || error == ENETDOWN)
             continue;
-        fprintf(stderr, "approute: route for ::1: %s\n", strerror(e));
-        bad = 1;
+        fprintf(stderr, "approute: route for ::1: %s\n", strerror(error));
+        failed = 1;
     }
-    if (f)
-        fclose(f);
-    return bad;
+    if (addresses)
+        fclose(addresses);
+    return failed;
 }
 
 int main(int argc, char **argv)
 {
-    const struct kind *k = NULL;
+    const struct kind *kind = NULL;
     uint32_t *uids;
     size_t n;
     int i;
 
     if (argc < 2)
         usage();
-    nl = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
-    if (nl < 0)
+    netlink = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+    if (netlink < 0)
         die("socket");
     if (argc == 2 && !strcmp(argv[1], "check"))
         return check();
@@ -497,11 +517,11 @@ int main(int argc, char **argv)
         return linklocal(0);
     for (n = 0; argc >= 3 && n < sizeof kinds / sizeof *kinds; n++)
         if (!strcmp(argv[2], kinds[n].name))
-            k = &kinds[n];
-    if (!k)
+            kind = &kinds[n];
+    if (!kind)
         usage();
     if (argc == 3 && !strcmp(argv[1], "list"))
-        return list(k);
+        return list(kind);
     if (strcmp(argv[1], "set"))
         usage();
     uids = calloc((size_t)argc, sizeof *uids);
@@ -509,17 +529,17 @@ int main(int argc, char **argv)
         die("memory");
     for (i = 3; i < argc; i++) {
         char *end;
-        unsigned long long v;
+        unsigned long long uid;
 
         errno = 0;
-        v = strtoull(argv[i], &end, 10);
+        uid = strtoull(argv[i], &end, 10);
         /* Below 10000: Android's own, never an app's. */
-        if (argv[i][0] < '0' || argv[i][0] > '9' || *end || errno || v < 10000 || v >= NOBODY)
+        if (argv[i][0] < '0' || argv[i][0] > '9' || *end || errno || uid < 10000 || uid >= NOBODY)
             usage();
-        uids[i - 3] = (uint32_t)v;
+        uids[i - 3] = (uint32_t)uid;
     }
-    i = set(k, uids, (size_t)(argc - 3));
-    if (!strcmp(k->name, "6"))
+    i = set(kind, uids, (size_t)(argc - 3));
+    if (!strcmp(kind->name, "6"))
         i |= set(&refused6, uids, (size_t)(argc - 3));
     free(uids);
     return i;

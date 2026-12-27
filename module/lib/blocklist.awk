@@ -8,43 +8,46 @@
 #
 # Run with LC_ALL=C (byte semantics) and -v bom="<UTF-8 BOM bytes>".
 
-function valid(d,    n, i, lab, l) {
-    if (length(d) < 3 || length(d) > 253) return 0
-    if (d !~ /^[a-z0-9_.-]+$/) return 0
-    if (index(d, ".") == 0) return 0
-    if (d ~ /^[0-9.]+$/) return 0            # an IPv4 address, not a name
-    n = split(d, lab, ".")
-    for (i = 1; i <= n; i++) {
-        l = lab[i]
-        if (length(l) < 1 || length(l) > 63) return 0
-        if (l ~ /^-/ || l ~ /-$/) return 0
+function valid(domain,    count, i, label, part) {
+    if (length(domain) < 3 || length(domain) > 253) return 0
+    if (domain !~ /^[a-z0-9_.-]+$/) return 0
+    if (index(domain, ".") == 0) return 0
+    if (domain ~ /^[0-9.]+$/) return 0            # an IPv4 address, not a name
+    count = split(domain, part, ".")
+    for (i = 1; i <= count; i++) {
+        label = part[i]
+        if (length(label) < 1 || length(label) > 63) return 0
+        if (label ~ /^-/ || label ~ /-$/) return 0
     }
     return 1
 }
 
-function emit(tag, d) {
-    d = tolower(d)
-    sub(/\.$/, "", d)
-    if (d in skip) return
-    if (valid(d)) print tag " " d
+# emit TAG, DOMAIN: print the line, unless it is no domain, or this phone.
+function emit(tag, domain) {
+    domain = tolower(domain)
+    sub(/\.$/, "", domain)
+    if (domain in this_phone) return
+    if (valid(domain)) print tag " " domain
 }
 
-# "example.com^", "example.com^$important", "example.com^|", "example.com"
-function abp_domain(s,    p, d, mods) {
-    p = index(s, "^")
-    if (p == 0) { d = s; mods = "" }
-    else { d = substr(s, 1, p - 1); mods = substr(s, p + 1) }
-    sub(/^\|/, "", mods)
-    if (mods != "" && mods != "$important") return ""
-    if (d ~ /[\/*?:|=]/) return ""
-    return d
+# The domain of an adblock rule, after its "||": "example.com^",
+# "example.com^$important", "example.com^|" or "example.com". "" for a rule
+# about more than a domain.
+function adblock_domain(rule,    caret, domain, options) {
+    caret = index(rule, "^")
+    if (caret == 0) { domain = rule; options = "" }
+    else { domain = substr(rule, 1, caret - 1); options = substr(rule, caret + 1) }
+    sub(/^\|/, "", options)
+    if (options != "" && options != "$important") return ""
+    if (domain ~ /[\/*?:|=]/) return ""
+    return domain
 }
 
 BEGIN {
-    n = split("localhost localhost.localdomain local broadcasthost " \
-              "ip6-localhost ip6-loopback ip6-localnet ip6-mcastprefix " \
-              "ip6-allnodes ip6-allrouters ip6-allhosts", s, " ")
-    for (i = 1; i <= n; i++) skip[s[i]] = 1
+    count = split("localhost localhost.localdomain local broadcasthost " \
+                  "ip6-localhost ip6-loopback ip6-localnet ip6-mcastprefix " \
+                  "ip6-allnodes ip6-allrouters ip6-allhosts", own_name, " ")
+    for (i = 1; i <= count; i++) this_phone[own_name[i]] = 1
 }
 
 {
@@ -57,36 +60,38 @@ BEGIN {
     if (line == "" || line ~ /^[#!\[]/) next
 
     if (substr(line, 1, 4) == "@@||") {
-        d = abp_domain(substr(line, 5)); if (d != "") emit("A", d); next
-    }
-    if (substr(line, 1, 2) == "||") {
-        d = abp_domain(substr(line, 3)); if (d != "") emit("B", d); next
-    }
-    if (line ~ /^(address|local)=\//) {
-        n = split(line, p, "/")
-        for (i = 2; i < n; i++) emit("B", p[i])
+        domain = adblock_domain(substr(line, 5)); if (domain != "") emit("A", domain)
         next
     }
-    if (line ~ /^local-zone:/) {
+    if (substr(line, 1, 2) == "||") {
+        domain = adblock_domain(substr(line, 3)); if (domain != "") emit("B", domain)
+        next
+    }
+    if (line ~ /^(address|local)=\//) {                      # dnsmasq
+        count = split(line, part, "/")
+        for (i = 2; i < count; i++) emit("B", part[i])
+        next
+    }
+    if (line ~ /^local-zone:/) {                             # Unbound
         if (line ~ /transparent|nodefault|inform/) next
         if (match(line, /"[^"]+"/)) emit("B", substr(line, RSTART + 1, RLENGTH - 2))
         next
     }
-    if (line ~ /^[a-z-]+:/ || line ~ /^[a-z-]+=/) next   # other config syntax
+    if (line ~ /^[a-z-]+:/ || line ~ /^[a-z-]+=/) next       # other config syntax
 
     sub(/#.*$/, "", line)
     sub(/[ \t]+$/, "", line)
-    n = split(line, f, /[ \t]+/)
-    if (n == 0) next
+    count = split(line, word, /[ \t]+/)
+    if (count == 0) next
 
-    if (f[1] ~ /^[0-9.]+$/ || index(f[1], ":") > 0) {        # hosts file
-        for (i = 2; i <= n; i++) emit("B", f[i])
+    if (word[1] ~ /^[0-9.]+$/ || index(word[1], ":") > 0) {  # hosts file
+        for (i = 2; i <= count; i++) emit("B", word[i])
         next
     }
-    if (n == 1) {
-        d = f[1]
-        sub(/^\*\./, "", d)
-        sub(/^\./, "", d)
-        emit("B", d)
+    if (count == 1) {                                        # a domain by itself
+        domain = word[1]
+        sub(/^\*\./, "", domain)
+        sub(/^\./, "", domain)
+        emit("B", domain)
     }
 }
