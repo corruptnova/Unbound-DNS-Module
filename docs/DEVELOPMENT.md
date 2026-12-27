@@ -160,10 +160,11 @@ unanswered). So:
   the next pass (30 s). In between, a rule (priority 5338, "to `::1`:
   unreachable") has such a lookup fail at once: it stays on the phone, and
   Android asks the network's next server.
-- Apps without blocking and the Wi-Fi login app: their lookups could not be
-  told from others' (they come from the same address), so they fail at once
-  (rules to `fe80::/10`, port 53, for each of their uids, only while IPv6 is
-  redirected), and Android asks the next server.
+- Apps without blocking: their lookups could not be told from others' (they
+  come from the same address), so they fail at once (rules to `fe80::/10`,
+  port 53, for each of their uids, only while IPv6 is redirected), and Android
+  asks the next server. The Wi-Fi login app's fail too, whatever the IPv6
+  server's address: see "Wi-Fi login pages".
 - A socket that is not connected (`sendto`) still gets no answer from there.
   Android's resolver connects its sockets.
 
@@ -306,7 +307,7 @@ connection belongs to whoever accepted it.
 **Wi-Fi login pages** (`lib/login.sh`, `src/approute.c`). Often only the
 Wi-Fi's own DNS server knows the page to sign in on, so the login app's
 lookups go past Unbound, to the server Android asks on the network it asks
-on; IPv4 servers only. As above, a routing rule per uid (priority 5336,
+on; IPv4 servers only (IPv6: below). As above, a routing rule per uid (priority 5336,
 table 533754) has them sent from an address of ours, 203.0.113.53. It has to
 be one that may leave the phone, so not from 127.0.0.0/8: `approute` makes
 it local with a route in the `local` table, and no interface shows it. Then:
@@ -323,6 +324,30 @@ it local with a route in the `local` table, and no interface shows it. Then:
   redirect. An app may use the address but cannot set a mark, so it ends at
   Unbound; so does the login app when the marking rules are lost.
 - nat `UNBOUND_LOGIN`, from POSTROUTING, gives it the network's own address.
+
+Over IPv6 there is no such way: the kernel takes no source address there that
+no interface has, and one on an interface can be seen by apps. Android lists a
+Wi-Fi's IPv6 servers before its IPv4 ones (`IpClient.assembleLinkProperties`)
+and stops at the first answer (`res_send.cpp`), so on a Wi-Fi with both, the
+login app would always get Unbound's. While IPv6 is redirected, its lookups to
+any IPv6 server therefore fail at once (a rule per uid, priority 5336, port 53:
+unreachable), and Android goes on to the IPv4 server. On a Wi-Fi that hands out
+IPv6 servers alone, the login app then gets no answer. Without IPv6 NAT nothing
+is redirected, and it asks the IPv6 server itself.
+
+Since Android 16 the page can open in the default browser instead (a "custom
+tab"): when Google turned that on for the phone or for everyone, or the Wi-Fi
+asks for it. The lookups would be the browser's then, and go to Unbound. So
+while DNS is redirected the module has Android's flag for it at -1, which is
+"off in any case" to the login app (`isFeatureNotChickenedOut` in
+`CaptivePortalLoginActivity`): `device_config override captive_portal_login
+captive_portal_custom_tabs -1` (`logintab_*` in `lib/login.sh`). An override,
+which Android has since 15, is the phone's own value: Google's are kept beside
+it and count again after `clear_override`, which is done when the redirect is
+turned off, on Stop, and when the module is disabled or removed.
+`LOGIN_TAB_OFF` in `settings.conf` notes that the override is ours; someone
+else's stays, and is not taken back. Android's rescue mode can empty such
+values, so maintenance passes look again (one short call).
 
 Android's DNS cache is one per network, for all apps: what the Wi-Fi's server
 told the login app, other apps get from there until it runs out (the server
@@ -387,8 +412,11 @@ A `custom.conf` that sets `username`, `chroot`, `directory`, `pidfile`,
 Unbound reload it, keeping the cache (`apply_reload` in `ctl.sh`); it
 restarts Unbound instead when it is not answering, when it would listen
 elsewhere, or while a list update runs. A change Unbound cannot load is
-rolled back, with Unbound's reason shown. Turning rebind protection on
-empties the cache.
+rolled back, with Unbound's reason shown. Turning rebind protection on, or
+changing its exceptions (`REBIND_ALLOW`, a comma-separated line in
+`settings.conf`; a `private-domain` each in `options.conf`, written also with
+the switch off, for `private-address` lines in `custom.conf`), empties the
+cache.
 
 **Health check and network DNS fallback.** While the redirect is on, the
 supervisor reads Unbound's counters every minute. When most lookups fail,
@@ -589,4 +617,5 @@ is one. Before the restart, `options.conf` is written again if it lacks the
 - `log/`: the module's and Unbound's logs, and `blocked`, the record of
   looked-up blocked names.
 
-Removing the module deletes the folder and restores Private DNS.
+Removing the module deletes the folder, restores Private DNS, and lets Android
+choose again where sign-in pages open.

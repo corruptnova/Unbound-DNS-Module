@@ -1,0 +1,21 @@
+#!/bin/sh
+# Fake Android "device_config" (Android 15's): Google's values in
+# $STUB_STATE/device_config/pushed, the phone's own in .../local, a line
+# NAMESPACE/FLAG=VALUE each; the phone's own win.
+# $STUB_STATE/device_config.fail: the service is not there.
+# $STUB_STATE/device_config.refuse: "override" says no and, like Android 17's,
+# still ends with 0.
+echo "device_config $*" >> "$STUB_STATE/calls.log"
+d="$STUB_STATE/device_config"; mkdir -p "$d"; touch "$d/pushed" "$d/local"
+[ -f "$STUB_STATE/device_config.fail" ] && { echo "cmd: Can't find service: device_config" >&2; exit 20; }
+drop() { grep -v "^$1=" "$d/local" > "$d/local.new"; mv "$d/local.new" "$d/local"; }
+case "$1" in
+    get) v="$(grep -h "^$2/$3=" "$d/pushed" "$d/local" | tail -n 1)"
+         [ -n "$v" ] && echo "${v#*=}" || echo null ;;
+    override) [ $# = 4 ] || { echo "Bad arguments" >&2; exit 255; }
+         [ -f "$STUB_STATE/device_config.refuse" ] && { echo "Error: cannot write read-only flag"; exit 0; }
+         drop "$2/$3"; echo "$2/$3=$4" >> "$d/local" ;;
+    clear_override) [ $# = 3 ] || { echo "Bad arguments" >&2; exit 255; }; drop "$2/$3" ;;
+    list_local_overrides) cat "$d/local" ;;
+    *) echo "Invalid command: $1" >&2; exit 255 ;;
+esac

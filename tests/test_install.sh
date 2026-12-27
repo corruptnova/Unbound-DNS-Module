@@ -135,4 +135,26 @@ assert_eq "links in var/ and run/anchor not followed" "keep" "$(cat "$TMP/victim
 assert_contains "var/ emptied as the Unbound user" "dropexec clear 3003 3003 $UNBOUND_DATA/var" "$(cat "$STUB_STATE/calls.log")"
 assert_contains "run/anchor emptied as the download user" "dropexec clear 9999 9999 $UNBOUND_DATA/run/anchor" "$(cat "$STUB_STATE/calls.log")"
 
+# Android's flag for sign-in pages (login.sh) goes back to Google's value, if
+# ours is still there, once Android has started. On its own: the data
+# directory, which knew, is gone by then.
+flag=captive_portal_login/captive_portal_custom_tabs
+gone_after() { _i=0; while grep -q "^$flag=" "$STUB_STATE/device_config/local"; do [ "$_i" -lt 40 ] || return 1; sleep 0.2; _i=$((_i + 1)); done; }
+again() {
+    stage; sed -i "s|^DATA=.*|DATA=$UNBOUND_DATA|" "$MODPATH/uninstall.sh"
+    cp "$TESTS_DIR/stubs/bin/dropexec" "$MODPATH/bin/dropexec"; chmod 0755 "$MODPATH/bin/dropexec"
+    mkdir -p "$UNBOUND_DATA/var" "$STUB_STATE/device_config"
+    echo "$1" > "$UNBOUND_DATA/settings.conf"; echo "$flag=$2" > "$STUB_STATE/device_config/local"
+    UNBOUND_MODDIR="$MODPATH" PATH="$TESTS_DIR/stubs:$PATH" sh "$MODPATH/uninstall.sh"
+}
+: > "$STUB_STATE/device_config.fail"       # at boot: Android is not there yet
+( sleep 1; rm -f "$STUB_STATE/device_config.fail" ) &
+again LOGIN_TAB_OFF=1 -1
+[ -d "$UNBOUND_DATA" ] && fail "uninstall removes data dir (sign-in pages)" || pass
+gone_after && pass || fail "uninstall: sign-in pages: Google's value counts again"
+again LOGIN_TAB_OFF=1 1; sleep 1
+assert_eq "uninstall: someone else's value stays" "$flag=1" "$(cat "$STUB_STATE/device_config/local")"
+again REDIRECT=1 -1; sleep 1
+assert_eq "uninstall: so does one that is not ours" "$flag=-1" "$(cat "$STUB_STATE/device_config/local")"
+
 done_testing

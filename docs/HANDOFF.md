@@ -10,7 +10,9 @@ works; this file is about where things stand.
 - **main** has the release commit of **v1.26.3-r7** (`c31f243`), released
   2026-12-26: items 66 to 71 (PRs #52 and #53, then the r7 bump `2fa5de2` and
   the fix of item 71, which went to `main` without a PR on the owner's word).
-  Nothing is waiting for a release.
+- **Waiting for a release** (on the working branch, no PR yet): items 72 to
+  75: what the owner picked from "What is left" on 2026-12-26 ("Work on 1
+  through 3"), and a bug found on the way. None of it has been tried on their phone.
 - **PR #53 on the owner's phone** (item 70): on a real network that blocks by
   name, the name was hidden and Unbound resolved again within 8 seconds, and
   it was sent again once they were on another network. Not seen there: the
@@ -57,7 +59,7 @@ works; this file is about where things stand.
   (PRs #34, #38 to #44), `claude/doh-block` (PR #47),
   `claude/app-exemptions` (PR #48) and `claude/wifi-login` (PR #49) are fully
   merged; `claude/unbound-dns-kernelsu-module-0d5kfl` (PRs #33, #35, #45,
-  #46, #50 to #53) is merged up to r7 and holds only this file's update.
+  #46, #50 to #54) is merged up to r7 and holds what is waiting.
 - No scheduled tasks are left running.
 
 ## What was done
@@ -576,13 +578,14 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     by hand, in a virtual machine; each rule broken in turn fails it),
     `test_ctl_login.sh`, and the emulator (the login app's uid resolves a
     blocked name, and any name while Unbound is down with falling back off).
-    **Not tried on a real login page yet.** Left out: (a) IPv6 DNS servers. A
+    A real login page works on the owner's Pixel 10 (item 74), but it did
+    before the module had any of this, too. Left out: (a) IPv6 DNS servers. A
     Wi-Fi that gives those too may have the login app ask them first, and
-    Unbound answers. (b) Android 16 may open the page in the default browser
+    Unbound answers (fixed since: item 72). (b) Android 16 may open the page in the default browser
     (a custom tab; Google's flag `captive_portal_custom_tabs`, or the Wi-Fi's
     own wish): the lookups are the browser's then and go to Unbound. "Use
     classic view" in the tab's menu goes back to the login app. The
-    diagnostics show the flag. The design says what covering it would take.
+    diagnostics show the flag (kept in the login app since: item 74).
 64. **Review of items 61 and 63** (PR #50; a fresh reviewer, on real kernels;
     nothing critical). Fixed, each with a test that failed before: (a) an
     app's routing rule could outlive the redirect (a repair that failed, then
@@ -700,6 +703,53 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     of its own, seen under load only: it set failing lookups once, before the
     supervisor had taken its new count (`hides` waits for that), and looked
     for log lines a moment early.
+72. **Wi-Fi login pages with IPv6 DNS servers** (item 63, (a)). Android lists
+    a Wi-Fi's IPv6 servers first and stops at the first answer, so there the
+    login app always got Unbound's. The rule of item 65 that refuses it
+    link-local servers now covers all IPv6 ones, and Android goes on to the
+    IPv4 server. On a Wi-Fi with IPv6 servers alone the login app gets no
+    answer. A hot install may find r7's narrower rule: `approute` removes
+    it before it adds the new one, as the kernel takes the two for the same
+    (found by the test). `test_login_kernel.sh` has IPv6 on both networks now
+    (89 checks; needs IPv6: CI, or a virtual machine).
+73. **Exceptions from rebind protection** in Settings (`REBIND_ALLOW`): at
+    most 20 domains, a `private-domain` line each. Changing them empties the
+    cache: without that, real Unbound went on answering a domain's local
+    address after it was taken away.
+    The first CI run of 72 and 73 failed on both emulators, each time in the
+    test: (a) its new check of 72 asked `ip route get` for a port, which
+    Android's `ip` does not know; (b) "a notification, though hiding helped"
+    found the one of the stage before, which cuts port 853 for longer or
+    shorter; (c) "DNS after disable": `... | grep -q` under `pipefail`. The
+    runners have Ubuntu 26.04 now, whose `tr` (Rust) passes on each piece at
+    once: output that came in two made the check fail (78 of 80 in a trial
+    with that `tr`, none with the old one). `smoke.sh` uses `has` instead,
+    which reads all of it.
+74. **Sign-in pages stay in Android's login app** (item 63, (b); the owner
+    chose A of `2026-12-26-login-page-in-browser-design.md`). Android's own
+    flag for opening them in the browser, at -1 as the phone's own value,
+    while DNS is redirected; see "Wi-Fi login pages" in `docs/DEVELOPMENT.md`.
+    No switch. Android can say yes and not do it, so it is read back; what
+    Android does not answer is asked again, with the note that it is ours
+    kept meanwhile. `test_ctl_logintab.sh`, and the emulator, with Google's
+    value at 1: -1 on Android 17, left alone on 14, and 1 again once the
+    module is disabled. On Android 17 the emulator also gets a Wi-Fi with a
+    pretend sign-in page: without the module Chrome opens it, with it the
+    login app does, and shows it (run 51953033971). The login app in that
+    image, taken apart, reads -1 as "never the browser". The test sends what
+    a tap on the notification sends: taps had opened nothing with the module
+    on, twice, for a reason not found. On the owner's Pixel 10 (2026-12-27,
+    a build of this branch) the notification opens the login app, the page
+    loads and the sign-in works. It always did there, with Google's flag at 0
+    on 2026-12-22: so nothing is broken, but **a phone or Wi-Fi that would
+    open the browser has not been seen.**
+75. **A wake could be lost** (seen once, in the emulator on Android 14: a
+    hotspot's rules came with the next poll, 30 s later). The supervisor ended
+    its new sleep with SIGTERM when a wake had come since its last look, but
+    just after the fork the child still has the supervisor's own traps, and
+    the signal is lost: 591 of 600 in a trial with busybox. SIGKILL (`nap` in
+    `daemon.sh`, `wake_daemon`): none of 1900. In the releases since r4, at
+    least.
 
 ## What is left
 ### Decided by the owner
@@ -1013,12 +1063,6 @@ rest of this list was done in item 54.
 ### Ideas suggested earlier, not started
 
 From the session's suggestion lists; none is in the code yet:
-- Rebinding protection: a `private-domain` exceptions field in Settings.
-  (The missing `127.0.0.0/8`, `0.0.0.0/8`, `::1/128` and `::/128` were
-  added after r3; until such a field exists, a name that must answer with
-  one of them, such as a developer's `localtest.me`, needs a
-  `private-domain` line in `custom.conf`.)
-- Later: one-tap suggested lists.
 - Blocklist merging already removes duplicates across lists and
   subdomains covered by a blocked parent. Per-list "adds N unique domains"
   was offered and declined.

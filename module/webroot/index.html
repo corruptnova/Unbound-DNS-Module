@@ -280,6 +280,9 @@
             <span class="switch"><input type="checkbox" name="QNAME_MIN"><span></span></span></label>
             <label class="toggle"><span class="grow">DNS-rebinding protection<span class="sub"><span class="short">Drops private addresses in answers from the internet.</span><span class="long" hidden>Drops private and local addresses (such as 127.0.0.1) in public answers. Can break services that use them on purpose.</span></span></span>
             <span class="switch"><input type="checkbox" name="REBIND_PROTECT"><span></span></span></label>
+            <label class="field pad" id="rebind-allow" hidden>Domains that may point to local addresses
+              <textarea name="REBIND_ALLOW" rows="3" spellcheck="false" autocapitalize="off" placeholder="nas.example.com"></textarea>
+              <span class="sub">One per line, subdomains included. Local names such as printer.lan always may.</span></label>
           </div>
         </section>
     </section>

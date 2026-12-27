@@ -571,4 +571,18 @@ assert_contains "status reports missing bypass" '"nat64_bypass_v6":"unsupported"
 ctl stop >/dev/null
 rm -f "$STUB_STATE/iptables.nostring" "$STUB_STATE/ip6tables.nostring"
 
+# --- a wake just as the supervisor goes to sleep ------------------------------------------
+# Its child has the supervisor's own traps for a moment, and a SIGTERM then is
+# lost: the sleep went on to its end, and the wake waited for that (30 s).
+cat > "$TMP/nap.sh" <<'X'
+. "$MOD/lib/common.sh"; . "$MOD/lib/daemon.sh"
+trap '' USR1; trap 'exit 3' TERM INT
+for _n in 1 2 3 4 5; do true > "$RUN/wake"; nap 4; done
+[ ! -e "$RUN/daemon.sleep" ] && echo woken
+X
+_t0="$(date +%s)"
+assert_eq "wake while falling asleep: runs through" woken "$(MOD="$MOD" sh "$TMP/nap.sh" 2>/dev/null)"
+[ $(( $(date +%s) - _t0 )) -lt 4 ] && pass || fail "wake while falling asleep: not lost (five sleeps of 4 s took $(( $(date +%s) - _t0 )) s)"
+rm -f "$D/run/wake"
+
 done_testing

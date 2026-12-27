@@ -70,7 +70,7 @@ setting_get() { setting_var "$@"; printf '%s' "$_sv"; }
 # must not stop over one. Nothing else takes this lock, so no lock order.
 setting_set() {
     case "$1" in *[!A-Z0-9_]*|'') die "bad setting key" ;; esac
-    case "$2" in *[!A-Za-z0-9._:/@+-]*) die "bad setting value" ;; esac
+    case "$2" in *[!A-Za-z0-9._:/@,+-]*) die "bad setting value" ;; esac
     _ssl=0; lock_wait settings 10 && _ssl=1
     _tmp="$SETTINGS.tmp.$$"
     { [ -f "$SETTINGS" ] && grep -v "^$1=" "$SETTINGS"; [ -n "$2" ] && printf '%s=%s\n' "$1" "$2"; } > "$_tmp"
@@ -193,13 +193,14 @@ child_of() {
 }
 
 # wake_daemon: ask the supervisor to look at everything now. The "wake" file
-# makes it start another pass, and its sleep, if it is in one, is cut short.
+# makes it start another pass, and its sleep, if it is in one, is cut short
+# (SIGKILL: see nap in daemon.sh).
 # No signal: see "supervisor" in daemon.sh. Returns 1 if none runs.
 wake_daemon() {
     daemon_running || return 1
     true > "$RUN/wake"
     _wk="$(cat "$RUN/daemon.sleep" 2>/dev/null)"
-    child_of "$_wk" "$(cat "$RUN/daemon.pid" 2>/dev/null)" && kill "$_wk" 2>/dev/null
+    child_of "$_wk" "$(cat "$RUN/daemon.pid" 2>/dev/null)" && kill -9 "$_wk" 2>/dev/null
     return 0
 }
 

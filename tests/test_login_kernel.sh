@@ -3,7 +3,9 @@
 # iptables and approute, and a phone on two networks, a Wi-Fi to sign in to
 # and mobile data, each with a DNS server of its own, chosen by the socket's
 # mark as Android's netd does it. Three real Unbounds give the same name
-# another address each, so an answer says who was asked.
+# another address each, so an answer says who was asked. With IPv6 (not in every
+# container; CI has it), each network has a server there too, as most Wi-Fis do
+# that have IPv6 at all.
 . "${TESTS_DIR:-$(dirname "$0")}/lib.sh"
 
 # By path: busybox in standalone mode puts its own ip and unshare first.
@@ -43,6 +45,12 @@ fail_context() {
 # shellcheck disable=SC2086  # a pid per word
 trap 'kill $pids 2>/dev/null; wait; rm -rf "$TMP"' EXIT
 
+V6=0; [ -e /proc/net/if_inet6 ] && V6=1
+if [ "$V6" = 0 ]; then
+    [ "${CI:-}" != true ] || fail "login, real kernel: no IPv6 here"
+    echo "note: test_login_kernel.sh: no IPv6 here; its IPv6 part is left out"
+fi
+
 # --- a phone on a Wi-Fi and on mobile data ---------------------------------------
 # net NAME DEV PREFIX TABLE: a network of its own at the other end of DEV.
 net() {
@@ -56,6 +64,11 @@ net() {
         && "$NSENTER" -t "$_np" -n "$IP" link set "far-$2" up \
         && "$IP" route add default via "$3.1" dev "$2" table "$4" || fail "login, real kernel: setup: $1"
 }
+# net6 DEV PREFIX TABLE PID: IPv6 on it, too.
+net6() {
+    "$IP" -6 addr add "$2::2/64" dev "$1" nodad && "$NSENTER" -t "$4" -n "$IP" -6 addr add "$2::1/64" dev "far-$1" nodad \
+        && "$IP" -6 route add default via "$2::1" dev "$1" table "$3" || fail "login, real kernel: setup: IPv6 on $1"
+}
 "$IP" link set lo up
 net Wi-Fi wlan0 10.9.0 1031; wifi=$_np
 net "mobile data" rmnet0 10.8.0 1032; cell=$_np
@@ -65,13 +78,21 @@ net "mobile data" rmnet0 10.8.0 1032; cell=$_np
 "$IP" rule add pref 16001 fwmark 101/0xffff table 1032
 "$IP" rule add pref 31000 fwmark 0/0xffff table 1032
 "$IP" rule del pref 32766
+if [ "$V6" = 1 ]; then
+    net6 wlan0 2001:db8:9 1031 "$wifi"; net6 rmnet0 2001:db8:8 1032 "$cell"
+    "$IP" -6 rule add pref 16000 fwmark 100/0xffff table 1031
+    "$IP" -6 rule add pref 16001 fwmark 101/0xffff table 1032
+    "$IP" -6 rule add pref 31000 fwmark 0/0xffff table 1032
+fi
+ON_WIFI6="2001:db8:9::1 page.example mark=0x30064"; ON_CELL6="2001:db8:8::1 page.example mark=0x30065"
 ON_WIFI="10.9.0.1 page.example mark=0x30064"; ON_CELL="10.8.0.1 page.example mark=0x30065"
 
-# server NAME INTERFACE ANSWER [PID]: an Unbound (in PID's network).
+# server NAME INTERFACE ANSWER [PID [INTERFACE6]]: an Unbound (in PID's network).
 server() {
     cat > "$TMP/$1.conf" <<X
 server:
     interface: $2
+    ${5:+interface: $5}
     directory: "$TMP/w"
     chroot: ""
     username: ""
@@ -80,20 +101,24 @@ server:
     do-daemonize: no
     log-queries: yes
     access-control: 0.0.0.0/0 allow
+    access-control: ::/0 allow
     local-data: "page.example. A $3"
 X
     ${4:+"$NSENTER" -t "$4" -n} "$TMP/unbound" -c "$TMP/$1.conf" > "$TMP/$1.log" 2>&1 & pids="$pids $!"
 }
 WIFI=192.0.2.1; CELL=192.0.2.2; OURS=192.0.2.3
-server wifi 10.9.0.1@53 $WIFI "$wifi"
-server cell 10.8.0.1@53 $CELL "$cell"
-server ours "127.0.0.1@$UB_PORT" $OURS; ub=$!
+if [ "$V6" = 1 ]; then w6=2001:db8:9::1@53; c6=2001:db8:8::1@53; o6="::1@$UB_PORT"; else w6=""; c6=""; o6=""; fi
+server wifi 10.9.0.1@53 $WIFI "$wifi" $w6
+server cell 10.8.0.1@53 $CELL "$cell" $c6
+server ours "127.0.0.1@$UB_PORT" $OURS "" $o6; ub=$!
 
 # ask UID HOW...: who answers.
 ask() { python3 "$TESTS_DIR/stubs/dns_ask.py" "$@"; }
 LOGIN=10099; LOGIN2=1010099; OTHER=10200
 _n=0; until [ "$(ask 0 $ON_WIFI) $(ask 0 $ON_CELL)" = "$WIFI $CELL" ]; do _n=$((_n + 1)); [ "$_n" -lt 20 ] || break; sleep 0.25; done
 [ "$_n" -lt 20 ] && pass || fail "login, real kernel: setup: both networks' servers answer"
+[ "$V6" = 0 ] || assert_eq "login, real kernel: setup: over IPv6 too" "$WIFI $CELL" "$(ask 0 $ON_WIFI6) $(ask 0 $ON_CELL6)"
+[ "$V6" = 0 ] || rules60="$("$IP" -6 rule show)"
 
 # --- approute: the login rules beside the apps' ------------------------------------
 rules0="$("$IP" rule show)"; local0="$("$IP" route show table local)"
@@ -109,6 +134,21 @@ assert_eq "approute: the apps' gone, the login app's left" "/$LOGIN $LOGIN2" "$(
 assert_eq "approute: none: no rule left" "$rules0" "$("$IP" rule show)"
 assert_eq "approute: none: the address is gone" "$local0" "$("$IP" route show table local)"
 assert_eq "approute: none: the table is empty" "" "$("$IP" route show table 533754 2>/dev/null)"
+
+# Up to r7, the login app's IPv6 rule was for link-local servers only. A hot
+# install over that one may find it: replaced, or taken away, like any of ours.
+if [ "$V6" = 1 ]; then
+    sed 's/"::", 0 }/"fe80::", 10 }/' "$REPO_DIR/src/approute.c" > "$TMP/r7.c"
+    "$CC" -O2 -o "$TMP/r7" "$TMP/r7.c" || fail "login, real kernel: setup: r7's approute builds"
+    ours6() { "$IP" -6 rule show | grep -c '^5336:'; }
+    "$TMP/r7" set login6 $LOGIN
+    assert_contains "approute: r7's rule is another one (the test works)" fe80::/10 "$("$IP" -6 rule show pref 5336)"
+    "$AR" set login6 $LOGIN
+    assert_eq "approute: r7's rule is replaced" "1 $LOGIN" "$(ours6) $("$AR" list login6)"
+    assert_not_contains "approute: by one for every server" fe80 "$("$IP" -6 rule show pref 5336)"
+    "$AR" set login6; "$TMP/r7" set login6 $LOGIN; "$AR" set login6
+    assert_eq "approute: r7's rule goes with ours" "$rules60" "$("$IP" -6 rule show)"
+fi
 
 # --- no login app on the phone: nothing of it ---------------------------------------
 redirect_apply && pass || fail "redirect up"
@@ -131,6 +171,22 @@ for how in "" tcp own "own tcp" unconnected; do
         assert_eq "${how:-udp}: and on mobile data" $OURS "$(ask $OTHER $ON_CELL $how)"
     }
 done
+# Its IPv6 lookups cannot be sent past Unbound that way. Android asks a Wi-Fi's
+# IPv6 servers first, and the next one only where that fails: they have to, at
+# once, or Unbound answers for the Wi-Fi.
+if [ "$V6" = 1 ]; then
+    for how in "" tcp own "own tcp" unconnected; do
+        # shellcheck disable=SC2086
+        {
+            assert_contains "IPv6 ${how:-udp}: fails at once for the login app on Wi-Fi" unreachable "$(ask $LOGIN $ON_WIFI6 $how)"
+            assert_contains "IPv6 ${how:-udp}: and on mobile data" unreachable "$(ask $LOGIN $ON_CELL6 $how)"
+            assert_eq "IPv6 ${how:-udp}: another app is answered by Unbound" $OURS "$(ask $OTHER $ON_WIFI6 $how)"
+        }
+    done
+    assert_contains "IPv6: the second user's copy too" unreachable "$(ask $LOGIN2 $ON_WIFI6)"
+    assert_eq "IPv6: Android's network check is left on Unbound" $OURS "$(ask 1073 $ON_WIFI6)"
+    assert_not_contains "IPv6: only its lookups fail" unreachable "$("$IP" -6 route get 2001:db8:9::1 ipproto tcp dport 443 uid $LOGIN mark 0x30064 2>&1)"
+fi
 # Marked, a lookup is routed again. Our rule must not take that second look
 # too, or it stays on the phone: it does not match what has the bit, whatever
 # else of the socket (uid, port) a kernel puts into that look.
@@ -178,12 +234,24 @@ kill "$ub"; wait "$ub" 2>/dev/null
 assert_eq "Unbound down: the login app still asks the Wi-Fi's server" $WIFI "$(ask $LOGIN $ON_WIFI)"
 assert_contains "Unbound down: another app gets nothing" ERR "$(ask $OTHER $ON_WIFI)"
 
+# --- IPv6 DNS not redirected (no IPv6 NAT): the Wi-Fi's own server is reached --------------
+if [ "$V6" = 1 ]; then
+    _chains_del ip6tables; echo unsupported > "$RUN/redirect.v6"; login_sync
+    assert_eq "no IPv6 NAT: the login app asks the Wi-Fi's IPv6 server" $WIFI "$(ask $LOGIN $ON_WIFI6)"
+    redirect_apply
+    assert_contains "IPv6 redirected again: fails at once again" unreachable "$(ask $LOGIN $ON_WIFI6)"
+fi
+
 # --- the redirect off: nothing of ours left ------------------------------------------------
 redirect_remove
 assert_eq "off: the routing rules" "$rules0" "$("$IP" rule show)"
 assert_eq "off: the address" "$local0" "$("$IP" route show table local)"
 assert_eq "off: the nat table" "$nat0" "$("$IPT" -t nat -S)"
 assert_eq "off: the mangle table" "$mangle0" "$("$IPT" -t mangle -S)"
+if [ "$V6" = 1 ]; then
+    assert_eq "off: the IPv6 routing rules" "$rules60" "$("$IP" -6 rule show)"
+    assert_eq "off: over IPv6 too" "$WIFI $WIFI" "$(ask $LOGIN $ON_WIFI6) $(ask $OTHER $ON_WIFI6)"
+fi
 assert_eq "off: every app asks the network" "$WIFI $WIFI" "$(ask $LOGIN $ON_WIFI) $(ask $OTHER $ON_WIFI)"
 
 done_testing

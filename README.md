@@ -36,8 +36,8 @@ release is published whenever Unbound or one of its libraries updates.
   blocked. Its lookups still go through Unbound, encrypted if you chose that.
 - **Wi-Fi login pages** ("Sign in to network"): Android's login app, and only
   it, asks that Wi-Fi's own DNS server (Android 11 and kernel 4.17 or later).
-  Some phones with Android 16 open the page in the browser instead: if it
-  doesn't load there, choose "Use classic view" in its menu.
+  Newer Android versions can open the page in the browser instead, where it
+  may not load: on Android 15 and later, the module keeps it in the login app.
 - **IPv6-only carriers** keep working. (On a kernel that can't redirect IPv6
   DNS, with falling back to the network's DNS off, DNS fails instead.)
 
@@ -86,7 +86,8 @@ need a WebUI host app such as KsuWebUI or MMRL.
   - **Privacy and security:** validate DNSSEC (on), log failures but don't
     block, update or reset the trust anchor; query-name minimisation;
     DNS-rebinding protection (no private or local addresses, such as
-    127.0.0.1, in answers from the internet).
+    127.0.0.1, in answers from the internet), with exceptions for domains
+    that should have them, such as your own NAS's.
   - **Networks:** use IPv6 to reach DNS servers; ask the network for local
     names; fall back to the network's DNS (off: DNS fails on such Wi-Fi
     until Unbound can resolve, and also while Unbound is not running).

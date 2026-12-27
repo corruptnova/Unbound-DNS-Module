@@ -26,7 +26,7 @@ mkdir -p "$TMP/elsewhere"; ln -s "$TMP/elsewhere" "$DL"
 assert_fails "save: Download is a link: refused" ctl backup-save
 rm -f "$DL"; mkdir "$DL"
 
-ctl settings-apply RESOLVER=custom "FORWARDERS=$F1,9.9.9.11@853#dns11.quad9.net" CACHE_MIN_TTL=300 HIDE_SNI=1 HOTSPOT=0 >/dev/null
+ctl settings-apply RESOLVER=custom "FORWARDERS=$F1,9.9.9.11@853#dns11.quad9.net" CACHE_MIN_TTL=300 HIDE_SNI=1 HOTSPOT=0 REBIND_ALLOW=nas.example.com,plex.direct >/dev/null
 ctl set refresh_hours 48
 : > "$L/sources.list"; rm -f "$L/local"/*
 ctl list-add https://lists.example.org/one.txt "List one" >/dev/null
@@ -39,7 +39,8 @@ printf '0.0.0.0 local.example.org\n' > "$L/local/my list.txt"
 printf 'x\n' > "$L/local/.hidden"; printf 'odd.example.org\n' > "$L/local/odd;name"
 cp -R "$L/local" "$TMP/local.keep"; cp "$D/custom.conf" "$TMP/custom.keep"; cp "$L/sources.list" "$TMP/sources.keep"
 ctl redirect off >/dev/null
-printf 'PRIVATE_DNS_SAVED=hostname\n' >> "$D/settings.conf"
+: > "$STUB_STATE/device_config.fail"      # else the supervisor sees to LOGIN_TAB_OFF
+printf 'PRIVATE_DNS_SAVED=hostname\nLOGIN_TAB_OFF=1\n' >> "$D/settings.conf"
 
 _m="$(calls_mark)"
 out="$(ctl backup-save)"
@@ -52,10 +53,10 @@ assert_contains "save: a local list with an odd name is named" '"skipped":["odd;
 assert_eq "save: ends with [end]" "[end]" "$(tail -n 1 "$B" 2>/dev/null)"
 assert_contains "save: which file this is, for a person" "Settings, Backup" "$(head -n 3 "$B" 2>/dev/null)"
 _s="$(section settings "$B")"
-for _l in RESOLVER=custom CACHE_MIN_TTL=300 HIDE_SNI=1 REFRESH_HOURS=48 DNSSEC=1 LOG_BLOCKED=0 HOTSPOT=0; do
+for _l in RESOLVER=custom CACHE_MIN_TTL=300 HIDE_SNI=1 REFRESH_HOURS=48 DNSSEC=1 LOG_BLOCKED=0 HOTSPOT=0 REBIND_ALLOW=nas.example.com,plex.direct; do
     printf '%s\n' "$_s" | grep -qx "$_l" && pass || fail "save: settings: $_l"
 done
-grep -qE 'REDIRECT=|PRIVATE_DNS|LAST_UPDATE' "$B" && fail "save: no state of this phone" || pass
+grep -qE 'REDIRECT=|PRIVATE_DNS|LAST_UPDATE|LOGIN_TAB' "$B" && fail "save: no state of this phone" || pass
 assert_eq "save: servers" "$F1
 9.9.9.11@853#dns11.quad9.net" "$(section servers "$B")"
 assert_eq "save: lists" "1${TAB:=$(printf '\t')}List one${TAB}https://lists.example.org/one.txt
@@ -126,7 +127,7 @@ assert_eq "shown: its checksum" "$(sha256sum < "$B" | cut -d' ' -f1)" "$ID"
 UNBOUND_MAINT=600 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 eval 'ctl status | grep -q "\"running\":true"' || fail "restore: setup: running"
 other_choices() {
-    ctl settings-apply RESOLVER=quad9 "FORWARDERS=1.1.1.1#one.one.one.one" CACHE_MIN_TTL=0 HIDE_SNI=0 THREADS=2 BLOCK_ANSWER=null >/dev/null
+    ctl settings-apply RESOLVER=quad9 "FORWARDERS=1.1.1.1#one.one.one.one" CACHE_MIN_TTL=0 HIDE_SNI=0 THREADS=2 BLOCK_ANSWER=null REBIND_ALLOW= >/dev/null
     ctl set refresh_hours 6
     printf 'aaaaaaaaaaaa\t1\tOld\thttps://old.example.org/old.txt\n' > "$L/sources.list"
     printf 'B old.example.org\n' > "$L/cache/aaaaaaaaaaaa.parsed"; echo status=ok > "$L/cache/aaaaaaaaaaaa.meta"
@@ -139,7 +140,7 @@ other_choices() {
 other_choices
 # state: everything a restore changes, for comparing.
 state() {
-    grep -vE '^(LAST_|REDIRECT|PRIVATE)' "$D/settings.conf" | LC_ALL=C sort
+    grep -vE '^(LAST_|REDIRECT|PRIVATE|LOGIN_TAB)' "$D/settings.conf" | LC_ALL=C sort
     cat "$D/forwarders.list" "$L/sources.list" "$L/allow.list" "$L/block.list" "$L/apps.list" "$D/custom.conf"
     for _f in "$L/local"/*; do echo "== ${_f##*/}"; cat "$_f"; done
     cat "$D/blocklist.conf"
@@ -158,9 +159,10 @@ rm -f "$STUB_STATE/curl.hold"
 assert_eq "restore: settings, only what is not a default" "CACHE_MIN_TTL=300
 HIDE_SNI=1
 HOTSPOT=0
+REBIND_ALLOW=nas.example.com,plex.direct
 REFRESH_HOURS=48
-RESOLVER=custom" "$(grep -vE '^(LAST_|REDIRECT|PRIVATE)' "$D/settings.conf" | LC_ALL=C sort)"
-grep -qx REDIRECT=0 "$D/settings.conf" && grep -qx PRIVATE_DNS_SAVED=hostname "$D/settings.conf" && pass || fail "restore: this phone's state stays: $(cat "$D/settings.conf")"
+RESOLVER=custom" "$(grep -vE '^(LAST_|REDIRECT|PRIVATE|LOGIN_TAB)' "$D/settings.conf" | LC_ALL=C sort)"
+grep -qx REDIRECT=0 "$D/settings.conf" && grep -qx PRIVATE_DNS_SAVED=hostname "$D/settings.conf" && grep -qx LOGIN_TAB_OFF=1 "$D/settings.conf" && pass || fail "restore: this phone's state stays: $(cat "$D/settings.conf")"
 assert_eq "restore: servers" "$F1
 9.9.9.11@853#dns11.quad9.net" "$(cat "$D/forwarders.list")"
 assert_contains "restore: options.conf follows" "abc123.dns.nextdns.io" "$(cat "$D/options.conf")"
@@ -198,7 +200,7 @@ ctl stop >/dev/null; wait_for 10 daemon_gone
 {
     printf '\357\273\277# edited by hand on a PC\r\n\r\n'
     printf 'unbound-dns-backup 1\r\nsaved=1798040000\r\nmodule=v9"x\r\n'
-    printf '[settings]\r\nRESOLVER=quad9\r\nCACHE_SIZE=huge\r\nNEW_THING=1\r\nREDIRECT=0\r\nLAST_UPDATE=5\r\nTHREADS=2\r\nREFRESH_HOURS=999\r\nCACHE_MIN_TTL=3000\r\nCACHE_MAX_TTL=600\r\n$(reboot)\r\n'
+    printf '[settings]\r\nRESOLVER=quad9\r\nCACHE_SIZE=huge\r\nNEW_THING=1\r\nREDIRECT=0\r\nLAST_UPDATE=5\r\nTHREADS=2\r\nREFRESH_HOURS=999\r\nCACHE_MIN_TTL=3000\r\nCACHE_MAX_TTL=600\r\nREBIND_ALLOW=a".example.com\r\n$(reboot)\r\n'
     printf '[servers]\r\n9.9.9.9#dns.quad9.net\r\nnot a server\r\n1.1.1.1"\\n#x\r\n'
     printf '[lists]\r\n1\tFine\thttps://lists.example.org/one.txt\r\n1\tFine again\thttps://lists.example.org/one.txt\r\n1\tPlain\thttp://lists.example.org/x.txt\r\n5\tBad\thttps://lists.example.org/y.txt\r\n1\tQuo"te\thttps://lists.example.org/z.txt\r\n'
     printf '[allow]\r\nGood.Example.com\r\n*.sub.example.org\r\nno good\r\n||abp.example.com^\r\n[block]\r\n"; reboot\r\nbad.example.com\r\nbad.example.com\r\n'
@@ -211,12 +213,12 @@ assert_json "edited: json" "$out"
 for _l in '"resolver_label":"Quad9 (encrypted)"' '"servers":["9.9.9.9#dns.quad9.net"]' '"lists":["Fine"]' '"allow":2' '"block":1' '"apps":1' \
         '"custom":false' '"local":["fine"]' '"saved":1798040000' '"module":""' \
         'CACHE_SIZE' 'NEW_THING' 'REFRESH_HOURS' '2 servers' '3 lists' '2 entries of the allowlist' '1 entry of your blocklist' '1 app' \
-        'chroot' 'local list' 'from the future' 'CACHE_MIN_TTL'; do
+        'chroot' 'local list' 'from the future' 'CACHE_MIN_TTL' 'REBIND_ALLOW'; do
     assert_contains "edited: $_l" "$_l" "$out"
 done
 assert_eq "edited: restored; used at the next start" '{"ok":true,"applied":false}' "$(ctl backup-restore unbound-dns-backup-edited.txt)"
 assert_eq "edited: settings" "RESOLVER=quad9
-THREADS=2" "$(grep -vE '^(LAST_|REDIRECT|PRIVATE)' "$D/settings.conf" | LC_ALL=C sort)"
+THREADS=2" "$(grep -vE '^(LAST_|REDIRECT|PRIVATE|LOGIN_TAB)' "$D/settings.conf" | LC_ALL=C sort)"
 grep -qx LAST_UPDATE=5 "$D/settings.conf" && fail "edited: LAST_UPDATE from the file" || pass
 assert_eq "edited: allowlist" "good.example.com sub.example.org " "$(tr '\n' ' ' < "$L/allow.list")"
 assert_eq "edited: apps" com.bank.app "$(cat "$L/apps.list")"

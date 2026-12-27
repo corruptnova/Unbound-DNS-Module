@@ -30,7 +30,8 @@ lookups end at Unbound:
   mobile data. The catch: without mobile data and with falling back off, the
   sign-in prompt may not appear unless the check's answer is in the cache.
 - IPv4 DNS servers only. IPv6 would need an address on the phone that apps
-  can see, and IPv6 NAT.
+  can see, and IPv6 NAT. (Since 2026-12-26 the login app's IPv6 lookups fail
+  at once, so that Android asks the IPv4 server where there is one.)
 - Android 11 and Linux 4.17 or later, as `approute`; before, as today.
 - **The page in the browser.** On Android 16 the login app may open the page
   as a custom tab of the default browser, on the Wi-Fi's network
@@ -41,7 +42,8 @@ lookups end at Unbound:
   (QPR2) opens the page in the login app. Found while building this. To cover
   it, the browser's uid would need the same rules, but only for the network
   that wants a sign-in, so the module would have to know at once which one
-  that is.
+  that is. (Since then the page is kept in the login app:
+  `2026-12-26-login-page-in-browser-design.md`.)
 - **Android's DNS cache** is one per network, for all apps. What the Wi-Fi's
   server told the login app, other apps on that Wi-Fi get from there until it
   runs out, as on a phone without the module.
