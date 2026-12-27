@@ -86,8 +86,8 @@ ctl stop >/dev/null; wait_for 10 daemon_gone; rm -f "$STUB_STATE/ip6tables.nonat
 : > "$STUB_STATE/iptables.nomangle"; log_mark="$(wc -l < "$D/log/module.log")"
 UNBOUND_MAINT=2 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present && wait_for 10 new_log_has 'login app.s lookups cannot be told apart here' && pass || fail "login: no mangle table: redirect up, and logged"
-sleep 5
-nothing && pass || fail "login: no mangle table: nothing left: $(show)"
+sleep 5     # a few maintenance passes: each tries again, and clears what it made
+wait_for 3 nothing && pass || fail "login: no mangle table: nothing left: $(show)"
 assert_eq "login: no mangle table: logged once" 1 "$(tail -n "+$((log_mark + 1))" "$D/log/module.log" | grep -c 'login app.s lookups')"
 ctl stop >/dev/null; wait_for 10 daemon_gone; rm -f "$STUB_STATE/iptables.nomangle"
 
