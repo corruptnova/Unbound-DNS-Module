@@ -443,17 +443,17 @@ redirect_repair() {
 # redirect_v6_sync [retry]: without IPv6 NAT, make the IPv6 DNS handling
 # match NETWORK_FALLBACK now: rejected when off, left alone when on. A reject
 # that could not be built is tried again only with "retry" (maintenance
-# passes). Builtins only when there is nothing to change (it overwrites $_sv).
-# shellcheck disable=SC2154  # _sv is set by setting_var (common.sh)
+# passes). Builtins only when there is nothing to change (it overwrites $setting_value).
+# shellcheck disable=SC2154  # setting_value is set by setting_var (common.sh)
 redirect_v6_sync() {
     if _v6_is unsupported; then
         setting_var NETWORK_FALLBACK 1
-        [ "$_sv" = 0 ] || return 0
+        [ "$setting_value" = 0 ] || return 0
         [ ! -f "$RUN/v6.failed" ] || [ "${1:-}" = retry ] || return 0
         _v6_none
     elif _v6_is blocked; then
         setting_var NETWORK_FALLBACK 1
-        [ "$_sv" = 0 ] || _v6_none
+        [ "$setting_value" = 0 ] || _v6_none
     fi
     return 0
 }

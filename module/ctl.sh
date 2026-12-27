@@ -156,8 +156,8 @@ status_json() {
     # Lookups blocked since recording started or was cleared (the Blocked
     # lookups page), from the record's first line, as last folded.
     setting_var LOG_BLOCKED 0
-    # shellcheck disable=SC2154  # _sv is set by setting_var (common.sh)
-    _blr="$_sv"; _bls=0; _blt=0
+    # shellcheck disable=SC2154  # setting_value is set by setting_var (common.sh)
+    _blr="$setting_value"; _bls=0; _blt=0
     [ -f "$BLOCKED_FILE" ] && IFS="$TAB" read -r _blh _bls _blt _blq < "$BLOCKED_FILE"
     printf '"blocked_recording":%s,"blocked_lookups":%s,"blocked_since":%s,' \
         "$(json_bool "$_blr")" "$(json_num "$_blt")" "$(json_num "$_bls")"
@@ -328,7 +328,7 @@ apply_with_rollback() {
     # save them again.
     _rebind_on=""
     if [ "$(opt REBIND_PROTECT)" = 1 ] && [ "$_oldrebind" != "1 $(opt REBIND_ALLOW)" ]; then
-        _rebind_on=1; cache_forget; _cache_nosave=1
+        _rebind_on=1; cache_forget; cache_nosave=1
     fi
     if ! daemon_running; then
         rm -rf "$RUN/backup"

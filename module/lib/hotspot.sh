@@ -33,8 +33,8 @@ SYSNET="${UNBOUND_SYSNET:-/proc/sys/net}"
 # hotspot_on: the setting. Builtins only.
 hotspot_on() {
     setting_var HOTSPOT 1
-    # shellcheck disable=SC2154  # _sv is set by setting_var (common.sh)
-    [ "$_sv" = 1 ]
+    # shellcheck disable=SC2154  # setting_value is set by setting_var (common.sh)
+    [ "$setting_value" = 1 ]
 }
 
 # hotspot_flipped: the redirect in place was built with the other setting.

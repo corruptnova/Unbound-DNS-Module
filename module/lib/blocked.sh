@@ -17,7 +17,7 @@ blocked_mark_end() {
 # shellcheck disable=SC2154  # _ub*: ublog_state, whole_lines (common.sh)
 _blocked_mark() {
     ublog_state "$BLOCKED_POS"
-    ublog_setpos "$BLOCKED_POS" "$_ubs"
+    ublog_setpos "$BLOCKED_POS" "$log_size"
 }
 
 # blocked_fold: the new complete lines of unbound.log into the tally. Does
@@ -25,11 +25,11 @@ _blocked_mark() {
 # has not changed (no lock taken then). Always returns 0.
 blocked_fold() {
     setting_var LOG_BLOCKED 0
-    # shellcheck disable=SC2154  # _sv is set by setting_var (common.sh)
-    [ "$_sv" = 1 ] && [ -f "$UBLOG" ] || return 0
+    # shellcheck disable=SC2154  # setting_value is set by setting_var (common.sh)
+    [ "$setting_value" = 1 ] && [ -f "$UBLOG" ] || return 0
     ublog_state "$BLOCKED_POS"
     # shellcheck disable=SC2154
-    [ "$_ubs" -ne "$_ubr" ] || return 0
+    [ "$log_size" -ne "$log_read_to" ] || return 0
     lock_wait blocked 10 || return 0
     _blocked_fold
     unlock blocked
@@ -41,51 +41,54 @@ blocked_fold() {
 # counted is exactly what the position covers. A last line still being
 # written waits for the next fold.
 _blocked_fold() {
+    local new_lines
     setting_var LOG_BLOCKED 0
-    # shellcheck disable=SC2154  # _sv is set by setting_var (common.sh)
-    [ "$_sv" = 1 ] && [ -f "$UBLOG" ] || return 0
+    # shellcheck disable=SC2154  # setting_value is set by setting_var (common.sh)
+    [ "$setting_value" = 1 ] && [ -f "$UBLOG" ] || return 0
     ublog_state "$BLOCKED_POS"
     # shellcheck disable=SC2154
-    [ "$_ubs" -ge "$_ubr" ] || ublog_setpos "$BLOCKED_POS" 0
+    [ "$log_size" -ge "$log_read_to" ] || ublog_setpos "$BLOCKED_POS" 0
     # shellcheck disable=SC2154
-    [ "$_ubs" -gt "$_ubp" ] || return 0
-    _bfi="$BLOCKED_FILE.tmp.$$.in"
-    ublog_new "$_bfi"
+    [ "$log_size" -gt "$log_from" ] || return 0
+    new_lines="$BLOCKED_FILE.tmp.$$.in"
+    ublog_new "$new_lines"
     # shellcheck disable=SC2154
-    _blocked_count "$_bfi" && [ "$_ubw" -gt 0 ] && ublog_setpos "$BLOCKED_POS" "$((_ubp + _ubw))"
-    rm -f "$_bfi"
+    _blocked_count "$new_lines" && [ "$whole_bytes" -gt 0 ] && ublog_setpos "$BLOCKED_POS" "$((log_from + whole_bytes))"
+    rm -f "$new_lines"
     return 0
 }
 
 # _blocked_count FILE: FILE's complete lines (up to its last newline) into
-# the tally, for a caller that holds the blocked lock; $_ubw: how many bytes
+# the tally, for a caller that holds the blocked lock; $whole_bytes: how many bytes
 # those are. Returns 1, having counted nothing, when the new tally could not
 # be written.
 _blocked_count() {
+    local new_tally header
     whole_lines "$1"
-    [ "$_ubw" -gt 0 ] || return 0
-    _bft="$BLOCKED_FILE.tmp.$$"
-    true > "$_bft"; chmod 0600 "$_bft"
+    [ "$whole_bytes" -gt 0 ] || return 0
+    new_tally="$BLOCKED_FILE.tmp.$$"
+    true > "$new_tally"; chmod 0600 "$new_tally"
     # BusyBox awk exits 0 when its writes fail (a full disk): the new
     # tally must be there and start with its header line.
-    if head -c "$_ubw" "$1" | LC_ALL=C awk -v tally="$BLOCKED_FILE" -v now="$(now)" \
-            -f "$LIB_DIR/blocked.awk" > "$_bft" 2>/dev/null \
-            && [ -s "$_bft" ] && IFS= read -r _bfh < "$_bft" && case "$_bfh" in "#$TAB"*) true ;; *) false ;; esac; then
-        if cmp -s "$_bft" "$BLOCKED_FILE" 2>/dev/null; then rm -f "$_bft"
-        else mv -f "$_bft" "$BLOCKED_FILE"; fi
+    if head -c "$whole_bytes" "$1" | LC_ALL=C awk -v tally="$BLOCKED_FILE" -v now="$(now)" \
+            -f "$LIB_DIR/blocked.awk" > "$new_tally" 2>/dev/null \
+            && [ -s "$new_tally" ] && IFS= read -r header < "$new_tally" && case "$header" in "#$TAB"*) true ;; *) false ;; esac; then
+        if cmp -s "$new_tally" "$BLOCKED_FILE" 2>/dev/null; then rm -f "$new_tally"
+        else mv -f "$new_tally" "$BLOCKED_FILE"; fi
         return 0
     fi
-    rm -f "$_bft"
+    rm -f "$new_tally"
     return 1
 }
 
 # blocked_clear: an empty tally from now, the log's end as the new start.
 blocked_clear() {
+    local new_tally
     lock_wait blocked 10 || return 1
-    _bct="$BLOCKED_FILE.tmp.$$"
-    true > "$_bct"; chmod 0600 "$_bct"
-    printf '#\t%s\t0\t0\n' "$(now)" > "$_bct"
-    mv -f "$_bct" "$BLOCKED_FILE"
+    new_tally="$BLOCKED_FILE.tmp.$$"
+    true > "$new_tally"; chmod 0600 "$new_tally"
+    printf '#\t%s\t0\t0\n' "$(now)" > "$new_tally"
+    mv -f "$new_tally" "$BLOCKED_FILE"
     _blocked_mark
     unlock blocked
 }

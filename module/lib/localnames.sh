@@ -76,12 +76,12 @@ localnames_tick() {
     setting_var LOCAL_NAMES 1
     _lt_w=""
     read -r _lt_w 2>/dev/null < "$RUN/localnames.want"
-    # shellcheck disable=SC2154  # _sv is set by setting_var (common.sh)
-    if [ "$_sv" != "$_lt_w" ] || [ "${_maint:-0}" = 1 ]; then
+    # shellcheck disable=SC2154  # setting_value is set by setting_var (common.sh)
+    if [ "$setting_value" != "$_lt_w" ] || [ "${_maint:-0}" = 1 ]; then
         localnames_apply
         return 0
     fi
-    [ "$_sv" = 1 ] || return 0              # off, and put back when it was turned off
+    [ "$setting_value" = 1 ] || return 0              # off, and put back when it was turned off
     if [ "${_ln_again:-0}" = 1 ]; then
         _ln_again=0
         localnames_apply
@@ -107,7 +107,7 @@ localnames_apply() {
     [ "${1:-}" = force ] && rm -f "$RUN/localnames.reload"
     _ln_begin "${1:-}"
     setting_var LOCAL_NAMES 1
-    _la_want="$_sv"
+    _la_want="$setting_value"
     _la_lw=""
     read -r _la_lw 2>/dev/null < "$RUN/localnames.want"
     [ "$_la_lw" = "$_la_want" ] || echo "$_la_want" > "$RUN/localnames.want"
@@ -323,7 +323,7 @@ _ln_judge() {
     _la_dom=""
     [ -n "$_la_ann" ] && [ "$_ln_fb" = 0 ] || return 0
     setting_var DNSSEC 1
-    [ "$_sv" = 1 ] || return 0
+    [ "$setting_value" = 1 ] || return 0
     _lj_seen=""; _lj_n=0
     case "$-" in *f*) _lj_nog=1 ;; *) _lj_nog=0; set -f ;; esac
     for _lj_d in $_la_ann; do
@@ -388,7 +388,7 @@ _ln_named() {
 _ln_rebind() {
     [ -n "$_la_dom" ] || return 0
     setting_var REBIND_PROTECT 0
-    [ "$_sv" = 1 ] || return 0
+    [ "$setting_value" = 1 ] || return 0
     _ln_named && return 0
     [ "$_la_rebind" != "$_la_net $_la_dom" ] || return 0
     lock apply || return 0

@@ -4,7 +4,7 @@
 # not help. See docs/superpowers/specs/2026-12-26-hide-name-automatically-design.md.
 # shellcheck shell=sh
 
-# shellcheck disable=SC2154  # _sv is set by setting_var (common.sh), _nk by net_key (localnames.sh)
+# shellcheck disable=SC2154  # setting_value is set by setting_var (common.sh), _nk by net_key (localnames.sh)
 
 # "NET on": the name is hidden on the network with that id, so Unbound's
 # options.conf says tls-use-sni: no. "NET blocked": the network blocks
@@ -153,9 +153,9 @@ hidename_clear() {
 hidename_tick() {
     hidename_read
     [ "$_hn_state" = on ] || return 0
-    setting_var HIDE_SNI 0; _ht_h="$_sv"
+    setting_var HIDE_SNI 0; _ht_h="$setting_value"
     setting_var RESOLVER recursive
-    if [ "$_ht_h" = 1 ] || [ "$_sv" = recursive ]; then rm -f "$HIDENAME"; return 0; fi
+    if [ "$_ht_h" = 1 ] || [ "$setting_value" = recursive ]; then rm -f "$HIDENAME"; return 0; fi
     net_key
     if [ "$_nk" != "${_hn_key:-}" ]; then _hn_key="$_nk"; _hn_again=1
     elif [ "${_hn_again:-0}" = 1 ]; then _hn_again=0

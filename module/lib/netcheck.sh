@@ -303,7 +303,7 @@ network_json() {
     _nw_hn=""; [ -n "$_nd_net" ] && [ "$_hn_net" = "$_nd_net" ] && [ "$(opt RESOLVER)" != recursive ] && _nw_hn="$_hn_state"
     # The one line: the first that applies.
     _nw_lv=ok
-    # Falling back off (fail_closed overwrites $_sv): the redirect stays while
+    # Falling back off (fail_closed overwrites $setting_value): the redirect stays while
     # Unbound is down or starting, and lookups fail.
     if [ "$_nw_now" = down ]; then _nw_lv=bad; _nw_msg="Unbound is not running"
         fail_closed && redirect_active && _nw_msg="DNS blocked: Unbound is not running"

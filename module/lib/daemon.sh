@@ -407,7 +407,7 @@ blocklist_fallback() {
 
 STATS_FILE="$DATA/stats.conf"
 
-stat_get() { _sv="$(sed -n "s/^$1=//p" "$STATS_FILE" 2>/dev/null | tail -n 1)"; json_num "$_sv"; }
+stat_get() { setting_value="$(sed -n "s/^$1=//p" "$STATS_FILE" 2>/dev/null | tail -n 1)"; json_num "$setting_value"; }
 
 _stats_write() {
     printf 'QUERIES=%s\nCACHE_HITS=%s\nSINCE=%s\n' "$1" "$2" "$3" > "$STATS_FILE.tmp" \
@@ -886,9 +886,9 @@ rotate_logs() {
             # emptying, scanned, kept in the copy, and its blocked lookups
             # past the count above are counted.
             ublog_pos "$UNWANTED_POS"
-            # shellcheck disable=SC2154  # _ubr: ublog_pos (common.sh)
-            _rl_p="$_ubr"
-            ublog_pos "$BLOCKED_POS"; _rl_b="$_ubr"
+            # shellcheck disable=SC2154  # log_read_to: ublog_pos (common.sh)
+            _rl_p="$log_read_to"
+            ublog_pos "$BLOCKED_POS"; _rl_b="$log_read_to"
             tail -c +"$((_rl_p + 1))" "$UBLOG" > "$RUN/ublog.tail" 2>/dev/null
             if true > "$UBLOG"; then
                 ublog_setpos "$BLOCKED_POS" 0
@@ -897,7 +897,7 @@ rotate_logs() {
                     ublog_filter < "$RUN/ublog.tail" >> "$UBLOG.1"
                     unwanted_found "$RUN/ublog.tail" || :
                     setting_var LOG_BLOCKED 0
-                    if [ "$_sv" = 1 ] && [ "$_rl_b" -ge "$_rl_p" ]; then
+                    if [ "$setting_value" = 1 ] && [ "$_rl_b" -ge "$_rl_p" ]; then
                         tail -c +"$((_rl_b - _rl_p + 1))" "$RUN/ublog.tail" > "$RUN/ublog.tail.b" 2>/dev/null
                         _blocked_count "$RUN/ublog.tail.b" || :
                     fi
@@ -960,7 +960,7 @@ thousands() {
 module_status_line() {
     _pk=""
     if ! child_alive; then
-        # fail_closed is called only here: it overwrites $_sv, read below.
+        # fail_closed is called only here: it overwrites $setting_value, read below.
         if [ "$_applied" = 1 ] && fail_closed; then
             _ms="⚠ Not running · DNS is blocked until Unbound runs (falling back is off)"
         else
@@ -974,7 +974,7 @@ module_status_line() {
     case "$_mbn" in ''|*[!0-9]*) _mbn=0 ;; esac
     thousands "$_mbn"
     setting_var REDIRECT 1
-    if [ "$_sv" != 1 ]; then
+    if [ "$setting_value" != 1 ]; then
         _ms="Redirect off · Unbound runs, but apps use the network's DNS"
     elif [ -f "$RUN/bypass" ]; then
         _ms="⚠ Not blocking · Unbound cannot resolve on this network, so apps use the network's DNS"
@@ -1018,7 +1018,7 @@ module_status_line() {
         fi
         _ms="${_pk:+⚠ }Running · ${_ms_res:+$_ms_res · }$_mb"
         setting_var LAST_UPDATE_OK 1
-        if [ "$_sv" != 1 ]; then
+        if [ "$setting_value" != 1 ]; then
             _ms="$_ms · Last list update failed"
             [ -z "$_pk" ] && [ -n "$_lists_late" ] && _pk=lists
         fi
@@ -1057,7 +1057,7 @@ notify_post() {
 lists_late_check() {
     _lists_late=""; _lists_late_name=""
     setting_var LAST_UPDATE_OK 1
-    [ "$_sv" = 1 ] || [ ! -f "$SOURCES" ] && return 0
+    [ "$setting_value" = 1 ] || [ ! -f "$SOURCES" ] && return 0
     _ln="$(now)"
     while IFS="$TAB" read -r _ll_id _ll_en _ll_name _ll_url; do
         [ "$_ll_en" = 1 ] && [ "$(meta_get "$_ll_id" status)" = error ] || continue
@@ -1122,7 +1122,7 @@ problem_tick() {
     # Off: looked at again on each pass, so turning notifications on while
     # the problem lasts still posts it.
     setting_var NOTIFY 1
-    [ "$_sv" = 1 ] || return 0
+    [ "$setting_value" = 1 ] || return 0
     _pk_done=1
     # When this kind was last posted (kinds are the fixed names above).
     eval "_pkl=\"\${_pk_at_$_pk:-}\""
@@ -1180,9 +1180,9 @@ child_alive() { proc_alive "$_child"; }
 # Unbound is not running. Shell builtins only (its default, 1, is on).
 fail_closed() {
     setting_var NETWORK_FALLBACK 1
-    [ "$_sv" = 0 ] || return 1
+    [ "$setting_value" = 0 ] || return 1
     setting_var REDIRECT 1
-    [ "$_sv" = 1 ]
+    [ "$setting_value" = 1 ]
 }
 
 # redirect_tick: on each pass while the redirect is wanted: applied if it is
@@ -1226,7 +1226,7 @@ redirect_tick() {
 redirect_drop() {
     redirect_remove; _applied=0
     setting_var REDIRECT 1
-    if [ "$_sv" = 1 ]; then log "redirect: removed because Unbound is not running"
+    if [ "$setting_value" = 1 ]; then log "redirect: removed because Unbound is not running"
     else log "redirect: off (turned off by user)"; fi
 }
 
@@ -1294,7 +1294,7 @@ daemon_main() {
     trap 'trap "" TERM INT; exec sh "$MODDIR/ctl.sh" daemon-exit' TERM INT
     echo $$ > "$RUN/daemon.pid"
     rm -f "$RUN/stop" "$RUN/wake" "$RUN/daemon.sleep" "$RUN/daemon.watch" "$RUN/apps.kernel" "$RUN/apps.old" "$RUN/apps.failed" "$RUN/login.failed" "$RUN/linklocal.failed" "$RUN/hotspot.failed" "$RUN/hotspot.notc" "$RUN/localnet.failed"
-    _in_daemon=1
+    is_supervisor=1
     log "daemon: started ($(module_version), unbound $(unbound_version))"
     _ms_shown="Starting"; _ms_res=""
     module_status "$_ms_shown"
@@ -1326,10 +1326,10 @@ daemon_main() {
     _maint_every="${UNBOUND_MAINT:-300}"
     _child=""; _keeper=""; _applied=0; _pd_done=0; _backoff=5; _next_try=0; _bl_cleared=""
     _sf_last=""; _sf_count=0; _kept_said=""; _watch_new=0; _lnet=ask
-    _lt_done=0; _lt_said=""
+    tab_checked=0; tab_failure_said=""
     watch_start
     uptime_now; _next_maint="$_now"
-    _cs_next=$((_now + ${UNBOUND_CACHE_SAVE:-1800})); _cs_count=""
+    cache_save_next=$((_now + ${UNBOUND_CACHE_SAVE:-1800})); cache_saved_count=""
     _h_next=$((_now + ${UNBOUND_HEALTH:-60})); _h_quiet=0
     _h_netlook=0; _h_netkey=""; _h_said=""; _h_tusaid=""
     while ! stopping && ! module_off; do
@@ -1388,7 +1388,7 @@ daemon_main() {
         if child_alive; then
             hidename_tick
             setting_var REDIRECT 1
-            if [ "$_sv" = 1 ]; then
+            if [ "$setting_value" = 1 ]; then
                 health_tick
                 stopping && break       # stopping: no redirect for an Unbound about to go
                 if [ -f "$RUN/bypass" ]; then
@@ -1511,7 +1511,7 @@ daemon_exit() {
 # what the cut-short pass held (a lock, its sleep) is let go first.
 daemon_exit_cmd() {
     [ "$(cat "$RUN/daemon.pid" 2>/dev/null)" = "$$" ] || return 0
-    _in_daemon=1
+    is_supervisor=1
     for _l in "$RUN"/*.lock; do
         [ "$(cat "$_l/pid" 2>/dev/null)" = "$$" ] && rm -rf "$_l"
     done

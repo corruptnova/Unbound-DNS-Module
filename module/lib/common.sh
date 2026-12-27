@@ -49,33 +49,34 @@ log() {
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
-# setting_var KEY [DEFAULT]: the value in $_sv (the last line for KEY wins;
+# setting_var KEY [DEFAULT]: the value in $setting_value (the last line for KEY wins;
 # empty is DEFAULT). Starts no process (for the supervisor's quiet path).
 setting_var() {
-    _sv=""
+    setting_value=""
     if [ -f "$SETTINGS" ]; then
         while IFS= read -r _sline || [ -n "$_sline" ]; do
-            case "$_sline" in "$1="*) _sv="${_sline#*=}" ;; esac
+            case "$_sline" in "$1="*) setting_value="${_sline#*=}" ;; esac
         done < "$SETTINGS"
     fi
-    [ -n "$_sv" ] || _sv="${2:-}"
+    [ -n "$setting_value" ] || setting_value="${2:-}"
 }
 
 # setting_get KEY [DEFAULT]: the same, printed.
-setting_get() { setting_var "$@"; printf '%s' "$_sv"; }
+setting_get() { setting_var "$@"; printf '%s' "$setting_value"; }
 
 # setting_set KEY VALUE   (empty VALUE removes the key). Under the settings
 # lock, so two writers at once cannot lose one's change. After 10 s it writes
 # anyway, as it did before the lock: the supervisor writes settings too, and
 # must not stop over one. Nothing else takes this lock, so no lock order.
 setting_set() {
+    local have_lock new_file
     case "$1" in *[!A-Z0-9_]*|'') die "bad setting key" ;; esac
     case "$2" in *[!A-Za-z0-9._:/@,+-]*) die "bad setting value" ;; esac
-    _ssl=0; lock_wait settings 10 && _ssl=1
-    _tmp="$SETTINGS.tmp.$$"
-    { [ -f "$SETTINGS" ] && grep -v "^$1=" "$SETTINGS"; [ -n "$2" ] && printf '%s=%s\n' "$1" "$2"; } > "$_tmp"
-    mv -f "$_tmp" "$SETTINGS"
-    [ "$_ssl" = 0 ] || unlock settings
+    have_lock=0; lock_wait settings 10 && have_lock=1
+    new_file="$SETTINGS.tmp.$$"
+    { [ -f "$SETTINGS" ] && grep -v "^$1=" "$SETTINGS"; [ -n "$2" ] && printf '%s=%s\n' "$1" "$2"; } > "$new_file"
+    mv -f "$new_file" "$SETTINGS"
+    [ "$have_lock" = 0 ] || unlock settings
     return 0
 }
 
@@ -109,26 +110,28 @@ valid_id() { printf '%s\n' "$1" | grep -Eq '^[0-9a-f]{12}$' && no_newline "$1"; 
 # normalise_domain IN -> prints the canonical lowercase name, or fails.
 # Uses the blocklist parser so the WebUI and lists agree on what is valid.
 normalise_domain() {
+    local name parsed
     no_newline "$1" || return 1
     # "*.example.com" means the same as "example.com" (subdomains are always
     # included); any other "*" is a pattern Unbound cannot match.
-    _in="${1#\*.}"
-    case "$_in" in *[!A-Za-z0-9._-]*) return 1 ;; esac
-    _d="$(printf '%s\n' "$_in" | LC_ALL=C awk -v bom= -f "$LIB_DIR/blocklist.awk")"
-    case "$_d" in "B "*) printf '%s' "${_d#B }" ;; *) return 1 ;; esac
+    name="${1#\*.}"
+    case "$name" in *[!A-Za-z0-9._-]*) return 1 ;; esac
+    parsed="$(printf '%s\n' "$name" | LC_ALL=C awk -v bom= -f "$LIB_DIR/blocklist.awk")"
+    case "$parsed" in "B "*) printf '%s' "${parsed#B }" ;; *) return 1 ;; esac
 }
 
 json_esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\000-\037'; }
 
 # json_lines FILE: the file's non-empty lines as a JSON array of strings.
 json_lines() {
+    local first line
     printf '['
-    _jf=1
-    [ -f "$1" ] && while read -r _jl; do
-        [ -n "$_jl" ] || continue
-        [ $_jf = 1 ] || printf ','
-        _jf=0
-        printf '"%s"' "$(json_esc "$_jl")"
+    first=1
+    [ -f "$1" ] && while read -r line; do
+        [ -n "$line" ] || continue
+        [ $first = 1 ] || printf ','
+        first=0
+        printf '"%s"' "$(json_esc "$line")"
     done < "$1"
     printf ']'
 }
@@ -138,9 +141,10 @@ json_bool() { if [ "$1" = 1 ] || [ "$1" = true ]; then printf true; else printf 
 # has_room DIR: there is still room for the small files a change writes, so
 # what was written to DIR's storage just before is whole too.
 has_room() {
-    dd if=/dev/zero of="$1/room" bs=65536 count=1 2>/dev/null; _hr=$?
+    local status
+    dd if=/dev/zero of="$1/room" bs=65536 count=1 2>/dev/null; status=$?
     rm -f "$1/room"
-    return "$_hr"
+    return "$status"
 }
 
 # loopback6: the phone has ::1. Not with IPv6 switched off by sysctl, though
@@ -159,9 +163,10 @@ line_edit() {
 
 # json_num VALUE: digits or 0; no leading zeros, which JSON does not have.
 json_num() {
+    local digits
     case "$1" in
         ''|*[!0-9]*) printf 0 ;;
-        0?*) _jn="${1#"${1%%[1-9]*}"}"; printf '%s' "${_jn:-0}" ;;
+        0?*) digits="${1#"${1%%[1-9]*}"}"; printf '%s' "${digits:-0}" ;;
         *) printf '%s' "$1" ;;
     esac
 }
@@ -185,11 +190,12 @@ daemon_running() { pidfile_alive "$RUN/daemon.pid" ctl.sh; }
 
 # child_of PID PARENT: PID is a process whose parent is PARENT.
 child_of() {
+    local stat_line
     [ -n "$1" ] && [ -n "$2" ] || return 1
-    _co=""
-    read -r _co 2>/dev/null < "/proc/$1/stat" || return 1
-    _co="${_co##*) }"; _co="${_co#* }"         # after the name: state, then the parent
-    [ "${_co%% *}" = "$2" ]
+    stat_line=""
+    read -r stat_line 2>/dev/null < "/proc/$1/stat" || return 1
+    stat_line="${stat_line##*) }"; stat_line="${stat_line#* }"         # after the name: state, then the parent
+    [ "${stat_line%% *}" = "$2" ]
 }
 
 # wake_daemon: ask the supervisor to look at everything now. The "wake" file
@@ -197,16 +203,17 @@ child_of() {
 # (SIGKILL: see nap in daemon.sh).
 # No signal: see "supervisor" in daemon.sh. Returns 1 if none runs.
 wake_daemon() {
+    local sleep_pid
     daemon_running || return 1
     true > "$RUN/wake"
-    _wk="$(cat "$RUN/daemon.sleep" 2>/dev/null)"
-    child_of "$_wk" "$(cat "$RUN/daemon.pid" 2>/dev/null)" && kill -9 "$_wk" 2>/dev/null
+    sleep_pid="$(cat "$RUN/daemon.sleep" 2>/dev/null)"
+    child_of "$sleep_pid" "$(cat "$RUN/daemon.pid" 2>/dev/null)" && kill -9 "$sleep_pid" 2>/dev/null
     return 0
 }
 
 # stopping: the supervisor has been asked to stop (ctl.sh stop_daemon). Only
 # ever true in the supervisor: long looks there are cut short.
-stopping() { [ "${_in_daemon:-0}" = 1 ] && [ -f "$RUN/stop" ]; }
+stopping() { [ "${is_supervisor:-0}" = 1 ] && [ -f "$RUN/stop" ]; }
 
 ubctl() { "$BIN/unbound-control" -c "$CTRL_CONF" "$@"; }
 
@@ -216,31 +223,31 @@ ubctl() { "$BIN/unbound-control" -c "$CTRL_CONF" "$@"; }
 # warning (cachesave.sh). A last line still being written waits for the next
 # time.
 
-# ublog_state POSFILE: the log's size in $_ubs, how far it has been read as
-# POSFILE has it in $_ubr (0 when that is no number), and where to read from
-# in $_ubp: a log smaller than that is a new one, read from its start.
+# ublog_state POSFILE: the log's size in $log_size, how far it has been read as
+# POSFILE has it in $log_read_to (0 when that is no number), and where to read from
+# in $log_from: a log smaller than that is a new one, read from its start.
 ublog_state() {
-    _ubs="$(wc -c 2>/dev/null < "$UBLOG")"; _ubs="$((${_ubs:-0} + 0))"
+    log_size="$(wc -c 2>/dev/null < "$UBLOG")"; log_size="$((${log_size:-0} + 0))"
     ublog_pos "$1"
-    _ubp="$_ubr"; [ "$_ubs" -ge "$_ubp" ] || _ubp=0
+    log_from="$log_read_to"; [ "$log_size" -ge "$log_from" ] || log_from=0
 }
 ublog_pos() {
-    _ubr=""
-    [ -f "$1" ] && read -r _ubr < "$1"
-    case "$_ubr" in ''|*[!0-9]*) _ubr=0 ;; esac
+    log_read_to=""
+    [ -f "$1" ] && read -r log_read_to < "$1"
+    case "$log_read_to" in ''|*[!0-9]*) log_read_to=0 ;; esac
 }
 
 # ublog_setpos POSFILE N: replaced in one step (a power cut leaves the old
 # one or the new one, never an empty file).
 ublog_setpos() { printf '%s\n' "$2" > "$1.tmp" && mv -f "$1.tmp" "$1"; }
 
-# ublog_new FILE: the bytes from $_ubp to $_ubs, and none written since.
-ublog_new() { tail -c +"$((_ubp + 1))" "$UBLOG" 2>/dev/null | head -c "$((_ubs - _ubp))" > "$1" 2>/dev/null; }
+# ublog_new FILE: the bytes from $log_from to $log_size, and none written since.
+ublog_new() { tail -c +"$((log_from + 1))" "$UBLOG" 2>/dev/null | head -c "$((log_size - log_from))" > "$1" 2>/dev/null; }
 
-# whole_lines FILE: how many bytes its complete lines are, in $_ubw.
+# whole_lines FILE: how many bytes its complete lines are, in $whole_bytes.
 whole_lines() {
-    _ubw="$(wc -c < "$1")"
-    [ -z "$(tail -c 1 "$1")" ] || _ubw="$((_ubw - $(tail -n 1 "$1" | wc -c)))"
+    whole_bytes="$(wc -c < "$1")"
+    [ -z "$(tail -c 1 "$1")" ] || whole_bytes="$((whole_bytes - $(tail -n 1 "$1" | wc -c)))"
 }
 
 # ub_read NAME: print var/NAME with the Unbound user's rights. The Unbound
@@ -274,18 +281,19 @@ remove_owned() {
 # some mkdirs (uutils before 0.11) say they made a folder that another made
 # at the same moment, so the pid file and .break are made with noclobber.
 lock() {
-    _l="$RUN/$1.lock"
-    mkdir "$_l" 2>/dev/null && _lock_new "$_l/pid" && return 0
-    _lkp="$(cat "$_l/pid" 2>/dev/null)"
-    _lock_gone "$_l" "$_lkp" || return 1
-    if ! _lock_new "$_l.break"; then
+    local lock_dir holder
+    lock_dir="$RUN/$1.lock"
+    mkdir "$lock_dir" 2>/dev/null && _lock_new "$lock_dir/pid" && return 0
+    holder="$(cat "$lock_dir/pid" 2>/dev/null)"
+    _lock_gone "$lock_dir" "$holder" || return 1
+    if ! _lock_new "$lock_dir.break"; then
         # Breaking takes a moment: a breaker there for 10 s was killed.
-        _lock_old "$_l.break" && rm -rf "$_l.break"
+        _lock_old "$lock_dir.break" && rm -rf "$lock_dir.break"
         return 1
     fi
-    [ "$(cat "$_l/pid" 2>/dev/null)" = "$_lkp" ] && _lock_gone "$_l" "$_lkp" && rm -rf "$_l"
-    rm -f "$_l.break"
-    mkdir "$_l" 2>/dev/null && _lock_new "$_l/pid"
+    [ "$(cat "$lock_dir/pid" 2>/dev/null)" = "$holder" ] && _lock_gone "$lock_dir" "$holder" && rm -rf "$lock_dir"
+    rm -f "$lock_dir.break"
+    mkdir "$lock_dir" 2>/dev/null && _lock_new "$lock_dir/pid"
 }
 # _lock_new FILE: make FILE holding our pid, only if no one has made it.
 _lock_new() { ( set -C; echo $$ > "$1" ) 2>/dev/null; }
@@ -295,16 +303,18 @@ _lock_gone() {
 }
 # _lock_old PATH: PATH is there and last changed 10 s or more ago.
 _lock_old() {
-    _lkm="$(stat -c %Y "$1" 2>/dev/null)" || return 1
-    [ -n "$_lkm" ] && [ $(( $(now) - _lkm )) -ge 10 ]
+    local changed_at
+    changed_at="$(stat -c %Y "$1" 2>/dev/null)" || return 1
+    [ -n "$changed_at" ] && [ $(( $(now) - changed_at )) -ge 10 ]
 }
 unlock() { rm -rf "$RUN/$1.lock"; }
 # lock_wait NAME SECS: lock, waiting up to SECS seconds for whoever has it.
 lock_wait() {
-    _lwt=0
+    local waited
+    waited=0
     until lock "$1"; do
-        [ "$_lwt" -ge "$2" ] && return 1
-        sleep 1; _lwt=$((_lwt + 1))
+        [ "$waited" -ge "$2" ] && return 1
+        sleep 1; waited=$((waited + 1))
     done
 }
 locked() { [ -d "$RUN/$1.lock" ] && alive "$(cat "$RUN/$1.lock/pid" 2>/dev/null)" ctl.sh; }
@@ -315,8 +325,9 @@ locked() { [ -d "$RUN/$1.lock" ] && alive "$(cat "$RUN/$1.lock/pid" 2>/dev/null)
 # list updates) moves itself to the top of each hierarchy first, as the root
 # managers do for module scripts.
 leave_app_cgroups() {
-    for _cg in ${UNBOUND_CGROUPS:-/acct /dev/cg2_bpf /sys/fs/cgroup /dev/memcg}; do
-        [ -f "$_cg/cgroup.procs" ] && { echo "$$" >> "$_cg/cgroup.procs"; } 2>/dev/null
+    local cgroup
+    for cgroup in ${UNBOUND_CGROUPS:-/acct /dev/cg2_bpf /sys/fs/cgroup /dev/memcg}; do
+        [ -f "$cgroup/cgroup.procs" ] && { echo "$$" >> "$cgroup/cgroup.procs"; } 2>/dev/null
     done
     return 0
 }

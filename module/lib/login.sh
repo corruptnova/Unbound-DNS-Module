@@ -32,9 +32,10 @@ CAPTIVE_PORTAL_PKGS="com.android.captiveportallogin com.google.android.captivepo
 # the supervisor starts before the first unlock, while the other two paths'
 # names are encrypted.
 login_app_uids() {
-    for _p in $CAPTIVE_PORTAL_PKGS; do
-        for _d in "$USERDE"/*/"$_p" "$APPDATA/$_p" "$USERDATA"/*/"$_p"; do
-            [ -d "$_d" ] && stat -c %u "$_d" 2>/dev/null
+    local package folder
+    for package in $CAPTIVE_PORTAL_PKGS; do
+        for folder in "$USERDE"/*/"$package" "$APPDATA/$package" "$USERDATA"/*/"$package"; do
+            [ -d "$folder" ] && stat -c %u "$folder" 2>/dev/null
         done
     done
 }
@@ -43,15 +44,16 @@ login_app_uids() {
 _login_uids() { login_app_uids | awk '$1 % 100000 >= 10000 && !seen[$1]++'; }
 
 # _login_chain TABLE HOOK [rebuild]: UNBOUND_LOGIN in TABLE, with its jump
-# from HOOK, for the uids in $_lw. One in place stays as it is, unless its
+# from HOOK, for the uids in $login_uids. One in place stays as it is, unless its
 # rules may be other ones (rebuild).
 _login_chain() {
+    local uid
     if [ "${3:-}" != rebuild ]; then _in_place iptables "$1" "$LOGIN_CHAIN" "$2" && return 0; fi
     _chain_open iptables "$1" "$LOGIN_CHAIN" || return 1
     if [ "$1" = mangle ]; then
         # Sockets opened by Android's resolver (root), or by the app itself.
-        for _u in 0 $_lw; do
-            _ipt iptables -w -t mangle -A "$LOGIN_CHAIN" -s "$LOGIN_SRC" -m owner --uid-owner "$_u" \
+        for uid in 0 $login_uids; do
+            _ipt iptables -w -t mangle -A "$LOGIN_CHAIN" -s "$LOGIN_SRC" -m owner --uid-owner "$uid" \
                 -j MARK --set-xmark "$LOGIN_MARK" || return 1
         done
         # A connection's last packets have no socket any more. Without them
@@ -70,29 +72,31 @@ _login_chain() {
 # the redirect is in place. The routing rules, which send lookups this way,
 # go in last. What cannot be set up leaves the login app on Unbound.
 login_sync() {
-    _lw="$(_login_uids | tr '\n' ' ')"; _lw="${_lw% }"
-    if [ -z "$_lw" ] || ! apps_supported; then login_clear; return 0; fi
+    local uids6 error
+    login_uids="$(_login_uids | tr '\n' ' ')"; login_uids="${login_uids% }"
+    if [ -z "$login_uids" ] || ! apps_supported; then login_clear; return 0; fi
     true > "$RUN/login.rules"
-    _l6=""; _installed ip6tables v6 && _l6="$_lw"
+    uids6=""; _installed ip6tables v6 && uids6="$login_uids"
     # shellcheck disable=SC2086  # a uid per word
     if _login_chain nat POSTROUTING "${1:-}" && _login_chain mangle OUTPUT "${1:-}" \
-            && _le="$("$BIN/approute" set login6 $_l6 2>&1 && "$BIN/approute" set login $_lw 2>&1)"; then
+            && error="$("$BIN/approute" set login6 $uids6 2>&1 && "$BIN/approute" set login $login_uids 2>&1)"; then
         rm -f "$RUN/login.failed"
         return 0
     fi
     login_clear
-    [ -e "$RUN/login.failed" ] || log "redirect: the Wi-Fi login app's lookups cannot be told apart here and go to Unbound${_le:+ ($(printf '%s' "$_le" | head -n 1))}"
+    [ -e "$RUN/login.failed" ] || log "redirect: the Wi-Fi login app's lookups cannot be told apart here and go to Unbound${error:+ ($(printf '%s' "$error" | head -n 1))}"
     true > "$RUN/login.failed"
 }
 
 # login_clear: none of it, the routing rules first; as apps_clear.
 login_clear() {
+    local status
     [ -e "$RUN/login.rules" ] || return 0
-    approute_none login; _lcl=$?
-    approute_none login6 || _lcl=1
+    approute_none login; status=$?
+    approute_none login6 || status=1
     _login_del mangle OUTPUT
     _login_del nat POSTROUTING
-    [ "$_lcl" != 0 ] || rm -f "$RUN/login.rules"
+    [ "$status" != 0 ] || rm -f "$RUN/login.rules"
 }
 
 _login_del() {
@@ -113,27 +117,27 @@ _login_del() {
 
 LOGIN_TAB="captive_portal_login captive_portal_custom_tabs"
 
-# logintab_now: the phone's own value for the flag, in $_ltv; empty: none.
+# logintab_now: the phone's own value for the flag, in $tab_override; empty: none.
 # Fails if Android does not answer.
 logintab_now() {
-    _ltv="$(device_config list_local_overrides 2>/dev/null)" || return 1
-    _ltv="$(printf '%s\n' "$_ltv" | sed -n "s|^${LOGIN_TAB% *}/${LOGIN_TAB#* }=||p")"
+    tab_override="$(device_config list_local_overrides 2>/dev/null)" || return 1
+    tab_override="$(printf '%s\n' "$tab_override" | sed -n "s|^${LOGIN_TAB% *}/${LOGIN_TAB#* }=||p")"
 }
 
 # logintab_drop: Google's value counts again; one other than ours stays.
 # Fails if ours may still be there.
 logintab_drop() {
     logintab_now || return 1
-    [ "$_ltv" = -1 ] || return 0
+    [ "$tab_override" = -1 ] || return 0
     # shellcheck disable=SC2086  # two words
     device_config clear_override $LOGIN_TAB >/dev/null 2>&1
-    logintab_now && [ "$_ltv" != -1 ]
+    logintab_now && [ "$tab_override" != -1 ]
 }
 
 # logintab_restore: the same, if ours is there; else builtins only.
 logintab_restore() {
     setting_var LOGIN_TAB_OFF
-    [ -n "$_sv" ] || return 0
+    [ -n "$setting_value" ] || return 0
     logintab_drop || return 1
     setting_set LOGIN_TAB_OFF ""
     log "wifi login: sign-in pages open as Android chooses again"
@@ -143,23 +147,24 @@ logintab_restore() {
 # is well and not have done it, so it is read back. Android's rescue mode can
 # empty such values: hence on every maintenance pass.
 logintab_set() {
+    local ours
     [ "$(getprop ro.build.version.sdk 2>/dev/null)" -ge 35 ] 2>/dev/null || return 0
     logintab_now || return 0
-    setting_var LOGIN_TAB_OFF; _lto="$_sv"
-    case "$_ltv" in
+    setting_var LOGIN_TAB_OFF; ours="$setting_value"
+    case "$tab_override" in
         -1) return 0 ;;
-        ?*) [ -z "$_lto" ] || setting_set LOGIN_TAB_OFF ""; return 0 ;;     # someone else's by now
+        ?*) [ -z "$ours" ] || setting_set LOGIN_TAB_OFF ""; return 0 ;;     # someone else's by now
     esac
-    [ -n "$_lto" ] || setting_set LOGIN_TAB_OFF 1       # first, so it is never left there unknown
+    [ -n "$ours" ] || setting_set LOGIN_TAB_OFF 1       # first, so it is never left there unknown
     # shellcheck disable=SC2086  # two words
     device_config override $LOGIN_TAB -1 >/dev/null 2>&1
     logintab_now || return 0
-    if [ "$_ltv" = -1 ]; then
+    if [ "$tab_override" = -1 ]; then
         log "wifi login: sign-in pages open in Android's login app, not in the browser"
     else
         setting_set LOGIN_TAB_OFF ""
-        [ "$_lt_said" = 1 ] || log "wifi login: sign-in pages cannot be kept out of the browser here"
-        _lt_said=1
+        [ "$tab_failure_said" = 1 ] || log "wifi login: sign-in pages cannot be kept out of the browser here"
+        tab_failure_said=1
     fi
 }
 
@@ -168,10 +173,10 @@ logintab_set() {
 # shellcheck disable=SC2154  # _applied and _maint are the supervisor's (daemon.sh)
 logintab_tick() {
     setting_var REDIRECT 1
-    if [ "$_sv" != 1 ]; then logintab_restore; _lt_done=0; return 0; fi
+    if [ "$setting_value" != 1 ]; then logintab_restore; tab_checked=0; return 0; fi
     [ "$_applied" = 1 ] || return 0
-    [ "$_lt_done" = 0 ] || [ "$_maint" = 1 ] || return 0
+    [ "$tab_checked" = 0 ] || [ "$_maint" = 1 ] || return 0
     [ "$(getprop sys.boot_completed 2>/dev/null)" = 1 ] || return 0
-    _lt_done=1
+    tab_checked=1
     logintab_set
 }

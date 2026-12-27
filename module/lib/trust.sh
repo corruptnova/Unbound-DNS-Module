@@ -30,56 +30,58 @@ _ca_pem_body() {
 # whole or has no certificate (a full /data must not leave a short one).
 # Called with the trust lock held.
 _ca_build() {
-    _cb_w="$RUN/ca.work.$$"
-    rm -rf "$RUN"/ca.work.*; mkdir -p "$_cb_w" || return 1
-    # Every removed copy as DER: $_cb_w/<hash>.<k>.der, its path in .src. Read
+    local work number failed file name kept left_out store_file hash turned_off
+    local removed_copy path
+    work="$RUN/ca.work.$$"
+    rm -rf "$RUN"/ca.work.*; mkdir -p "$work" || return 1
+    # Every removed copy as DER: $work/<hash>.<k>.der, its path in .src. Read
     # back: one cut short (a full /data) would match nothing in the store, and
     # its certificate be trusted again.
-    _cb_k=0; _cb_bad=0
-    for _cb_f in "$MISC_USER"/*/cacerts-removed/*; do
-        [ -f "$_cb_f" ] || continue
-        _cb_k=$((_cb_k + 1)); _cb_n="${_cb_f##*/}"
-        _ca_der "$_cb_f" > "$_cb_w/${_cb_n%.*}.$_cb_k.der"
-        _ca_der "$_cb_f" | cmp -s - "$_cb_w/${_cb_n%.*}.$_cb_k.der" || _cb_bad=1
-        printf '%s\n' "$_cb_f" > "$_cb_w/${_cb_n%.*}.$_cb_k.src"
+    number=0; failed=0
+    for file in "$MISC_USER"/*/cacerts-removed/*; do
+        [ -f "$file" ] || continue
+        number=$((number + 1)); name="${file##*/}"
+        _ca_der "$file" > "$work/${name%.*}.$number.der"
+        _ca_der "$file" | cmp -s - "$work/${name%.*}.$number.der" || failed=1
+        printf '%s\n' "$file" > "$work/${name%.*}.$number.src"
     done
-    _cb_kept=0; _cb_out=0
-    true > "$_cb_w/bundle" || _cb_bad=1
-    for _cb_s in "$1"/*; do
-        [ -f "$_cb_s" ] || continue
-        _cb_n="${_cb_s##*/}"
-        case "$_cb_n" in *.[0-9]*) ;; *) continue ;; esac
-        _cb_h="${_cb_n%.*}"
-        _cb_drop=0
-        for _cb_d in "$_cb_w/$_cb_h".*.der; do
-            [ -s "$_cb_d" ] && _ca_pem_body "$_cb_s" | base64 -d 2>/dev/null | cmp -s - "$_cb_d" || continue
-            _cb_drop=1; true > "${_cb_d%.der}.hit"
+    kept=0; left_out=0
+    true > "$work/bundle" || failed=1
+    for store_file in "$1"/*; do
+        [ -f "$store_file" ] || continue
+        name="${store_file##*/}"
+        case "$name" in *.[0-9]*) ;; *) continue ;; esac
+        hash="${name%.*}"
+        turned_off=0
+        for removed_copy in "$work/$hash".*.der; do
+            [ -s "$removed_copy" ] && _ca_pem_body "$store_file" | base64 -d 2>/dev/null | cmp -s - "$removed_copy" || continue
+            turned_off=1; true > "${removed_copy%.der}.hit"
         done
-        if [ "$_cb_drop" = 1 ]; then
-            _cb_out=$((_cb_out + 1))
+        if [ "$turned_off" = 1 ]; then
+            left_out=$((left_out + 1))
         else
-            cat "$_cb_s" >> "$_cb_w/bundle" || _cb_bad=1
-            _cb_kept=$((_cb_kept + 1))
+            cat "$store_file" >> "$work/bundle" || failed=1
+            kept=$((kept + 1))
         fi
     done
-    if [ "$_cb_bad" = 1 ] || [ ! -s "$_cb_w/bundle" ]; then
-        rm -rf "$_cb_w"
+    if [ "$failed" = 1 ] || [ ! -s "$work/bundle" ]; then
+        rm -rf "$work"
         return 1
     fi
     # A removed copy that matches no store file: said once per file.
-    true > "$_cb_w/unmatched"
-    for _cb_f in "$_cb_w"/*.src; do
-        [ -f "$_cb_f" ] || continue
-        [ -e "${_cb_f%.src}.hit" ] && continue
-        _cb_p="$(cat "$_cb_f")"
-        printf '%s\n' "$_cb_p" >> "$_cb_w/unmatched"
-        grep -qxF "$_cb_p" "$RUN/ca.unmatched" 2>/dev/null \
-            || log "trust: a certificate turned off in Android settings was not found in the system store (${_cb_p##*/})"
+    true > "$work/unmatched"
+    for file in "$work"/*.src; do
+        [ -f "$file" ] || continue
+        [ -e "${file%.src}.hit" ] && continue
+        path="$(cat "$file")"
+        printf '%s\n' "$path" >> "$work/unmatched"
+        grep -qxF "$path" "$RUN/ca.unmatched" 2>/dev/null \
+            || log "trust: a certificate turned off in Android settings was not found in the system store (${path##*/})"
     done
-    mv -f "$_cb_w/unmatched" "$RUN/ca.unmatched"
-    echo "$_cb_kept $_cb_out" > "$RUN/ca.info.tmp" && mv -f "$RUN/ca.info.tmp" "$RUN/ca.info"
-    mv -f "$_cb_w/bundle" "$RUN/ca.pem" || { rm -rf "$_cb_w"; return 1; }
-    rm -rf "$_cb_w"
+    mv -f "$work/unmatched" "$RUN/ca.unmatched"
+    echo "$kept $left_out" > "$RUN/ca.info.tmp" && mv -f "$RUN/ca.info.tmp" "$RUN/ca.info"
+    mv -f "$work/bundle" "$RUN/ca.pem" || { rm -rf "$work"; return 1; }
+    rm -rf "$work"
 }
 
 # _ca_fingerprint STORE: what the last build saw of the inputs.
@@ -92,9 +94,9 @@ _ca_fingerprint() {
 # checksum. A bundle rewritten by something else (an older release's
 # supervisor) or an old one-line stamp counts as not current.
 _ca_current() {
-    [ -s "$_ca" ] || return 1
+    [ -s "$bundle_file" ] || return 1
     [ "$(cat "$RUN/ca.stamp" 2>/dev/null)" = "$(_ca_fingerprint "$1")
-$(cksum < "$_ca")" ]
+$(cksum < "$bundle_file")" ]
 }
 
 # ca_bundle: prints the path of the bundle (UNBOUND_CA_BUNDLE replaces it),
@@ -106,33 +108,36 @@ $(cksum < "$_ca")" ]
 # there is is used. No store folder found, or a build that fails: the old
 # bundle stays, and the next call tries again.
 ca_bundle() {
-    _ca="$RUN/ca.pem"
-    _ca_store=""
-    for _ca_d in $CA_STORES; do
-        if ls "$_ca_d"/*.0 >/dev/null 2>&1; then _ca_store="$_ca_d"; break; fi
+    local store folder fingerprint
+    bundle_file="$RUN/ca.pem"
+    store=""
+    for folder in $CA_STORES; do
+        if ls "$folder"/*.0 >/dev/null 2>&1; then store="$folder"; break; fi
     done
-    if [ -n "$_ca_store" ] && ! _ca_current "$_ca_store"; then
+    if [ -n "$store" ] && ! _ca_current "$store"; then
         if lock_wait trust 30; then
-            if ! _ca_current "$_ca_store"; then
-                _ca_fp="$(_ca_fingerprint "$_ca_store")"
-                _ca_build "$_ca_store" && { printf '%s\n%s\n' "$_ca_fp" "$(cksum < "$_ca")" > "$RUN/ca.stamp.tmp" && mv -f "$RUN/ca.stamp.tmp" "$RUN/ca.stamp"; }
+            if ! _ca_current "$store"; then
+                fingerprint="$(_ca_fingerprint "$store")"
+                _ca_build "$store" && { printf '%s\n%s\n' "$fingerprint" "$(cksum < "$bundle_file")" > "$RUN/ca.stamp.tmp" && mv -f "$RUN/ca.stamp.tmp" "$RUN/ca.stamp"; }
             fi
             unlock trust
         fi
     fi
-    [ -n "${UNBOUND_CA_BUNDLE:-}" ] && _ca="$UNBOUND_CA_BUNDLE"
-    [ -s "$_ca" ] && printf '%s' "$_ca"
+    [ -n "${UNBOUND_CA_BUNDLE:-}" ] && bundle_file="$UNBOUND_CA_BUNDLE"
+    [ -s "$bundle_file" ] && printf '%s' "$bundle_file"
 }
 
 # _ca_counts: "N certificates, M turned off in Android settings left out".
 _ca_counts() {
-    read -r _cc_n _cc_m 2>/dev/null < "$RUN/ca.info" || return 1
-    [ -n "$_cc_m" ] || return 1
-    printf '%s certificates, %s turned off in Android settings left out' "$_cc_n" "$_cc_m"
+    local kept left_out
+    read -r kept left_out 2>/dev/null < "$RUN/ca.info" || return 1
+    [ -n "$left_out" ] || return 1
+    printf '%s certificates, %s turned off in Android settings left out' "$kept" "$left_out"
 }
 
 ca_info() {
-    _ci="$(_ca_counts)" && echo "trust store: $_ci" || echo "trust store: no bundle"
+    local counts
+    counts="$(_ca_counts)" && echo "trust store: $counts" || echo "trust store: no bundle"
 }
 
 # ca_tick: the supervisor's pass. The bundle Unbound reads is replaced when
@@ -150,35 +155,36 @@ ca_info() {
 # started with no copy counts as stale once there is one, and options.conf is
 # written again before the restart when it does not name the copy. Returns 0.
 ca_tick() {
-    _ct="$(ca_bundle)" || return 0
-    _ct_new=0; cmp -s "$_ct" "$CA_IN_CHROOT" || _ct_new=1
-    _ct_stale=0
+    local built changed stale note counts
+    built="$(ca_bundle)" || return 0
+    changed=0; cmp -s "$built" "$CA_IN_CHROOT" || changed=1
+    stale=0
     if [ -s "$RUN/ca.started" ] && [ "$(cksum 2>/dev/null < "$CA_IN_CHROOT")" != "$(cat "$RUN/ca.started")" ]; then
-        _ct_stale=1
+        stale=1
     fi
     # An Unbound that started with no copy (start_unbound then leaves no
     # ca.started) has read no bundle at all.
     if [ -s "$CA_IN_CHROOT" ] && [ ! -e "$RUN/ca.started" ] && unbound_running; then
-        _ct_stale=1
+        stale=1
     fi
-    [ "$_ct_new" = 1 ] || [ "$_ct_stale" = 1 ] || return 0
-    _ct_note="trust: certificate bundle updated"
-    _ct_c="$(_ca_counts)" && _ct_note="$_ct_note: $_ct_c"
+    [ "$changed" = 1 ] || [ "$stale" = 1 ] || return 0
+    note="trust: certificate bundle updated"
+    counts="$(_ca_counts)" && note="$note: $counts"
     # Without the locks only when no Unbound runs: one that runs but does not
     # answer unbound-control for a moment (a reload) is restarted all the same.
     if [ "$(opt RESOLVER)" = recursive ] || ! unbound_running; then
-        if [ "$_ct_new" = 1 ] && install_ca_bundle; then
-            log "$_ct_note"
+        if [ "$changed" = 1 ] && install_ca_bundle; then
+            log "$note"
         fi
         return 0
     fi
     lock apply || return 0
     lock update || { unlock apply; return 0; }
-    if [ "$_ct_new" = 1 ] && ! install_ca_bundle; then
+    if [ "$changed" = 1 ] && ! install_ca_bundle; then
         unlock update; unlock apply
         return 0
     fi
-    [ "$_ct_new" = 1 ] && log "$_ct_note"
+    [ "$changed" = 1 ] && log "$note"
     # options.conf written while there was no copy does not name it.
     grep -q '^[[:space:]]*tls-cert-bundle:' "$OPTIONS_CONF" 2>/dev/null || write_options_conf
     log "trust: restarting Unbound so DNS-over-TLS uses the new bundle"
