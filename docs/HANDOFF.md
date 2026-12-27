@@ -578,7 +578,8 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     by hand, in a virtual machine; each rule broken in turn fails it),
     `test_ctl_login.sh`, and the emulator (the login app's uid resolves a
     blocked name, and any name while Unbound is down with falling back off).
-    **Not tried on a real login page yet.** Left out: (a) IPv6 DNS servers. A
+    A real login page works on the owner's Pixel 10 (item 74), but it did
+    before the module had any of this, too. Left out: (a) IPv6 DNS servers. A
     Wi-Fi that gives those too may have the login app ask them first, and
     Unbound answers (fixed since: item 72). (b) Android 16 may open the page in the default browser
     (a custom tab; Google's flag `captive_portal_custom_tabs`, or the Wi-Fi's
@@ -735,10 +736,13 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     module is disabled. On Android 17 the emulator also gets a Wi-Fi with a
     pretend sign-in page: without the module Chrome opens it, with it the
     login app does, and shows it (run 51953033971). The login app in that
-    image, taken apart, reads -1 as "never the browser". **Not seen: a real
-    sign-in page, and a tap on the notification.** The test sends what the tap
-    sends: taps had opened nothing with the module on, twice, for a reason not
-    found.
+    image, taken apart, reads -1 as "never the browser". The test sends what
+    a tap on the notification sends: taps had opened nothing with the module
+    on, twice, for a reason not found. On the owner's Pixel 10 (2026-12-27,
+    a build of this branch) the notification opens the login app, the page
+    loads and the sign-in works. It always did there, with Google's flag at 0
+    on 2026-12-22: so nothing is broken, but **a phone or Wi-Fi that would
+    open the browser has not been seen.**
 75. **A wake could be lost** (seen once, in the emulator on Android 14: a
     hotspot's rules came with the next poll, 30 s later). The supervisor ended
     its new sleep with SIGTERM when a wake had come since its last look, but

@@ -66,8 +66,8 @@ login app (Android 16 QPR2 and later), for who knows it.
 
 - That -1 keeps the page in the login app is seen in the Android 17 emulator
   with a pretend sign-in page (its Chrome opens the page without the module),
-  not on a phone, nor by tapping the notification: see item 74 of the
-  handoff.
+  not on a phone that would open the browser: the owner's never did. See item
+  74 of the handoff.
 
 ## Tests (A)
 
