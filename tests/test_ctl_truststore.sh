@@ -99,6 +99,22 @@ cmp -s "$TMP/ca.before" "$D/run/ca.pem" && pass || fail "trust: a failed build: 
 cmp -s "$TMP/stamp.before" "$D/run/ca.stamp" && pass || fail "trust: a failed build: the stamp kept"
 assert_eq "trust: a failed build: no work folder left" "" "$(ls -d "$D"/run/ca.work.* 2>/dev/null)"
 rm -f "$CS/00000000.9"
+# A turned-off certificate's copy that is cut short (a full /data, with room
+# again a moment later) matches nothing in the store: no bundle then, or that
+# certificate would be trusted again until something else changes.
+touch -t 202002020000 "$MU/0/cacerts-removed/$(chash "$A").0"
+_out="$( UNBOUND_CA_BUNDLE='' UNBOUND_CA_STORES="$CS" UNBOUND_MISC_USER="$MU"
+    . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/daemon.sh"; . "$MOD/lib/trust.sh"
+    eval "$(sed -n '/^_ca_der() {/,/^}/p' "$MOD/lib/trust.sh" | sed 's/^_ca_der()/_real_der()/')"
+    _ca_der() { if [ -e "$TMP/was-cut" ]; then _real_der "$1"; else true > "$TMP/was-cut"; _real_der "$1" | head -c 100; fi; }
+    ca_bundle )"
+[ -e "$TMP/was-cut" ] && pass || fail "trust: a copy cut short: the test cut one"
+assert_eq "trust: a copy cut short: the old bundle is printed" "$D/run/ca.pem" "$_out"
+in_bundle "$D/run/ca.pem" "$A2" && fail "trust: a copy cut short: A2 stays left out" || pass
+cmp -s "$TMP/stamp.before" "$D/run/ca.stamp" && pass || fail "trust: a copy cut short: the stamp kept, so it is built again"
+tctl update-lists --force >/dev/null 2>&1
+cmp -s "$TMP/stamp.before" "$D/run/ca.stamp" && fail "trust: a copy cut short: built the next time" || pass
+in_bundle "$D/run/ca.pem" "$A2" && fail "trust: a copy cut short: A2 left out of that too" || pass
 # One build at a time (the trust lock): a build waits for another's end,
 # and clears the work folders a killed one left.
 mkdir -p "$D/run/ca.work.99999"

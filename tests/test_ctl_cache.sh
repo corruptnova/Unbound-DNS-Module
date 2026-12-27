@@ -340,6 +340,17 @@ grep -q 'unwanted reply total reached threshold' "$D/log/unbound.log.1" && pass 
 new_log_has "emptied its cache after a flood of unwanted replies" && pass || fail "spoofing: a late warning: found"
 case "$(cat "$D/run/unwanted.last" 2>/dev/null)" in ''|*[!0-9]*) fail "spoofing: a late warning: the time kept" ;; *) pass ;; esac
 rm -f "$D/log/unbound.log" "$D/log/unbound.log.1" "$D/run/unwanted.pos"
+# A log that has not grown is not read, nor its position written again.
+printf 'Dec 10 12:00:00 unbound[4242:0] info: a line\n' > "$D/log/unbound.log"
+_n="$(
+    . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/daemon.sh"; . "$MOD/lib/blocked.sh"; . "$MOD/lib/cachesave.sh"
+    unwanted_scan
+    for _c in cat head tail mv grep; do eval "$_c() { echo $_c >> '$TMP/ran'; command $_c \"\$@\"; }"; done
+    unwanted_scan; echo "$? $(cat "$D/run/unwanted.pos")"
+)"
+assert_eq "spoofing: the log as before: nothing found, the position as it was" "1 45" "$_n"
+assert_eq "spoofing: the log as before: not read" "cat" "$(cat "$TMP/ran" 2>/dev/null)"
+rm -f "$D/log/unbound.log" "$D/run/unwanted.pos"
 # The troubleshooting report.
 assert_contains "diag: spoofing defence" "spoofing defence: Unbound emptied its cache after a flood of unwanted replies" "$(ctl diag)"
 ctl stop >/dev/null 2>&1

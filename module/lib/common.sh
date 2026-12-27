@@ -210,6 +210,39 @@ stopping() { [ "${_in_daemon:-0}" = 1 ] && [ -f "$RUN/stop" ]; }
 
 ubctl() { "$BIN/unbound-control" -c "$CTRL_CONF" "$@"; }
 
+# --- what is new in unbound.log --------------------------------------------------
+# Two readers go through it, each with a file that says how far it has come:
+# the blocked lookups (blocked.sh) and the search for Unbound's spoofing
+# warning (cachesave.sh). A last line still being written waits for the next
+# time.
+
+# ublog_state POSFILE: the log's size in $_ubs, how far it has been read as
+# POSFILE has it in $_ubr (0 when that is no number), and where to read from
+# in $_ubp: a log smaller than that is a new one, read from its start.
+ublog_state() {
+    _ubs="$(wc -c 2>/dev/null < "$UBLOG")"; _ubs="$((${_ubs:-0} + 0))"
+    ublog_pos "$1"
+    _ubp="$_ubr"; [ "$_ubs" -ge "$_ubp" ] || _ubp=0
+}
+ublog_pos() {
+    _ubr=""
+    [ -f "$1" ] && read -r _ubr < "$1"
+    case "$_ubr" in ''|*[!0-9]*) _ubr=0 ;; esac
+}
+
+# ublog_setpos POSFILE N: replaced in one step (a power cut leaves the old
+# one or the new one, never an empty file).
+ublog_setpos() { printf '%s\n' "$2" > "$1.tmp" && mv -f "$1.tmp" "$1"; }
+
+# ublog_new FILE: the bytes from $_ubp to $_ubs, and none written since.
+ublog_new() { tail -c +"$((_ubp + 1))" "$UBLOG" 2>/dev/null | head -c "$((_ubs - _ubp))" > "$1" 2>/dev/null; }
+
+# whole_lines FILE: how many bytes its complete lines are, in $_ubw.
+whole_lines() {
+    _ubw="$(wc -c < "$1")"
+    [ -z "$(tail -c 1 "$1")" ] || _ubw="$((_ubw - $(tail -n 1 "$1" | wc -c)))"
+}
+
 # ub_read NAME: print var/NAME with the Unbound user's rights. The Unbound
 # user can replace anything in var/, so root never opens files there itself:
 # links, folders, pipes, devices and files over 1 MB are refused.

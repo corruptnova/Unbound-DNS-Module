@@ -32,15 +32,18 @@ _ca_pem_body() {
 _ca_build() {
     _cb_w="$RUN/ca.work.$$"
     rm -rf "$RUN"/ca.work.*; mkdir -p "$_cb_w" || return 1
-    # Every removed copy as DER: $_cb_w/<hash>.<k>.der, its path in .src.
-    _cb_k=0
+    # Every removed copy as DER: $_cb_w/<hash>.<k>.der, its path in .src. Read
+    # back: one cut short (a full /data) would match nothing in the store, and
+    # its certificate be trusted again.
+    _cb_k=0; _cb_bad=0
     for _cb_f in "$MISC_USER"/*/cacerts-removed/*; do
         [ -f "$_cb_f" ] || continue
         _cb_k=$((_cb_k + 1)); _cb_n="${_cb_f##*/}"
         _ca_der "$_cb_f" > "$_cb_w/${_cb_n%.*}.$_cb_k.der"
+        _ca_der "$_cb_f" | cmp -s - "$_cb_w/${_cb_n%.*}.$_cb_k.der" || _cb_bad=1
         printf '%s\n' "$_cb_f" > "$_cb_w/${_cb_n%.*}.$_cb_k.src"
     done
-    _cb_kept=0; _cb_out=0; _cb_bad=0
+    _cb_kept=0; _cb_out=0
     true > "$_cb_w/bundle" || _cb_bad=1
     for _cb_s in "$1"/*; do
         [ -f "$_cb_s" ] || continue
@@ -48,14 +51,8 @@ _ca_build() {
         case "$_cb_n" in *.[0-9]*) ;; *) continue ;; esac
         _cb_h="${_cb_n%.*}"
         _cb_drop=0
-        _cb_dec=0
         for _cb_d in "$_cb_w/$_cb_h".*.der; do
-            [ -f "$_cb_d" ] || continue
-            if [ "$_cb_dec" = 0 ]; then
-                _ca_pem_body "$_cb_s" | base64 -d > "$_cb_w/store.der" 2>/dev/null
-                _cb_dec=1
-            fi
-            [ -s "$_cb_w/store.der" ] && cmp -s "$_cb_d" "$_cb_w/store.der" || continue
+            [ -s "$_cb_d" ] && _ca_pem_body "$_cb_s" | base64 -d 2>/dev/null | cmp -s - "$_cb_d" || continue
             _cb_drop=1; true > "${_cb_d%.der}.hit"
         done
         if [ "$_cb_drop" = 1 ]; then

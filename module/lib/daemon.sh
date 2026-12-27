@@ -885,14 +885,14 @@ rotate_logs() {
             # What Unbound wrote after that scan is taken just before the
             # emptying, scanned, kept in the copy, and its blocked lookups
             # past the count above are counted.
-            _rl_p="$(cat "$UNWANTED_POS" 2>/dev/null)"
-            case "$_rl_p" in ''|*[!0-9]*) _rl_p=0 ;; esac
-            _rl_b="$(cat "$BLOCKED_POS" 2>/dev/null)"
-            case "$_rl_b" in ''|*[!0-9]*) _rl_b=0 ;; esac
+            ublog_pos "$UNWANTED_POS"
+            # shellcheck disable=SC2154  # _ubr: ublog_pos (common.sh)
+            _rl_p="$_ubr"
+            ublog_pos "$BLOCKED_POS"; _rl_b="$_ubr"
             tail -c +"$((_rl_p + 1))" "$UBLOG" > "$RUN/ublog.tail" 2>/dev/null
             if true > "$UBLOG"; then
-                _blocked_setpos 0
-                unwanted_setpos 0
+                ublog_setpos "$BLOCKED_POS" 0
+                ublog_setpos "$UNWANTED_POS" 0
                 if [ -s "$RUN/ublog.tail" ]; then
                     ublog_filter < "$RUN/ublog.tail" >> "$UBLOG.1"
                     unwanted_found "$RUN/ublog.tail" || :
