@@ -778,7 +778,10 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     functions the same output on hundreds to thousands of generated inputs,
     and every test file has as many checks as before. shellcheck reads
     `ctl.sh` and `lib/` as one program since, so a misspelled shared name is
-    found. Older items here may use a function's former name.
+    found. What this missed at first: `smoke.sh` reads two of the module's
+    variables, by their former names, so most of its network DNS fallback
+    checks failed in CI; `test_build.sh` looks for that now. Older items here
+    may use a function's former name.
 
 ## What is left
 ### Decided by the owner

@@ -738,17 +738,17 @@ dot="$(sh_dev "cat /proc/net/tcp /proc/net/tcp6" | awk '$3 ~ /:0355$/ && $8 == 3
 [ "$dot" -gt 0 ] && ok "Unbound has TLS connections to port 853" || bad "no connection to port 853 from Unbound"
 # The kernel's last packets of a closed connection have no socket and pass
 # the port-853 block; else the server sends again and wakes the phone.
-for _f in iptables ip6tables; do
+for tables in iptables ip6tables; do
     # Built for both families, also without IPv6 NAT (as on this emulator):
     # it is a filter-table rule.
-    if ! sh_dev "test -f /data/adb/unbound/run/dot.$_f && $_f -w -C OUTPUT -j UNBOUND_DOT && echo yes" | has yes; then
-        bad "$_f: no DNS-over-TLS block"
+    if ! sh_dev "test -f /data/adb/unbound/run/dot.$tables && $tables -w -C OUTPUT -j UNBOUND_DOT && echo yes" | has yes; then
+        bad "$tables: no DNS-over-TLS block"
         continue
     fi
-    rules="$(sh_dev "$_f -w -S UNBOUND_DOT 2>&1")"
+    rules="$(sh_dev "$tables -w -S UNBOUND_DOT 2>&1")"
     case "$rules" in
-        *"socket-exists -j RETURN"*) ok "$_f: packets without a socket pass the DNS-over-TLS block" ;;
-        *) bad "$_f: the DNS-over-TLS block has no rule for packets without a socket: $rules" ;;
+        *"socket-exists -j RETURN"*) ok "$tables: packets without a socket pass the DNS-over-TLS block" ;;
+        *) bad "$tables: the DNS-over-TLS block has no rule for packets without a socket: $rules" ;;
     esac
 done
 out="$(ctl settings-apply RESOLVER=recursive)"
@@ -946,7 +946,7 @@ cut_unbound() {
 say "Unbound unable to resolve, the network's DNS servers answer (network DNS fallback)"
 # The network's DNS servers, read from dumpsys by the module's own function.
 nd_servers="$(sh_dev "UNBOUND_MODDIR=$MOD /data/adb/ksu/bin/busybox sh -c '. $MOD/lib/common.sh && . $MOD/lib/settings.sh \
-    && . $MOD/lib/daemon.sh && . $MOD/lib/fallback.sh && netdns_read && echo \$_nd_dns'")"
+    && . $MOD/lib/daemon.sh && . $MOD/lib/fallback.sh && netdns_read && echo \$net_dns'")"
 case " $nd_servers " in
     *" 10.0.2.3 "*) ok "the network's DNS servers read from dumpsys ($nd_servers)" ;;
     *) bad "network DNS servers from dumpsys: '$nd_servers'"
@@ -1127,7 +1127,7 @@ say "notification (cmd notification post, as the shell user)"
 # A problem has to last 10 minutes before it is posted; post one directly
 # with the supervisor's own function, the way it does.
 out="$(sh_dev "UNBOUND_MODDIR=$MOD /data/adb/ksu/bin/busybox sh -c '. $MOD/lib/common.sh && . $MOD/lib/daemon.sh \
-    && _sdk=\$(getprop ro.build.version.sdk) && notify_post \"Unbound DNS smoke test\" \"Posted by the emulator smoke test.\"; echo rc=\$?'")"
+    && android_sdk=\$(getprop ro.build.version.sdk) && notify_post \"Unbound DNS smoke test\" \"Posted by the emulator smoke test.\"; echo rc=\$?'")"
 [ "$out" = "rc=0" ] && ok "posted" || bad "notify_post: $out"
 # The dump is large: read all of it before looking. grep -q stops reading at
 # the first match, and with pipefail the cut-off adb counts as a failure.

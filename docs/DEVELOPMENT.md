@@ -156,6 +156,9 @@ on.
 - Everything in `module/lib/` shares its names with `ctl.sh`. shellcheck reads
   them as one program for that reason; look a name up in all of it before
   using it for something new.
+- `tests/emulator/smoke.sh` calls a few functions of `module/lib/` by
+  themselves and reads what they set. `test_build.sh` checks that the names
+  are still there; what they mean it cannot.
 
 ## Releases
 

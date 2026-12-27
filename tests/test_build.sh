@@ -114,4 +114,13 @@ for wf in release.yml check-updates.yml; do
     grep -q '^      fresh: true$' "$REPO_DIR/.github/workflows/$wf" && pass || fail "$wf builds afresh"
 done
 
+# The emulator script calls some of the module's functions by themselves, and
+# reads what they set: a name changed here only shows there, 20 minutes later.
+smoke_names="$(sed -e ':join' -e '/\\$/ { N; s/\\\n//; b join' -e '}' "$REPO_DIR/tests/emulator/smoke.sh" | grep -F '. $MOD/lib/' \
+    | grep -oE '(&&|;) _?[a-z0-9]+(_[a-z0-9]+)+|\\\$[a-z0-9]*(_[a-z0-9]+)+' | sed 's/.*[ $]//' | sort -u)"
+assert_contains "emulator script: its calls into the module are found" "notify_post" "$smoke_names"
+for name in $smoke_names; do
+    grep -rqw -- "$name" "$REPO_DIR/module/lib" && pass || fail "emulator script: the module has no $name"
+done
+
 done_testing
