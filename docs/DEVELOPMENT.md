@@ -378,7 +378,7 @@ the functions that check the WebUI's input. What is not valid is left out
 and listed as a note in the preview, which also shows `custom.conf`'s lines;
 `backup-show` gives the file's checksum and `backup-restore NAME ID` refuses
 another file. With the storage full it stops before anything is changed:
-`_broom` while reading, `backup_files` before the files are replaced, and
+`_backup_need_room` while reading, `backup_files` before the files are replaced, and
 going back moves the kept files, which needs no room. The restore itself is a
 settings change like the rest (`apply_with_rollback`), with the lists among
 the files that go back when Unbound does not come up. Locks: `apply`, then

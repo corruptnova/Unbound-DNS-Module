@@ -3,15 +3,15 @@
 # shellcheck shell=sh
 
 # netdns_read: the default network's DNS servers, from "dumpsys connectivity".
-# Sets _nd_net (the network's id, empty if there is none), _nd_none (1 when
-# Android says there is no default network) and _nd_dns (at most four,
+# Sets net_id (the network's id, empty if there is none), net_none (1 when
+# Android says there is no default network) and net_dns (at most four,
 # space-separated, in Android's order). IPv6 servers only when Unbound may
 # use IPv6 (ipv6_upstream), never link-local ones. Returns 0 when there is
-# at least one. Also sets _nd_lan (1 when its transports include WIFI or
-# ETHERNET and not VPN), _nd_vpn (1 when they include VPN) and _nd_domains
+# at least one. Also sets net_is_lan (1 when its transports include WIFI or
+# ETHERNET and not VPN), net_is_vpn (1 when they include VPN) and net_domains
 # (the domains it announces, space-separated; Android prints "null" for none),
-# _nd_tr (its transports, space-separated: WIFI, CELLULAR, VPN...) and
-# _nd_caps (its capabilities, "&"-separated, as Android prints them).
+# net_transports (its transports, space-separated: WIFI, CELLULAR, VPN...) and
+# net_capabilities (its capabilities, "&"-separated, as Android prints them).
 #
 # Android lists each network as one line, "NetworkAgentInfo{network{100} ...
 # ni{WIFI CONNECTED extra: "<Wi-Fi name>"} ... lp{{... DnsAddresses: [
@@ -27,90 +27,93 @@
 # domains (a VPN app sets its own) are not read as the transports. Text
 # Android prints inside nc{} after the transports could still pass for them.
 netdns_read() {
-    _nd_net=""; _nd_none=0; _nd_dns=""; _nd_list=""; _nd_n=0; _nd_seen=0; _nd_lan=0; _nd_vpn=0; _nd_domains=""
-    _nd_tr=""; _nd_caps=""
-    _nd_out="$(dumpsys connectivity 2>/dev/null | sed -n \
+    local dns_list count default_seen networks line id link noglob domains part
+    local transports wired word ipv6 rest address
+    net_id=""; net_none=0; net_dns=""; dns_list=""; count=0; default_seen=0; net_is_lan=0; net_is_vpn=0; net_domains=""
+    net_transports=""; net_capabilities=""
+    networks="$(dumpsys connectivity 2>/dev/null | sed -n \
         -e 's/^[[:space:]]*Active default network:[[:space:]]*/adn /p' \
         -e '/ lp{/s/^/nai /p')"
-    while IFS= read -r _nd_l; do
-        case "$_nd_l" in
+    while IFS= read -r line; do
+        case "$line" in
             "adn "*)
-                [ "$_nd_seen" = 0 ] || continue
-                _nd_seen=1; _nd_l="${_nd_l#adn }"
-                case "$_nd_l" in
-                    none) _nd_none=1 ;;
-                    [0-9]*) _nd_net="${_nd_l%%[!0-9]*}" ;;
+                [ "$default_seen" = 0 ] || continue
+                default_seen=1; line="${line#adn }"
+                case "$line" in
+                    none) net_none=1 ;;
+                    [0-9]*) net_id="${line%%[!0-9]*}" ;;
                 esac ;;
         esac
     done <<EOT
-$_nd_out
+$networks
 EOT
-    [ -n "$_nd_net" ] || return 1
-    while IFS= read -r _nd_l; do
-        case "$_nd_l" in "nai "*) ;; *) continue ;; esac
+    [ -n "$net_id" ] || return 1
+    while IFS= read -r line; do
+        case "$line" in "nai "*) ;; *) continue ;; esac
         # Its id: the first "network{N}", before its link.
-        _nd_id="${_nd_l%%" lp{"*}"; _nd_id="${_nd_id#*"network{"}"; _nd_id="${_nd_id%%"}"*}"
-        [ "$_nd_id" = "$_nd_net" ] || continue
-        _nd_l="${_nd_l#*" lp{"}"
-        _nd_lp="${_nd_l%" nc{"*}"
+        id="${line%%" lp{"*}"; id="${id#*"network{"}"; id="${id%%"}"*}"
+        [ "$id" = "$net_id" ] || continue
+        line="${line#*" lp{"}"
+        link="${line%" nc{"*}"
         # Split without expanding: a domain of "*" is text, not file names.
-        case "$-" in *f*) _nd_nog=1 ;; *) _nd_nog=0; set -f ;; esac
-        case "$_nd_lp" in
+        case "$-" in *f*) noglob=1 ;; *) noglob=0; set -f ;; esac
+        case "$link" in
             *" Domains: "*)
-                _nd_dom="${_nd_lp#*" Domains: "}"
-                _nd_dom="${_nd_dom%%" MTU:"*}"; _nd_dom="${_nd_dom%%" Routes:"*}"
-                _nd_dom="${_nd_dom%%" TcpBufferSizes:"*}"; _nd_dom="${_nd_dom%%" Stacked:"*}"
-                _nd_dom="${_nd_dom%%"}"*}"
-                while :; do case "$_nd_dom" in *,*) _nd_dom="${_nd_dom%%,*} ${_nd_dom#*,}" ;; *) break ;; esac; done
-                for _nd_t in $_nd_dom; do
-                    [ "$_nd_t" = null ] || _nd_domains="$_nd_domains $_nd_t"
+                domains="${link#*" Domains: "}"
+                domains="${domains%%" MTU:"*}"; domains="${domains%%" Routes:"*}"
+                domains="${domains%%" TcpBufferSizes:"*}"; domains="${domains%%" Stacked:"*}"
+                domains="${domains%%"}"*}"
+                while :; do case "$domains" in *,*) domains="${domains%%,*} ${domains#*,}" ;; *) break ;; esac; done
+                for part in $domains; do
+                    [ "$part" = null ] || net_domains="$net_domains $part"
                 done
-                _nd_domains="${_nd_domains# }" ;;
+                net_domains="${net_domains# }" ;;
         esac
-        case "$_nd_l" in
+        case "$line" in
             *" nc{[ Transports: "*)
-                _nd_trs="${_nd_l##*" nc{[ Transports: "}"; _nd_trs="${_nd_trs%%"]"*}"
+                transports="${line##*" nc{[ Transports: "}"; transports="${transports%%"]"*}"
                 # Its capabilities ("&"-separated), for the Network card.
-                case "$_nd_trs" in
-                    *"Capabilities: "*) _nd_caps="${_nd_trs#*"Capabilities: "}"; _nd_caps="${_nd_caps%%" "*}" ;;
+                case "$transports" in
+                    *"Capabilities: "*) net_capabilities="${transports#*"Capabilities: "}"; net_capabilities="${net_capabilities%%" "*}" ;;
                 esac
-                _nd_vpn=0; _nd_wired=0
-                _nd_trs="$_nd_trs|"
-                while [ -n "$_nd_trs" ]; do
-                    _nd_t="${_nd_trs%%|*}"; _nd_trs="${_nd_trs#*|}"
-                    # "WIFI|VPN Capabilities: ..." or "WIFI VPN": words up to the capabilities.
-                    for _nd_w in $_nd_t; do
-                        case "$_nd_w" in *:) break 2 ;; VPN) _nd_vpn=1 ;; WIFI|ETHERNET) _nd_wired=1 ;; esac
-                        _nd_tr="${_nd_tr:+$_nd_tr }$_nd_w"
+                net_is_vpn=0; wired=0
+                transports="$transports|"
+                while [ -n "$transports" ]; do
+                    part="${transports%%|*}"; transports="${transports#*|}"
+                    # "WIFI|VPN Capabilities: ..." or "WIFI VPN": words up to
+                    # the capabilities.
+                    for word in $part; do
+                        case "$word" in *:) break 2 ;; VPN) net_is_vpn=1 ;; WIFI|ETHERNET) wired=1 ;; esac
+                        net_transports="${net_transports:+$net_transports }$word"
                     done
                 done
-                [ "$_nd_wired" = 1 ] && [ "$_nd_vpn" = 0 ] && _nd_lan=1 ;;
+                [ "$wired" = 1 ] && [ "$net_is_vpn" = 0 ] && net_is_lan=1 ;;
         esac
-        [ "$_nd_nog" = 1 ] || set +f
-        case "$_nd_l" in *" DnsAddresses: ["*) ;; *) break ;; esac
-        _nd_l="${_nd_l#*" DnsAddresses: ["}"
-        _nd_list="${_nd_l%%"]"*}"
+        [ "$noglob" = 1 ] || set +f
+        case "$line" in *" DnsAddresses: ["*) ;; *) break ;; esac
+        line="${line#*" DnsAddresses: ["}"
+        dns_list="${line%%"]"*}"
         break
     done <<EOT
-$_nd_out
+$networks
 EOT
-    ipv6_upstream && _nd_v6=1 || _nd_v6=0
-    _nd_rest="$_nd_list,"
-    while [ -n "$_nd_rest" ] && [ "$_nd_n" -lt 4 ]; do
-        _nd_a="${_nd_rest%%,*}"; _nd_rest="${_nd_rest#*,}"
-        _nd_a="${_nd_a#"${_nd_a%%[! ]*}"}"; _nd_a="${_nd_a%"${_nd_a##*[! ]}"}"
-        _nd_a="${_nd_a##*/}"                    # "/10.0.2.3", or "host/10.0.2.3"
-        case "$_nd_a" in
+    ipv6_upstream && ipv6=1 || ipv6=0
+    rest="$dns_list,"
+    while [ -n "$rest" ] && [ "$count" -lt 4 ]; do
+        address="${rest%%,*}"; rest="${rest#*,}"
+        address="${address#"${address%%[! ]*}"}"; address="${address%"${address##*[! ]}"}"
+        address="${address##*/}"                    # "/10.0.2.3", or "host/10.0.2.3"
+        case "$address" in
             *[!0-9.]*|*.*.*.*.*) ;;
-            [0-9]*.[0-9]*.[0-9]*.[0-9]*) _nd_dns="$_nd_dns $_nd_a"; _nd_n=$((_nd_n + 1)); continue ;;
+            [0-9]*.[0-9]*.[0-9]*.[0-9]*) net_dns="$net_dns $address"; count=$((count + 1)); continue ;;
         esac
-        case "$_nd_a" in
+        case "$address" in
             *[!0-9A-Fa-f:.]*|[Ff][Ee][89AaBb][0-9A-Fa-f]:*) ;;
-            *:*:*) [ "$_nd_v6" = 1 ] && { _nd_dns="$_nd_dns $_nd_a"; _nd_n=$((_nd_n + 1)); } ;;
+            *:*:*) [ "$ipv6" = 1 ] && { net_dns="$net_dns $address"; count=$((count + 1)); } ;;
         esac
     done
-    _nd_dns="${_nd_dns# }"
-    [ -n "$_nd_dns" ]
+    net_dns="${net_dns# }"
+    [ -n "$net_dns" ]
 }
 
 # upstream_network ADDR...: Unbound forwards everything to these servers, and
@@ -215,28 +218,29 @@ custom_zones() {
 # zones' forwards (localnames.sh) are left alone; a reload drops them, and
 # the supervisor makes them again (localnames_reloaded).
 upstream_restore() {
+    local result permissive
     if custom_sets_root; then
         write_main_conf
         stats_bank                      # a reload zeroes Unbound's counters
-        reload_unbound fresh; _ur=$?
+        reload_unbound fresh; result=$?
         # 2: Unbound was restarted meanwhile, and starts on its own upstream.
-        [ "$_ur" = 0 ] || [ "$_ur" = 2 ]
+        [ "$result" = 0 ] || [ "$result" = 2 ]
         return
     fi
     if [ "$(opt RESOLVER)" = recursive ]; then
-        _ur="$(ubctl forward_remove +i . 2>/dev/null)"
+        result="$(ubctl forward_remove +i . 2>/dev/null)"
     else
         # shellcheck disable=SC2046  # one server per word
-        _ur="$(ubctl forward_add +t . $(configured_forwarders) 2>/dev/null)"
-        [ "$_ur" = ok ] && _ur="$(ubctl insecure_remove . 2>/dev/null)"
+        result="$(ubctl forward_add +t . $(configured_forwarders) 2>/dev/null)"
+        [ "$result" = ok ] && result="$(ubctl insecure_remove . 2>/dev/null)"
     fi
-    _ur_pm=no
-    [ "$(opt DNSSEC)" = 1 ] && _ur_pm="$(_yn "$(opt DNSSEC_PERMISSIVE)")"
-    [ "$_ur" = ok ] && _ur="$(ubctl set_option val-permissive-mode: "$_ur_pm" 2>/dev/null)"
+    permissive=no
+    [ "$(opt DNSSEC)" = 1 ] && permissive="$(yes_or_no "$(opt DNSSEC_PERMISSIVE)")"
+    [ "$result" = ok ] && result="$(ubctl set_option val-permissive-mode: "$permissive" 2>/dev/null)"
     ubctl flush_zone . >/dev/null 2>&1
     ubctl flush_bogus >/dev/null 2>&1
     ubctl flush_negative >/dev/null 2>&1
-    [ "$_ur" = ok ]
+    [ "$result" = ok ]
 }
 
 # --- the test Unbound -------------------------------------------------------------
@@ -251,25 +255,26 @@ upstream_restore() {
 # the main configuration as it is now. "hide": with options that hide the
 # server's name (test-options.conf), whatever the main one does.
 write_test_conf() {
-    _tk="$(ub_read root.key 2>/dev/null)"
+    local anchor options
+    anchor="$(ub_read root.key 2>/dev/null)"
     # Without an anchor it would not validate, and so pass where the main
     # one fails: the shipped one is used instead.
-    [ -n "$_tk" ] || _tk="$(cat "$MODDIR/conf/root.key" 2>/dev/null)"
-    printf '%s\n' "$_tk" > "$DATA/test-root.key" || return 1
+    [ -n "$anchor" ] || anchor="$(cat "$MODDIR/conf/root.key" 2>/dev/null)"
+    printf '%s\n' "$anchor" > "$DATA/test-root.key" || return 1
     write_runtime_conf "$TEST_PORT" "$DATA/test-runtime.conf" || return 1
-    _wt_o=options.conf
+    options=options.conf
     if [ "${1:-}" = hide ]; then
-        _wt_o=test-options.conf
+        options=test-options.conf
         awk '/^[ \t]*tls-use-sni:/ { next }
             { print }
-            /^server:$/ && !d { print "    tls-use-sni: no"; d = 1 }' "$OPTIONS_CONF" > "$DATA/$_wt_o" || return 1
-        chown 0:"$UB_UID" "$DATA/$_wt_o" 2>/dev/null
-        chmod 0640 "$DATA/$_wt_o"
+            /^server:$/ && !d { print "    tls-use-sni: no"; d = 1 }' "$OPTIONS_CONF" > "$DATA/$options" || return 1
+        chown 0:"$UB_UID" "$DATA/$options" 2>/dev/null
+        chmod 0640 "$DATA/$options"
     fi
     sed -e '/^include: "[^"]*\/control\.conf"$/d' \
         -e '/^include: "[^"]*\/blocklist\.conf"$/d' \
         -e 's|^include: "\(.*\)/runtime\.conf"$|include: "\1/test-runtime.conf"|' \
-        -e 's|^include: "\(.*\)/options\.conf"$|include: "\1/'"$_wt_o"'"|' \
+        -e 's|^include: "\(.*\)/options\.conf"$|include: "\1/'"$options"'"|' \
         -e 's|^\([[:space:]]*\)auto-trust-anchor-file:[[:space:]]*"\(.*\)/var/root\.key"|\1trust-anchor-file: "\2/test-root.key"|' \
         "$CONF" > "$TEST_CONF.tmp" && mv -f "$TEST_CONF.tmp" "$TEST_CONF" || return 1
     chown 0:"$UB_UID" "$TEST_CONF" "$DATA/test-runtime.conf" "$DATA/test-root.key" 2>/dev/null
@@ -286,66 +291,70 @@ test_unbound_nap() { sleep 0.2 2>/dev/null || sleep 1; }
 # not listening within UNBOUND_TEST_START_TIMEOUT (10) s, or the supervisor
 # is stopping.
 test_unbound_check() {
+    local pid deadline result
     test_unbound_stop
     write_test_conf "${1:-}" || return 1
     "$BIN/unbound" -d -c "$TEST_CONF" > "$RUN/test-unbound.log" 2>&1 &
-    _tu=$!
-    echo "$_tu" > "$RUN/test-unbound.pid"
-    _tu_end=$(( $(now) + ${UNBOUND_TEST_START_TIMEOUT:-10} ))
-    _tu_at="$(printf '0100007F:%04X' "$TEST_PORT")"   # 127.0.0.1:5336 in /proc/net/udp
-    _tu_ok=2                                        # it never listened
-    while alive "$_tu" && ! stopping; do
+    pid=$!
+    echo "$pid" > "$RUN/test-unbound.pid"
+    deadline=$(( $(now) + ${UNBOUND_TEST_START_TIMEOUT:-10} ))
+    test_socket="$(printf '0100007F:%04X' "$TEST_PORT")"   # 127.0.0.1:5336 in /proc/net/udp
+    result=2                                        # it never listened
+    while alive "$pid" && ! stopping; do
         if test_unbound_listens; then
-            _tu_ok=1
+            result=1
             if health_probe "$TEST_PORT" || { ! stopping && health_probe "$TEST_PORT"; }; then
-                _tu_ok=0
+                result=0
             fi
             break
         fi
-        [ "$(now)" -lt "$_tu_end" ] || break
+        [ "$(now)" -lt "$deadline" ] || break
         test_unbound_nap
     done
     test_unbound_stop
-    return "$_tu_ok"
+    return "$result"
 }
 
-# test_unbound_listens: 127.0.0.1:5336 ($_tu_at) is in /proc/net/udp, owned
+# test_unbound_listens: 127.0.0.1:5336 ($test_socket) is in /proc/net/udp, owned
 # by root (Unbound opens its ports before it switches user) or by the
 # Unbound user. Something else on that port, an app (its own uid), is not
 # the test Unbound.
 test_unbound_listens() {
-    _tl_f="${UNBOUND_PROC_NET_UDP:-/proc/net/udp}"
-    [ -r "$_tl_f" ] || return 1
+    local file _slot address _remote _state _queues _timer _retransmits uid _rest
+    file="${UNBOUND_PROC_NET_UDP:-/proc/net/udp}"
+    [ -r "$file" ] || return 1
     # shellcheck disable=SC2034  # the fields before the uid are only skipped
-    while read -r _tl_sl _tl_la _tl_ra _tl_st _tl_q _tl_tr _tl_rt _tl_uid _tl_rest; do
-        [ "$_tl_la" = "$_tu_at" ] || continue
-        case "$_tl_uid" in 0|"$UB_UID") return 0 ;; esac
-    done < "$_tl_f"
+    while read -r _slot address _remote _state _queues _timer _retransmits uid _rest; do
+        [ "$address" = "$test_socket" ] || continue
+        case "$uid" in 0|"$UB_UID") return 0 ;; esac
+    done < "$file"
     return 1
 }
 
 # test_unbound_why: the last line the test Unbound wrote, without its time
 # and process prefix.
 test_unbound_why() {
-    _tw="$(tail -n 1 "$RUN/test-unbound.log" 2>/dev/null | tr -d '\r' | sed 's/^\[[0-9]*\] [^ ]* //' | cut -c1-200)"
-    echo "${_tw:-no output}"
+    local line
+    line="$(tail -n 1 "$RUN/test-unbound.log" 2>/dev/null | tr -d '\r' | sed 's/^\[[0-9]*\] [^ ]* //' | cut -c1-200)"
+    echo "${line:-no output}"
 }
 
 # test_unbound_stop: stop the test Unbound named in run/, if it is one (a
 # pid left from before a reboot may be someone else's now).
 test_unbound_stop() {
-    _ts="$(cat "$RUN/test-unbound.pid" 2>/dev/null)"
-    case "$_ts" in
+    local pid deadline
+    pid="$(cat "$RUN/test-unbound.pid" 2>/dev/null)"
+    case "$pid" in
         ''|*[!0-9]*) ;;
         *)
-            if alive "$_ts" test.conf; then
-                kill "$_ts" 2>/dev/null
-                _ts_end=$(( $(now) + 5 ))
-                while alive "$_ts" && [ "$(now)" -lt "$_ts_end" ]; do test_unbound_nap; done
-                alive "$_ts" && kill -9 "$_ts" 2>/dev/null
-                wait "$_ts" 2>/dev/null
-            elif ! alive "$_ts"; then
-                wait "$_ts" 2>/dev/null          # collects it, if it was ours
+            if alive "$pid" test.conf; then
+                kill "$pid" 2>/dev/null
+                deadline=$(( $(now) + 5 ))
+                while alive "$pid" && [ "$(now)" -lt "$deadline" ]; do test_unbound_nap; done
+                alive "$pid" && kill -9 "$pid" 2>/dev/null
+                wait "$pid" 2>/dev/null
+            elif ! alive "$pid"; then
+                wait "$pid" 2>/dev/null          # collects it, if it was ours
             fi ;;
     esac
     rm -f "$RUN/test-unbound.pid"
@@ -357,9 +366,10 @@ test_unbound_stop() {
 
 # netdns_switched: the Unbound running now forwards to the network's servers.
 netdns_switched() {
-    _ns_pid=""
-    read -r _ns_pid _ns_rest 2>/dev/null < "$RUN/netdns"
-    [ -n "$_ns_pid" ] && [ "$_ns_pid" = "${_child:-}" ] && child_alive
+    local pid
+    pid=""
+    read -r pid netdns_servers 2>/dev/null < "$RUN/netdns"
+    [ -n "$pid" ] && [ "$pid" = "${child_pid:-}" ] && child_alive
 }
 
 # netdns_end: Unbound back to its own upstream. One that does not take it
@@ -386,5 +396,5 @@ netdns_reapply() {
     rm -f "$RUN/reloaded"
     netdns_switched || return 0
     # shellcheck disable=SC2086  # one server per word
-    upstream_network $_ns_rest || _h_next=0
+    upstream_network $netdns_servers || health_next=0
 }

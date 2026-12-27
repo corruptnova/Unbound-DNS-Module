@@ -219,15 +219,15 @@ mkdir "$TMP/mp/module.prop.new"
 ( UNBOUND_MODDIR="$TMP/mp"; . "$MOD/lib/common.sh"; . "$MOD/lib/daemon.sh"; module_status "S" ) 2>/dev/null
 assert_eq "new file not writable: module.prop unchanged" "$(printf 'id=x\ndescription=D')" "$(cat "$TMP/mp/module.prop")"
 rmdir "$TMP/mp/module.prop.new"
-# shellcheck disable=SC2154  # _tg is set by thousands (daemon.sh)
+# shellcheck disable=SC2154  # with_commas is set by thousands (daemon.sh)
 assert_eq "counts with thousands separators" "0 7 999 1,000 12,345 312,456 1,234,567" \
     "$( . "$MOD/lib/common.sh"; . "$MOD/lib/daemon.sh"
-        for n in 0 7 999 1000 12345 312456 1234567; do thousands "$n"; printf '%s ' "$_tg"; done | sed 's/ $//')"
+        for n in 0 7 999 1000 12345 312456 1234567; do thousands "$n"; printf '%s ' "$with_commas"; done | sed 's/ $//')"
 
 # --- the network's DNS servers, read from dumpsys ----------------------------------
 # The stub also lists a second network (192.0.2.99), which must never be read.
 # shellcheck disable=SC2154  # _nd_* are set by netdns_read (fallback.sh)
-nd() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/daemon.sh"; . "$MOD/lib/fallback.sh"; netdns_read; echo "rc=$? net=$_nd_net dns=$_nd_dns lan=$_nd_lan domains=$_nd_domains" ); }
+nd() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/settings.sh"; . "$MOD/lib/daemon.sh"; . "$MOD/lib/fallback.sh"; netdns_read; echo "rc=$? net=$net_id dns=$net_dns lan=$net_is_lan domains=$net_domains" ); }
 printf ' /10.0.2.3,/10.0.2.4 ' > "$STUB_STATE/dns-servers"
 assert_eq "network DNS: Android 14 format" "rc=0 net=100 dns=10.0.2.3 10.0.2.4 lan=1 domains=" "$(nd)"
 printf '10.0.2.3' > "$STUB_STATE/dns-servers"
@@ -287,8 +287,8 @@ assert_eq "network: a VPN's domains are not read as transports" \
 rm -f "$STUB_STATE/transport" "$STUB_STATE/domains"
 
 # net_key: a fingerprint of the phone's addresses, from shell builtins only.
-# shellcheck disable=SC2154  # _nk is set by net_key (localnames.sh)
-nk() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/localnames.sh"; net_key; echo "$_nk" ); }
+# shellcheck disable=SC2154  # address_key is set by net_key (localnames.sh)
+nk() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/localnames.sh"; net_key; echo "$address_key" ); }
 k1="$(nk)"; m="$(wc -l < "$STUB_STATE/calls.log")"
 assert_eq "net_key: same files, same key" "$k1" "$(nk)"
 assert_eq "net_key: no dumpsys call" "" "$(tail -n "+$((m + 1))" "$STUB_STATE/calls.log")"

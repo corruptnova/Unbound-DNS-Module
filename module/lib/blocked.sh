@@ -14,7 +14,6 @@ blocked_mark_end() {
 }
 
 # _blocked_mark: the same, for a caller that holds the blocked lock.
-# shellcheck disable=SC2154  # _ub*: ublog_state, whole_lines (common.sh)
 _blocked_mark() {
     ublog_state "$BLOCKED_POS"
     ublog_setpos "$BLOCKED_POS" "$log_size"
@@ -25,10 +24,8 @@ _blocked_mark() {
 # has not changed (no lock taken then). Always returns 0.
 blocked_fold() {
     setting_var LOG_BLOCKED 0
-    # shellcheck disable=SC2154  # setting_value is set by setting_var (common.sh)
     [ "$setting_value" = 1 ] && [ -f "$UBLOG" ] || return 0
     ublog_state "$BLOCKED_POS"
-    # shellcheck disable=SC2154
     [ "$log_size" -ne "$log_read_to" ] || return 0
     lock_wait blocked 10 || return 0
     _blocked_fold
@@ -43,25 +40,21 @@ blocked_fold() {
 _blocked_fold() {
     local new_lines
     setting_var LOG_BLOCKED 0
-    # shellcheck disable=SC2154  # setting_value is set by setting_var (common.sh)
     [ "$setting_value" = 1 ] && [ -f "$UBLOG" ] || return 0
     ublog_state "$BLOCKED_POS"
-    # shellcheck disable=SC2154
     [ "$log_size" -ge "$log_read_to" ] || ublog_setpos "$BLOCKED_POS" 0
-    # shellcheck disable=SC2154
     [ "$log_size" -gt "$log_from" ] || return 0
     new_lines="$BLOCKED_FILE.tmp.$$.in"
     ublog_new "$new_lines"
-    # shellcheck disable=SC2154
     _blocked_count "$new_lines" && [ "$whole_bytes" -gt 0 ] && ublog_setpos "$BLOCKED_POS" "$((log_from + whole_bytes))"
     rm -f "$new_lines"
     return 0
 }
 
-# _blocked_count FILE: FILE's complete lines (up to its last newline) into
-# the tally, for a caller that holds the blocked lock; $whole_bytes: how many bytes
-# those are. Returns 1, having counted nothing, when the new tally could not
-# be written.
+# _blocked_count FILE: FILE's complete lines (up to its last newline) into the
+# tally, for a caller that holds the blocked lock; $whole_bytes: how many bytes
+# those are. Returns 1, having counted nothing, when the new tally could not be
+# written.
 _blocked_count() {
     local new_tally header
     whole_lines "$1"

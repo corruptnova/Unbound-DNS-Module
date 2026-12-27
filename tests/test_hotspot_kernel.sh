@@ -169,7 +169,7 @@ all_answer() {
 
 # --- without the module; with its redirect alone ------------------------------------------------
 assert_eq "without the module: nothing blocked" "192.0.2.9 192.0.2.9" "$(ask on_dev "$P4" $BAD) $(ask on_dev "$S4" $BAD)"
-_maint=1; redirect_apply && pass || fail "redirect up"
+maintenance=1; redirect_apply && pass || fail "redirect up"
 assert_eq "asking the phone, before the hotspot's own rules: blocked" NXDOMAIN "$(ask on_dev "$P4" $BAD)"
 assert_eq "asking the phone, before them: its encrypted DNS server's name resolves" 192.0.2.10 "$(ask on_dev "$P4" $DOH)"
 assert_eq "the phone's own apps: that name refused" NXDOMAIN "$(ask "" "$S4" $DOH)"

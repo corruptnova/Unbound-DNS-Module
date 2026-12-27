@@ -43,8 +43,8 @@ login_app_uids() {
 # _login_uids: those a rule may be for, once each: never Android's own.
 _login_uids() { login_app_uids | awk '$1 % 100000 >= 10000 && !seen[$1]++'; }
 
-# _login_chain TABLE HOOK [rebuild]: UNBOUND_LOGIN in TABLE, with its jump
-# from HOOK, for the uids in $login_uids. One in place stays as it is, unless its
+# _login_chain TABLE HOOK [rebuild]: UNBOUND_LOGIN in TABLE, with its jump from
+# HOOK, for the uids in $login_uids. One in place stays as it is, unless its
 # rules may be other ones (rebuild).
 _login_chain() {
     local uid
@@ -117,8 +117,8 @@ _login_del() {
 
 LOGIN_TAB="captive_portal_login captive_portal_custom_tabs"
 
-# logintab_now: the phone's own value for the flag, in $tab_override; empty: none.
-# Fails if Android does not answer.
+# logintab_now: the phone's own value for the flag, in $tab_override; empty:
+# none. Fails if Android does not answer.
 logintab_now() {
     tab_override="$(device_config list_local_overrides 2>/dev/null)" || return 1
     tab_override="$(printf '%s\n' "$tab_override" | sed -n "s|^${LOGIN_TAB% *}/${LOGIN_TAB#* }=||p")"
@@ -170,12 +170,11 @@ logintab_set() {
 
 # logintab_tick: on each pass of the supervisor. Once Android has started, and
 # then on maintenance passes.
-# shellcheck disable=SC2154  # _applied and _maint are the supervisor's (daemon.sh)
 logintab_tick() {
     setting_var REDIRECT 1
     if [ "$setting_value" != 1 ]; then logintab_restore; tab_checked=0; return 0; fi
-    [ "$_applied" = 1 ] || return 0
-    [ "$tab_checked" = 0 ] || [ "$_maint" = 1 ] || return 0
+    [ "$redirect_applied" = 1 ] || return 0
+    [ "$tab_checked" = 0 ] || [ "$maintenance" = 1 ] || return 0
     [ "$(getprop sys.boot_completed 2>/dev/null)" = 1 ] || return 0
     tab_checked=1
     logintab_set

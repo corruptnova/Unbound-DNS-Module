@@ -49,13 +49,14 @@ log() {
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
-# setting_var KEY [DEFAULT]: the value in $setting_value (the last line for KEY wins;
-# empty is DEFAULT). Starts no process (for the supervisor's quiet path).
+# setting_var KEY [DEFAULT]: the value in $setting_value (the last line for KEY
+# wins; empty is DEFAULT). Starts no process (for the supervisor's quiet path).
 setting_var() {
+    local line
     setting_value=""
     if [ -f "$SETTINGS" ]; then
-        while IFS= read -r _sline || [ -n "$_sline" ]; do
-            case "$_sline" in "$1="*) setting_value="${_sline#*=}" ;; esac
+        while IFS= read -r line || [ -n "$line" ]; do
+            case "$line" in "$1="*) setting_value="${line#*=}" ;; esac
         done < "$SETTINGS"
     fi
     [ -n "$setting_value" ] || setting_value="${2:-}"
@@ -224,8 +225,8 @@ ubctl() { "$BIN/unbound-control" -c "$CTRL_CONF" "$@"; }
 # time.
 
 # ublog_state POSFILE: the log's size in $log_size, how far it has been read as
-# POSFILE has it in $log_read_to (0 when that is no number), and where to read from
-# in $log_from: a log smaller than that is a new one, read from its start.
+# POSFILE has it in $log_read_to (0 when that is no number), and where to read
+# from in $log_from: a log smaller than that is a new one, read from its start.
 ublog_state() {
     log_size="$(wc -c 2>/dev/null < "$UBLOG")"; log_size="$((${log_size:-0} + 0))"
     ublog_pos "$1"

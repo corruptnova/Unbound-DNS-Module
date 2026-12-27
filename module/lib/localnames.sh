@@ -36,23 +36,24 @@ LOCAL_REVERSE="10.in-addr.arpa. 16.172.in-addr.arpa. 17.172.in-addr.arpa. \
 # Unbound answers these itself ("does not exist"), which keeps the lookups
 # off the internet: lifted only while they are forwarded.
 LOCAL_BUILTIN="home.arpa. $LOCAL_REVERSE"
-LN_STATE="$RUN/localnames"
+LOCALNAMES_STATE="$RUN/localnames"
 
-# net_key: sets _nk to a fingerprint of the phone's addresses (IPv6 from
+# net_key: sets address_key to a fingerprint of the phone's addresses (IPv6 from
 # if_inet6, IPv4 "host LOCAL" ones from fib_trie). It changes when the network
 # does, and it is cheap: shell builtins only, no process, so the supervisor
 # can call it every pass instead of "dumpsys connectivity".
 net_key() {
-    _nk=""
-    _nk_prev=""
+    local address_line line
+    address_key=""
+    address_line=""
     if [ -r "${UNBOUND_IF_INET6:-/proc/net/if_inet6}" ]; then
-        while IFS= read -r _nk_l; do _nk="$_nk$_nk_l;"; done < "${UNBOUND_IF_INET6:-/proc/net/if_inet6}"
+        while IFS= read -r line; do address_key="$address_key$line;"; done < "${UNBOUND_IF_INET6:-/proc/net/if_inet6}"
     fi
     if [ -r "${UNBOUND_FIB_TRIE:-/proc/net/fib_trie}" ]; then
-        while IFS= read -r _nk_l; do
-            case "$_nk_l" in
-                *"/32 host LOCAL"*) _nk="$_nk${_nk_prev#*-- };" ;;
-                *"|-- "*) _nk_prev="$_nk_l" ;;
+        while IFS= read -r line; do
+            case "$line" in
+                *"/32 host LOCAL"*) address_key="$address_key${address_line#*-- };" ;;
+                *"|-- "*) address_line="$line" ;;
             esac
         done < "${UNBOUND_FIB_TRIE:-/proc/net/fib_trie}"
     fi
@@ -68,98 +69,97 @@ net_key() {
 # can keep every address), in or out of the network DNS fallback; or
 # after a reload or a start, or when the switch changed.
 localnames_tick() {
+    local applied_setting in_fallback
     stopping && return 0
     if [ -f "$RUN/localnames.reload" ]; then
         localnames_apply force
         return 0
     fi
     setting_var LOCAL_NAMES 1
-    _lt_w=""
-    read -r _lt_w 2>/dev/null < "$RUN/localnames.want"
-    # shellcheck disable=SC2154  # setting_value is set by setting_var (common.sh)
-    if [ "$setting_value" != "$_lt_w" ] || [ "${_maint:-0}" = 1 ]; then
+    applied_setting=""
+    read -r applied_setting 2>/dev/null < "$RUN/localnames.want"
+    if [ "$setting_value" != "$applied_setting" ] || [ "${maintenance:-0}" = 1 ]; then
         localnames_apply
         return 0
     fi
     [ "$setting_value" = 1 ] || return 0              # off, and put back when it was turned off
-    if [ "${_ln_again:-0}" = 1 ]; then
-        _ln_again=0
+    if [ "${zones_look_again:-0}" = 1 ]; then
+        zones_look_again=0
         localnames_apply
         return 0
     fi
-    _lt_fb=0; [ -f "$RUN/netdns" ] && _lt_fb=1
-    if [ "$_lt_fb" != "${_ln_fb:-0}" ]; then
+    in_fallback=0; [ -f "$RUN/netdns" ] && in_fallback=1
+    if [ "$in_fallback" != "${zones_in_fallback:-0}" ]; then
         localnames_apply
         return 0
     fi
     net_key
-    [ "$_nk" = "${_ln_key:-}" ] && return 0
+    [ "$address_key" = "${zones_address_key:-}" ] && return 0
     localnames_apply
-    _ln_again=1
+    zones_look_again=1
 }
 
 # localnames_apply [force]: make Unbound forward what it should now, for
 # the default network as "dumpsys connectivity" has it (netdns_read).
 # "force": Unbound was just reloaded or started, so every zone is made
-# again (_ln_begin), and what it answered for these names meanwhile is
+# again (_localnames_begin), and what it answered for these names meanwhile is
 # flushed.
 localnames_apply() {
+    local setting applied_setting domain
     [ "${1:-}" = force ] && rm -f "$RUN/localnames.reload"
-    _ln_begin "${1:-}"
+    _localnames_begin "${1:-}"
     setting_var LOCAL_NAMES 1
-    _la_want="$setting_value"
-    _la_lw=""
-    read -r _la_lw 2>/dev/null < "$RUN/localnames.want"
-    [ "$_la_lw" = "$_la_want" ] || echo "$_la_want" > "$RUN/localnames.want"
-    if [ "$_la_want" != 1 ]; then
+    setting="$setting_value"
+    applied_setting=""
+    read -r applied_setting 2>/dev/null < "$RUN/localnames.want"
+    [ "$applied_setting" = "$setting" ] || echo "$setting" > "$RUN/localnames.want"
+    if [ "$setting" != 1 ]; then
         localnames_off "turned off in Settings"
         return 0
     fi
     netdns_read
-    if [ -z "$_nd_net" ]; then
+    if [ -z "$net_id" ]; then
         localnames_off "no network"
         return 0
     fi
     # What is known of a network holds for that network only.
     # Its servers may have the same addresses as the last network's (two
     # routers at 192.168.1.1), so its names are flushed either way.
-    if [ "$_nd_net" != "$_la_net" ]; then
-        _la_net="$_nd_net"; _la_checked=""; _la_flush=force
+    if [ "$net_id" != "$zones_net" ]; then
+        zones_net="$net_id"; checked_domains=""; flush_mode=force
     fi
-    _la_ann=""
-    [ -z "$_nd_domains" ] || _la_ann="$(printf '%s' "$_nd_domains" | tr 'A-Z' 'a-z')"
-    # shellcheck disable=SC2154  # _nd_vpn is set by netdns_read (fallback.sh)
-    if [ "$_nd_lan" != 1 ]; then
-        # shellcheck disable=SC2154  # _nd_tr is set by netdns_read (fallback.sh)
-        if [ "$_nd_vpn" = 1 ]; then localnames_off VPN
+    announced_domains=""
+    [ -z "$net_domains" ] || announced_domains="$(printf '%s' "$net_domains" | tr 'A-Z' 'a-z')"
+    if [ "$net_is_lan" != 1 ]; then
+        if [ "$net_is_vpn" = 1 ]; then localnames_off VPN
         else
-            case " $_nd_tr " in
+            case " $net_transports " in
                 *" CELLULAR "*) localnames_off "mobile data" ;;
                 "  ") localnames_off "Android did not list this network's type" ;;
                 *[!A-Z_\ ]*) localnames_off "not Wi-Fi or Ethernet" ;;
-                *) localnames_off "not Wi-Fi or Ethernet: $_nd_tr" ;;
+                *) localnames_off "not Wi-Fi or Ethernet: $net_transports" ;;
             esac
         fi
         return 0
     fi
-    if [ -z "$_nd_dns" ]; then
+    if [ -z "$net_dns" ]; then
         localnames_off "no DNS servers for this network"
         return 0
     fi
-    _la_srv="$_nd_dns"; _la_why=""
-    _ln_judge
-    _la_zones="$LOCAL_FIXED $LOCAL_REVERSE"
-    for _la_d in $_la_dom; do _la_zones="$_la_zones $_la_d."; done
-    _ln_make
+    wanted_servers="$net_dns"; off_reason=""
+    _prove_domains_local
+    wanted_zones="$LOCAL_FIXED $LOCAL_REVERSE"
+    for domain in $proven_domains; do wanted_zones="$wanted_zones $domain."; done
+    _localnames_make
 }
 
 # localnames_off REASON: Unbound forwards none of the local zones, and
 # answers for home.arpa and the private reverse zones itself again, as
 # without this feature.
 localnames_off() {
-    [ "${_la_ctx:-0}" = 1 ] || _ln_begin
-    _la_srv=""; _la_zones=""; _la_dom=""; _la_why="$1"
-    _ln_make
+    [ "${zones_loaded:-0}" = 1 ] || _localnames_begin
+    wanted_servers=""; wanted_zones=""; proven_domains=""; off_reason="$1"
+    _localnames_make
 }
 
 # localnames_reloaded: called wherever Unbound has reloaded, which drops its
@@ -171,333 +171,345 @@ localnames_reloaded() {
 }
 
 # localnames_domains: the announced domains proven local, for options.conf.
-localnames_domains() { _ln_load; printf '%s\n' "$_ls_domain"; }
+localnames_domains() { _localnames_load; printf '%s\n' "$saved_proven"; }
 
 # localnames_info: one line for ctl.sh diag.
 localnames_info() {
-    _ln_load
-    if ! unbound_running; then _li="off (Unbound is not running)"
-    elif [ -n "$_ls_servers" ]; then _li="asking $_ls_servers for $_ls_zones"
-    else _li="off (${_ls_reason:-not looked at yet})"
+    local text noglob domain verdict
+    _localnames_load
+    if ! unbound_running; then text="off (Unbound is not running)"
+    elif [ -n "$saved_servers" ]; then text="asking $saved_servers for $saved_zones"
+    else text="off (${saved_reason:-not looked at yet})"
     fi
-    if [ -n "$_ls_domains" ]; then
-        _li="$_li; announced:"
+    if [ -n "$saved_announced" ]; then
+        text="$text; announced:"
         # Split without expanding: an announced "*" is text, not file names.
-        case "$-" in *f*) _li_nog=1 ;; *) _li_nog=0; set -f ;; esac
-        for _li_d in $_ls_domains; do
-            if ! _ln_plain "$_li_d"; then _li_v="not a plain name"
-            elif _ln_covered "$_lp"; then _li_v="a local name already"
+        case "$-" in *f*) noglob=1 ;; *) noglob=0; set -f ;; esac
+        for domain in $saved_announced; do
+            if ! _is_plain_name "$domain"; then verdict="not a plain name"
+            elif _under_fixed_zone "$plain_name"; then verdict="a local name already"
             else
-                case " $_ls_domain | $_ls_checked " in
-                    *" $_lp "*"|"*) _li_v=forwarded ;;
-                    *" $_lp:0 "*) _li_v="not proven local" ;;
-                    *" $_lp:1 "*) _li_v="proven local" ;;
-                    *) _li_v="not checked" ;;
+                case " $saved_proven | $saved_checked " in
+                    *" $plain_name "*"|"*) verdict=forwarded ;;
+                    *" $plain_name:0 "*) verdict="not proven local" ;;
+                    *" $plain_name:1 "*) verdict="proven local" ;;
+                    *) verdict="not checked" ;;
                 esac
             fi
-            _li="$_li $_li_d ($_li_v)"
+            text="$text $domain ($verdict)"
         done
-        [ "$_li_nog" = 1 ] || set +f
+        [ "$noglob" = 1 ] || set +f
     fi
-    printf 'local names: %s\n' "$_li"
+    printf 'local names: %s\n' "$text"
 }
 
 # --- inside ---------------------------------------------------------------------
 
-# _ln_load: run/localnames in _ls_*, and as written in _ls_text (builtins
-# only).
-_ln_load() {
-    _ls_servers=""; _ls_zones=""; _ls_domain=""; _ls_reason=""
-    _ls_net=""; _ls_domains=""; _ls_checked=""; _ls_rebind=""; _ls_text=""
-    [ -f "$LN_STATE" ] || return 0
-    while IFS= read -r _ls_l; do
-        case "$_ls_l" in
-            servers=*) _ls_servers="${_ls_l#*=}" ;;
-            zones=*) _ls_zones="${_ls_l#*=}" ;;
-            domain=*) _ls_domain="${_ls_l#*=}" ;;
-            reason=*) _ls_reason="${_ls_l#*=}" ;;
-            net=*) _ls_net="${_ls_l#*=}" ;;
-            domains=*) _ls_domains="${_ls_l#*=}" ;;
-            checked=*) _ls_checked="${_ls_l#*=}" ;;
-            rebind=*) _ls_rebind="${_ls_l#*=}" ;;
+# _localnames_load: run/localnames in _ls_*, and as written in saved_text
+# (builtins only).
+_localnames_load() {
+    local line
+    saved_servers=""; saved_zones=""; saved_proven=""; saved_reason=""
+    saved_net=""; saved_announced=""; saved_checked=""; saved_rebind=""; saved_text=""
+    [ -f "$LOCALNAMES_STATE" ] || return 0
+    while IFS= read -r line; do
+        case "$line" in
+            servers=*) saved_servers="${line#*=}" ;;
+            zones=*) saved_zones="${line#*=}" ;;
+            domain=*) saved_proven="${line#*=}" ;;
+            reason=*) saved_reason="${line#*=}" ;;
+            net=*) saved_net="${line#*=}" ;;
+            domains=*) saved_announced="${line#*=}" ;;
+            checked=*) saved_checked="${line#*=}" ;;
+            rebind=*) saved_rebind="${line#*=}" ;;
         esac
-    done < "$LN_STATE"
-    _ln_text "$_ls_servers" "$_ls_zones" "$_ls_domain" "$_ls_reason" \
-        "$_ls_net" "$_ls_domains" "$_ls_checked" "$_ls_rebind"
-    _ls_text="$_lt"
+    done < "$LOCALNAMES_STATE"
+    _localnames_text "$saved_servers" "$saved_zones" "$saved_proven" "$saved_reason" \
+        "$saved_net" "$saved_announced" "$saved_checked" "$saved_rebind"
+    saved_text="$state_text"
 }
 
-# _ln_text SERVERS ZONES DOMAIN REASON NET DOMAINS CHECKED REBIND: the
-# state file's text, in $_lt.
-_ln_text() {
-    _lt="servers=$1${NL}zones=$2${NL}domain=$3${NL}reason=$4${NL}net=$5${NL}domains=$6${NL}checked=$7${NL}rebind=$8"
+# _localnames_text SERVERS ZONES DOMAIN REASON NET DOMAINS CHECKED REBIND: the
+# state file's text, in $state_text.
+_localnames_text() {
+    state_text="servers=$1${NL}zones=$2${NL}domain=$3${NL}reason=$4${NL}net=$5${NL}domains=$6${NL}checked=$7${NL}rebind=$8"
 }
 
-# _ln_save SERVERS ZONES DOMAIN REASON: run/localnames, with what is known
-# of the network ($_la_net ...), written only when it changes.
-_ln_save() {
-    _ln_text "$1" "$2" "$3" "$4" "$_la_net" "$_la_ann" "$_la_checked" "$_la_rebind"
-    [ "$_lt" = "$_ls_text" ] && return 0
-    printf '%s\n' "$_lt" > "$LN_STATE.tmp" && mv -f "$LN_STATE.tmp" "$LN_STATE"
-    _ls_text="$_lt"
+# _localnames_save SERVERS ZONES DOMAIN REASON: run/localnames, with what is
+# known of the network ($zones_net ...), written only when it changes.
+_localnames_save() {
+    _localnames_text "$1" "$2" "$3" "$4" "$zones_net" "$announced_domains" "$checked_domains" "$rebind_done_for"
+    [ "$state_text" = "$saved_text" ] && return 0
+    printf '%s\n' "$state_text" > "$LOCALNAMES_STATE.tmp" && mv -f "$LOCALNAMES_STATE.tmp" "$LOCALNAMES_STATE"
+    saved_text="$state_text"
 }
 
-# _ln_begin [force]: what is applied now, from run/localnames: Unbound
-# forwards $_la_have to $_la_hsrv. One that did not take every change last
-# time is given all of them again ($_la_hsrv "?"). So is a reloaded or new
-# Unbound ("force"), which forwards nothing, unless a pass has made the
-# zones again since: Clear DNS cache marks its reload before it and again
-# once Unbound answers, and a pass in between makes every zone on the
-# reloaded Unbound. Every zone that goes is still put back and removed,
-# which costs nothing where it is not there.
-_ln_begin() {
-    _la_ctx=1
-    _ln_load
-    _la_have="$_ls_zones"; _la_hsrv="$_ls_servers"; _la_flush="${1:-}"
-    [ "$_la_flush" = force ] && _la_hsrv="?"
-    [ "${_ln_dirty:-0}" = 1 ] && _la_hsrv="?"
-    _ln_dirty=0
-    _la_net="$_ls_net"; _la_ann="$_ls_domains"; _la_checked="$_ls_checked"; _la_rebind="$_ls_rebind"
-    net_key; _ln_key="$_nk"
-    _ln_fb=0; [ -f "$RUN/netdns" ] && _ln_fb=1
+# _localnames_begin [force]: what is applied now, from run/localnames: Unbound
+# forwards $current_zones to $current_servers. One that did not take every
+# change last time is given all of them again ($current_servers "?"). So is a
+# reloaded or new Unbound ("force"), which forwards nothing, unless a pass has
+# made the zones again since: Clear DNS cache marks its reload before it and
+# again once Unbound answers, and a pass in between makes every zone on the
+# reloaded Unbound. Every zone that goes is still put back and removed, which
+# costs nothing where it is not there.
+_localnames_begin() {
+    zones_loaded=1
+    _localnames_load
+    current_zones="$saved_zones"; current_servers="$saved_servers"; flush_mode="${1:-}"
+    [ "$flush_mode" = force ] && current_servers="?"
+    [ "${zones_incomplete:-0}" = 1 ] && current_servers="?"
+    zones_incomplete=0
+    zones_net="$saved_net"; announced_domains="$saved_announced"; checked_domains="$saved_checked"; rebind_done_for="$saved_rebind"
+    net_key; zones_address_key="$address_key"
+    zones_in_fallback=0; [ -f "$RUN/netdns" ] && zones_in_fallback=1
 }
 
-# _ln_gone: the supervisor's Unbound has exited. Nothing more is asked of
+# _unbound_gone: the supervisor's Unbound has exited. Nothing more is asked of
 # it, so its restart is not held up; that start applies everything again.
-_ln_gone() { ! child_alive; }
+_unbound_gone() { ! child_alive; }
 
-# _ln_builtin ZONE: one of Unbound's own zones.
-_ln_builtin() { case " $LOCAL_BUILTIN " in *" $1 "*) return 0 ;; esac; return 1; }
+# _is_builtin_zone ZONE: one of Unbound's own zones.
+_is_builtin_zone() { case " $LOCAL_BUILTIN " in *" $1 "*) return 0 ;; esac; return 1; }
 
-# _ln_back ZONE: Unbound answers ZONE itself again, if it is one of its own.
-_ln_back() { ! _ln_builtin "$1" || [ "$(ubctl local_zone "$1" static 2>/dev/null)" = ok ]; }
+# _builtin_zone_back ZONE: Unbound answers ZONE itself again, if it is one of
+# its own.
+_builtin_zone_back() { ! _is_builtin_zone "$1" || [ "$(ubctl local_zone "$1" static 2>/dev/null)" = ok ]; }
 
-# _ln_user: $_la_zones and $_la_have without the zones custom.conf sets up
-# itself, and those in $_lm_user.
-_ln_user() {
-    _lm_user="$(custom_zones)"
-    [ -n "$_lm_user" ] || return 0
-    _lu_z=""; _lu_h=""
-    for _lu_w in $_la_zones; do case "$_lm_user " in *" $_lu_w "*) ;; *) _lu_z="${_lu_z:+$_lu_z }$_lu_w" ;; esac; done
-    for _lu_w in $_la_have; do case "$_lm_user " in *" $_lu_w "*) ;; *) _lu_h="${_lu_h:+$_lu_h }$_lu_w" ;; esac; done
-    _la_zones="$_lu_z"; _la_have="$_lu_h"
+# _leave_custom_conf_zones: $wanted_zones and $current_zones without the zones
+# custom.conf sets up itself, and those in $custom_conf_zones.
+_leave_custom_conf_zones() {
+    local wanted current zone
+    custom_conf_zones="$(custom_zones)"
+    [ -n "$custom_conf_zones" ] || return 0
+    wanted=""; current=""
+    for zone in $wanted_zones; do case "$custom_conf_zones " in *" $zone "*) ;; *) wanted="${wanted:+$wanted }$zone" ;; esac; done
+    for zone in $current_zones; do case "$custom_conf_zones " in *" $zone "*) ;; *) current="${current:+$current }$zone" ;; esac; done
+    wanted_zones="$wanted"; current_zones="$current"
 }
 
-# _ln_plain NAME: NAME (lowercase) is a plain name, one to four labels of
+# _is_plain_name NAME: NAME (lowercase) is a plain name, one to four labels of
 # letters, digits and "-" (not first or last in a label), not under arpa.
-# In $_lp without a final dot.
-_ln_plain() {
-    _lp="${1%.}"
-    case "$_lp" in ""|*[!a-z0-9.-]*|.*|*.|*..*|-*|*-|*.-*|*-.*|arpa|*.arpa) return 1 ;; esac
-    _lpr="$_lp"; _lpn=1
+# In $plain_name without a final dot.
+_is_plain_name() {
+    local rest labels label
+    plain_name="${1%.}"
+    case "$plain_name" in ""|*[!a-z0-9.-]*|.*|*.|*..*|-*|*-|*.-*|*-.*|arpa|*.arpa) return 1 ;; esac
+    rest="$plain_name"; labels=1
     while :; do
-        _lpl="${_lpr%%.*}"
-        [ "${#_lpl}" -le 63 ] || return 1
-        case "$_lpr" in *.*) _lpr="${_lpr#*.}"; _lpn=$((_lpn + 1)) ;; *) break ;; esac
+        label="${rest%%.*}"
+        [ "${#label}" -le 63 ] || return 1
+        case "$rest" in *.*) rest="${rest#*.}"; labels=$((labels + 1)) ;; *) break ;; esac
     done
-    [ "$_lpn" -le 4 ]
+    [ "$labels" -le 4 ]
 }
 
-# _ln_covered NAME: NAME is one of the fixed zones, or under one.
-_ln_covered() {
-    for _lc in $LOCAL_FIXED; do
-        case ".$1." in *".$_lc") return 0 ;; esac
+# _under_fixed_zone NAME: NAME is one of the fixed zones, or under one.
+_under_fixed_zone() {
+    local zone
+    for zone in $LOCAL_FIXED; do
+        case ".$1." in *".$zone") return 0 ;; esac
     done
     return 1
 }
 
-# _ln_without LIST WORD: LIST without WORD, in $_lw.
-_ln_without() {
-    _lw=""
-    for _lw_z in $1; do [ "$_lw_z" = "$2" ] || _lw="${_lw:+$_lw }$_lw_z"; done
+# _list_without LIST WORD: LIST without WORD, in $list_without.
+_list_without() {
+    local word
+    list_without=""
+    for word in $1; do [ "$word" = "$2" ] || list_without="${list_without:+$list_without }$word"; done
 }
 
-# _ln_judge: the announced domains ($_la_ann) to forward, in $_la_dom: plain
-# names not under a fixed zone, the first four, each only once the running
-# Unbound proves with DNSSEC that it does not exist on the internet
-# ("dropexec prove": NXDOMAIN with the AD bit). Never with DNSSEC off in
-# Settings, nor in the network DNS fallback, where Unbound asks the
-# network's servers instead. The answer is kept for the network; without
-# one (no answer, SERVFAIL), it is asked again at the next look.
-_ln_judge() {
-    _la_dom=""
-    [ -n "$_la_ann" ] && [ "$_ln_fb" = 0 ] || return 0
+# _prove_domains_local: the announced domains ($announced_domains) to forward,
+# in $proven_domains: plain names not under a fixed zone, the first four, each
+# only once the running Unbound proves with DNSSEC that it does not exist on the
+# internet ("dropexec prove": NXDOMAIN with the AD bit). Never with DNSSEC off
+# in Settings, nor in the network DNS fallback, where Unbound asks the network's
+# servers instead. The answer is kept for the network; without one (no answer,
+# SERVFAIL), it is asked again at the next look.
+_prove_domains_local() {
+    local seen count noglob domain answer
+    proven_domains=""
+    [ -n "$announced_domains" ] && [ "$zones_in_fallback" = 0 ] || return 0
     setting_var DNSSEC 1
     [ "$setting_value" = 1 ] || return 0
-    _lj_seen=""; _lj_n=0
-    case "$-" in *f*) _lj_nog=1 ;; *) _lj_nog=0; set -f ;; esac
-    for _lj_d in $_la_ann; do
-        _ln_plain "$_lj_d" || continue
-        case " $_lj_seen " in *" $_lp "*) continue ;; esac
-        _lj_seen="$_lj_seen $_lp"
-        _ln_covered "$_lp" && continue
-        _lj_n=$((_lj_n + 1))
-        [ "$_lj_n" -le 4 ] || break
-        case " $_la_checked " in
-            *" $_lp:1 "*) _la_dom="${_la_dom:+$_la_dom }$_lp"; continue ;;
-            *" $_lp:0 "*) continue ;;
+    seen=""; count=0
+    case "$-" in *f*) noglob=1 ;; *) noglob=0; set -f ;; esac
+    for domain in $announced_domains; do
+        _is_plain_name "$domain" || continue
+        case " $seen " in *" $plain_name "*) continue ;; esac
+        seen="$seen $plain_name"
+        _under_fixed_zone "$plain_name" && continue
+        count=$((count + 1))
+        [ "$count" -le 4 ] || break
+        case " $checked_domains " in
+            *" $plain_name:1 "*) proven_domains="${proven_domains:+$proven_domains }$plain_name"; continue ;;
+            *" $plain_name:0 "*) continue ;;
         esac
         # Stopping, or Unbound gone: its restart is not held up.
-        { stopping || _ln_gone; } && break
+        { stopping || _unbound_gone; } && break
         # Not asked while Unbound cannot resolve (health_tick): it would
         # only wait for its timeout. The next look once it resolves asks.
-        [ "${_h_down:-0}" = 1 ] && continue
+        [ "${cannot_resolve:-0}" = 1 ] && continue
         # Proven by Unbound's own resolving, not through a forward to the
         # servers of a network before. One that cannot be removed stays as
-        # it is, not proven this time: _ln_make tries again, as for any
+        # it is, not proven this time: _localnames_make tries again, as for any
         # zone that goes.
-        case " $_la_have " in
-            *" $_lp. "*)
-                [ "$(ubctl forward_remove +i "$_lp." 2>/dev/null)" = ok ] || continue
-                ubctl flush_zone "$_lp." >/dev/null 2>&1
-                _ln_without "$_la_have" "$_lp."; _la_have="$_lw" ;;
+        case " $current_zones " in
+            *" $plain_name. "*)
+                [ "$(ubctl forward_remove +i "$plain_name." 2>/dev/null)" = ok ] || continue
+                ubctl flush_zone "$plain_name." >/dev/null 2>&1
+                _list_without "$current_zones" "$plain_name."; current_zones="$list_without" ;;
         esac
-        _lj_r="$("$BIN/dropexec" prove "$DL_UID" "$DL_UID" "$UB_UID" "$UB_PORT" "$_lp" \
+        answer="$("$BIN/dropexec" prove "$DL_UID" "$DL_UID" "$UB_UID" "$UB_PORT" "$plain_name" \
             "${UNBOUND_PROBE_TIMEOUT:-10}" 2>/dev/null)"
-        case "$_lj_r" in
-            "3 1") _la_checked="${_la_checked:+$_la_checked }$_lp:1"; _la_dom="${_la_dom:+$_la_dom }$_lp" ;;
-            [03]" "[01]) _la_checked="${_la_checked:+$_la_checked }$_lp:0" ;;
+        case "$answer" in
+            "3 1") checked_domains="${checked_domains:+$checked_domains }$plain_name:1"; proven_domains="${proven_domains:+$proven_domains }$plain_name" ;;
+            [03]" "[01]) checked_domains="${checked_domains:+$checked_domains }$plain_name:0" ;;
         esac
     done
-    [ "$_lj_nog" = 1 ] || set +f
+    [ "$noglob" = 1 ] || set +f
 }
 
-# _ln_named: options.conf names every domain in $_la_dom (private-domain).
-_ln_named() {
+# _options_name_domains: options.conf names every domain in $proven_domains
+# (private-domain).
+_options_name_domains() {
+    local named line domain
     [ -f "$OPTIONS_CONF" ] || return 1
-    _ln_n=" "
-    while IFS= read -r _ln_l; do
-        case "$_ln_l" in
-            *"private-domain: \""*\"*) _ln_l="${_ln_l#*\"}"; _ln_n="$_ln_n${_ln_l%%\"*} " ;;
+    named=" "
+    while IFS= read -r line; do
+        case "$line" in
+            *"private-domain: \""*\"*) line="${line#*\"}"; named="$named${line%%\"*} " ;;
         esac
     done < "$OPTIONS_CONF"
-    for _ln_d in $_la_dom; do
-        case "$_ln_n" in *" $_ln_d "*) ;; *) return 1 ;; esac
+    for domain in $proven_domains; do
+        case "$named" in *" $domain "*) ;; *) return 1 ;; esac
     done
 }
 
-# _ln_rebind: with rebind protection on, Unbound drops local addresses from
-# answers, except for the domains options.conf names, which it reads only
-# at a start or a reload ("set_option private-domain" is taken but not
-# used). An announced domain proven local that it does not name yet is
-# written there, and Unbound reloaded: once for that network and its
-# domains, and only while no settings change or list update runs (they
-# reload Unbound themselves; else the next look tries again). Unbound then
-# forwards nothing, as after any reload. Returns 1 when Unbound did not
-# come back from it (the supervisor starts it again).
-_ln_rebind() {
-    [ -n "$_la_dom" ] || return 0
+# _let_domains_answer_locally: with rebind protection on, Unbound drops local
+# addresses from answers, except for the domains options.conf names, which it
+# reads only at a start or a reload ("set_option private-domain" is taken but
+# not used). An announced domain proven local that it does not name yet is
+# written there, and Unbound reloaded: once for that network and its domains,
+# and only while no settings change or list update runs (they reload Unbound
+# themselves; else the next look tries again). Unbound then forwards nothing, as
+# after any reload. Returns 1 when Unbound did not come back from it (the
+# supervisor starts it again).
+_let_domains_answer_locally() {
+    local result
+    [ -n "$proven_domains" ] || return 0
     setting_var REBIND_PROTECT 0
     [ "$setting_value" = 1 ] || return 0
-    _ln_named && return 0
-    [ "$_la_rebind" != "$_la_net $_la_dom" ] || return 0
+    _options_name_domains && return 0
+    [ "$rebind_done_for" != "$zones_net $proven_domains" ] || return 0
     lock apply || return 0
     if ! lock update; then unlock apply; return 0; fi
-    _la_rebind="$_la_net $_la_dom"
+    rebind_done_for="$zones_net $proven_domains"
     # Kept first: options.conf takes the domains from there.
-    _ln_save "$_ls_servers" "$_la_have" "$_la_dom" ""
+    _localnames_save "$saved_servers" "$current_zones" "$proven_domains" ""
     write_options_conf
     stats_bank                          # a reload zeroes Unbound's counters
-    reload_unbound; _ln_r=$?
-    if [ "$_ln_r" = 0 ]; then
+    reload_unbound; result=$?
+    if [ "$result" = 0 ]; then
         blocklist_keep blocklist.good
         rm -f "$RUN/cache.max" "$RUN/localnames.reload"
-        _la_have=""; _la_hsrv=""; _la_flush=force
-        log "local names: Unbound reloaded, so that $_la_dom may answer with local addresses (rebind protection)"
+        current_zones=""; current_servers=""; flush_mode=force
+        log "local names: Unbound reloaded, so that $proven_domains may answer with local addresses (rebind protection)"
     fi
     unlock update
     unlock apply
-    [ "$_ln_r" = 0 ]
+    [ "$result" = 0 ]
 }
 
-# _ln_make: Unbound to forward $_la_zones to $_la_srv (none: nothing), from
-# $_la_have to $_la_hsrv. A static zone beats a forward, so a call that
-# fails never leaves a zone open to the internet: the forward is made before
-# Unbound's own zone is lifted, and the zone is put back before the forward
-# goes. A zone custom.conf sets up itself is left alone. After any change
-# (and on a new network) every local zone is flushed, so no answer from
-# another network's servers (or, from the internet, while not forwarded) is
-# served. Each change is logged once, and kept in run/localnames.
-_ln_make() {
-    _la_ctx=0
-    if ! _ln_rebind; then
-        _ln_save "$_ls_servers" "$_la_have" "$_la_dom" "$_la_why"
+# _localnames_make: Unbound to forward $wanted_zones to $wanted_servers (none:
+# nothing), from $current_zones to $current_servers. A static zone beats a
+# forward, so a call that fails never leaves a zone open to the internet: the
+# forward is made before Unbound's own zone is lifted, and the zone is put back
+# before the forward goes. A zone custom.conf sets up itself is left alone.
+# After any change (and on a new network) every local zone is flushed, so no
+# answer from another network's servers (or, from the internet, while not
+# forwarded) is served. Each change is logged once, and kept in run/localnames.
+_localnames_make() {
+    local zones_now failed changed zone lift is_new zones_said
+    zones_loaded=0
+    if ! _let_domains_answer_locally; then
+        _localnames_save "$saved_servers" "$current_zones" "$proven_domains" "$off_reason"
         return 0
     fi
-    _la_now=""; _la_err=0; _la_chg=0
-    _ln_user
-    for _lm_z in $_la_zones; do
-        _lm_lift=0
-        case " $_la_have " in
-            *" $_lm_z "*)
-                if [ "$_la_srv" = "$_la_hsrv" ]; then
-                    _la_now="${_la_now:+$_la_now }$_lm_z"
+    zones_now=""; failed=0; changed=0
+    _leave_custom_conf_zones
+    for zone in $wanted_zones; do
+        lift=0
+        case " $current_zones " in
+            *" $zone "*)
+                if [ "$wanted_servers" = "$current_servers" ]; then
+                    zones_now="${zones_now:+$zones_now }$zone"
                     continue
                 fi
                 # After a failed change, the lift is made again.
-                [ "$_la_hsrv" = "?" ] && _lm_lift=1
-                _lm_new=0 ;;
-            *) _lm_new=1; _lm_lift=1 ;;
+                [ "$current_servers" = "?" ] && lift=1
+                is_new=0 ;;
+            *) is_new=1; lift=1 ;;
         esac
-        _la_chg=1
+        changed=1
         # shellcheck disable=SC2086  # one server per word
-        if [ "$(ubctl forward_add +i "$_lm_z" $_la_srv 2>/dev/null)" = ok ]; then
-            _la_now="${_la_now:+$_la_now }$_lm_z"
+        if [ "$(ubctl forward_add +i "$zone" $wanted_servers 2>/dev/null)" = ok ]; then
+            zones_now="${zones_now:+$zones_now }$zone"
             # Forwarded first: Unbound's own zone shadows it until it is
             # lifted. Not while a reload from elsewhere may have dropped the
             # forward: the next pass makes every zone again after it.
-            if [ "$_lm_lift" = 1 ] && _ln_builtin "$_lm_z" && [ ! -f "$RUN/localnames.reload" ]; then
-                if [ "$(ubctl local_zone_remove "$_lm_z" 2>/dev/null)" != ok ]; then
-                    _ln_gone && return 0
-                    _la_err=1
-                elif [ -f "$RUN/localnames.reload" ] && ! _ln_back "$_lm_z"; then
+            if [ "$lift" = 1 ] && _is_builtin_zone "$zone" && [ ! -f "$RUN/localnames.reload" ]; then
+                if [ "$(ubctl local_zone_remove "$zone" 2>/dev/null)" != ok ]; then
+                    _unbound_gone && return 0
+                    failed=1
+                elif [ -f "$RUN/localnames.reload" ] && ! _builtin_zone_back "$zone"; then
                     # Marked just before the lift: the reload may have
                     # landed first, and the lift taken the reloaded
                     # Unbound's own zone, which nothing forwards. Put back
                     # until the next pass makes every zone again.
-                    _ln_gone && return 0
-                    _la_err=1
+                    _unbound_gone && return 0
+                    failed=1
                 fi
             fi
         else
-            _ln_gone && return 0
-            _la_err=1
+            _unbound_gone && return 0
+            failed=1
             # As it was (tried again); a new one stays Unbound's own.
-            [ "$_lm_new" = 1 ] || _la_now="${_la_now:+$_la_now }$_lm_z"
+            [ "$is_new" = 1 ] || zones_now="${zones_now:+$zones_now }$zone"
         fi
     done
-    for _lm_z in $_la_have; do
-        case " $_la_zones " in *" $_lm_z "*) continue ;; esac
-        _la_chg=1
+    for zone in $current_zones; do
+        case " $wanted_zones " in *" $zone "*) continue ;; esac
+        changed=1
         # Unbound's own zone first: it shadows the forward, which goes next.
-        if ! _ln_back "$_lm_z" || [ "$(ubctl forward_remove +i "$_lm_z" 2>/dev/null)" != ok ]; then
-            _ln_gone && return 0
-            _la_err=1; _la_now="${_la_now:+$_la_now }$_lm_z"
+        if ! _builtin_zone_back "$zone" || [ "$(ubctl forward_remove +i "$zone" 2>/dev/null)" != ok ]; then
+            _unbound_gone && return 0
+            failed=1; zones_now="${zones_now:+$zones_now }$zone"
         fi
     done
-    if [ "$_la_chg" = 1 ] || [ "$_la_flush" = force ]; then
-        for _lm_z in $_la_zones; do ubctl flush_zone "$_lm_z" >/dev/null 2>&1 || ! _ln_gone || return 0; done
-        for _lm_z in $_ls_zones; do
-            case " $_la_zones " in *" $_lm_z "*) continue ;; esac
-            ubctl flush_zone "$_lm_z" >/dev/null 2>&1 || ! _ln_gone || return 0
+    if [ "$changed" = 1 ] || [ "$flush_mode" = force ]; then
+        for zone in $wanted_zones; do ubctl flush_zone "$zone" >/dev/null 2>&1 || ! _unbound_gone || return 0; done
+        for zone in $saved_zones; do
+            case " $wanted_zones " in *" $zone "*) continue ;; esac
+            ubctl flush_zone "$zone" >/dev/null 2>&1 || ! _unbound_gone || return 0
         done
     fi
     # Kept first ($_ls_* stay as they were): a change logged is all done.
-    _ln_save "$_la_srv" "$_la_now" "$_la_dom" "$_la_why"
-    if [ -n "$_la_zones" ]; then
-        if [ "$_la_srv $_la_zones" != "$_ls_servers $_ls_zones" ]; then
-            _lm_s=""
-            for _lm_z in $LOCAL_FIXED $_la_dom; do
-                case "$_lm_user " in *" ${_lm_z%.}. "*) ;; *) _lm_s="$_lm_s ${_lm_z%.}." ;; esac
+    _localnames_save "$wanted_servers" "$zones_now" "$proven_domains" "$off_reason"
+    if [ -n "$wanted_zones" ]; then
+        if [ "$wanted_servers $wanted_zones" != "$saved_servers $saved_zones" ]; then
+            zones_said=""
+            for zone in $LOCAL_FIXED $proven_domains; do
+                case "$custom_conf_zones " in *" ${zone%.}. "*) ;; *) zones_said="$zones_said ${zone%.}." ;; esac
             done
-            log "local names: asking $_la_srv for$_lm_s and the private reverse zones"
+            log "local names: asking $wanted_servers for$zones_said and the private reverse zones"
         fi
-    elif [ -n "$_ls_zones" ] || [ "$_la_why" != "$_ls_reason" ]; then
-        log "local names: off ($_la_why)"
+    elif [ -n "$saved_zones" ] || [ "$off_reason" != "$saved_reason" ]; then
+        log "local names: off ($off_reason)"
     fi
-    if [ "$_la_err" = 1 ]; then
+    if [ "$failed" = 1 ]; then
         # Tried again at the next maintenance pass, with every forward.
-        _ln_dirty=1
+        zones_incomplete=1
         unbound_running && log "local names: Unbound did not take every change; trying again at the next check"
     fi
 }

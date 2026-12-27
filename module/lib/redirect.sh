@@ -2,14 +2,14 @@
 # shellcheck shell=sh
 #
 # nat/OUTPUT -> UNBOUND_DNS: RETURN for exempt uids and NAT64 discovery,
-# REDIRECT udp/tcp 53 to UB_PORT. filter/OUTPUT -> UNBOUND_DOT: REJECT 853 (DNS-over-TLS/QUIC) so
-# nothing quietly bypasses the resolver. IPv6 is best effort: kernels without
-# IPv6 NAT keep their IPv6 DNS untouched rather than losing DNS altogether,
-# unless falling back is off: then filter/OUTPUT -> UNBOUND_DNS6 rejects it
-# (the same exemptions RETURN first).
-# Apps left out of the blocking and Android's Wi-Fi login app are not told
-# apart here but by where their lookups come from: see apps.sh and login.sh.
-# Devices on the phone's hotspot come in by nat/PREROUTING: see hotspot.sh.
+# REDIRECT udp/tcp 53 to UB_PORT. filter/OUTPUT -> UNBOUND_DOT: REJECT 853
+# (DNS-over-TLS/QUIC) so nothing quietly bypasses the resolver. IPv6 is best
+# effort: kernels without IPv6 NAT keep their IPv6 DNS untouched rather than
+# losing DNS altogether, unless falling back is off: then filter/OUTPUT ->
+# UNBOUND_DNS6 rejects it (the same exemptions RETURN first). Apps left out of
+# the blocking and Android's Wi-Fi login app are not told apart here but by
+# where their lookups come from: see apps.sh and login.sh. Devices on the
+# phone's hotspot come in by nat/PREROUTING: see hotspot.sh.
 
 NAT_CHAIN=UNBOUND_DNS
 DOT_CHAIN=UNBOUND_DOT
@@ -42,17 +42,18 @@ exempt_uids() {
     login_app_uids
 }
 
-# exempt_list: the exempt uids, once each, on one line, in $_eu.
-exempt_list() { _eu="$(exempt_uids | awk '!seen[$0]++' | tr '\n' ' ')"; _eu="${_eu% }"; }
+# exempt_list: the exempt uids, once each, on one line, in $exempt_now.
+exempt_list() { exempt_now="$(exempt_uids | awk '!seen[$0]++' | tr '\n' ' ')"; exempt_now="${exempt_now% }"; }
 
 # exempt_changed: the exempt uids are not those our rules were built with
 # (another user added or removed, the login app installed later). Run on
-# maintenance passes; leaves the new list in $_eu.
+# maintenance passes; leaves the new list in $exempt_now.
 exempt_changed() {
+    local before
     exempt_list
-    _eo=""
-    read -r _eo 2>/dev/null < "$RUN/exempt.uids"
-    [ "$_eu" != "$_eo" ]
+    before=""
+    read -r before 2>/dev/null < "$RUN/exempt.uids"
+    [ "$exempt_now" != "$before" ]
 }
 
 _ipt() { "$@" 2>/dev/null; }
@@ -67,37 +68,38 @@ _ipt() { "$@" 2>/dev/null; }
 # _chain_open IPT TABLE CHAIN: CHAIN ready for its rules to be appended. One
 # already in place is not emptied: its jump may be live (a hot install's new
 # supervisor finds the old one's), and an empty chain sends DNS to the
-# network's servers. Its rules, counted in $_old, keep working until
+# network's servers. Its rules, counted in $old_rules, keep working until
 # _chain_close deletes them, once the new ones follow them. Flushed only
 # when they cannot be listed. Fails when the chain cannot be had at all.
 _chain_open() {
-    _old=0
+    local rules is_there rule
+    old_rules=0
     _ipt "$1" -w -t "$2" -N "$3" && return 0
-    if _co_s="$(_ipt "$1" -w -t "$2" -S "$3")"; then
-        _co_n=0
-        while IFS= read -r _co_l; do
-            case "$_co_l" in "-N $3") _co_n=1 ;; "-A $3 "*) _old=$((_old + 1)) ;; esac
+    if rules="$(_ipt "$1" -w -t "$2" -S "$3")"; then
+        is_there=0
+        while IFS= read -r rule; do
+            case "$rule" in "-N $3") is_there=1 ;; "-A $3 "*) old_rules=$((old_rules + 1)) ;; esac
         done <<EOF
-$_co_s
+$rules
 EOF
-        [ "$_co_n" = 1 ] && return 0
-        _old=0
+        [ "$is_there" = 1 ] && return 0
+        old_rules=0
     fi
     _ipt "$1" -w -t "$2" -F "$3"
 }
 
-# _chain_close IPT TABLE CHAIN: delete the $_old rules _chain_open left in
+# _chain_close IPT TABLE CHAIN: delete the $old_rules rules _chain_open left in
 # front of the new ones, from the last of them up: at each moment a packet
 # first meets whole old rules in their order, then all the new ones, so it
 # gets what the old chain or the new one would give it, never a mix (an
 # exempt uid never reaches an old redirect after losing its old RETURN). A
 # rule that cannot be deleted stays, the new ones behind it.
 _chain_close() {
-    while [ "$_old" -gt 0 ]; do
-        _ipt "$1" -w -t "$2" -D "$3" "$_old" || break
-        _old=$((_old - 1))
+    while [ "$old_rules" -gt 0 ]; do
+        _ipt "$1" -w -t "$2" -D "$3" "$old_rules" || break
+        old_rules=$((old_rules - 1))
     done
-    _old=0
+    old_rules=0
 }
 
 # _nat64_return IPT TABLE CHAIN: append the RETURN that lets NAT64 discovery
@@ -107,12 +109,13 @@ _chain_close() {
 # match, nowhere after its first byte. Not for apps left out of the blocking:
 # the way their lookups are sent (apps.sh), only Unbound is there to answer.
 _nat64_return() {
-    if [ "$1" = ip6tables ]; then _at="$NAT64_AT_V6"; _as="$APP_SRC6"
-    else _at="$NAT64_AT_V4"; _as="$APP_SRC4"; fi
-    _ipt "$1" -w -t "$2" -A "$3" ! -s "$_as" -p udp --dport 53 \
-        -m string --algo bm --icase --from "$_at" --to "$((_at + NAT64_QNAME_LEN))" \
+    local offset app_source
+    if [ "$1" = ip6tables ]; then offset="$NAT64_AT_V6"; app_source="$APP_SRC6"
+    else offset="$NAT64_AT_V4"; app_source="$APP_SRC4"; fi
+    _ipt "$1" -w -t "$2" -A "$3" ! -s "$app_source" -p udp --dport 53 \
+        -m string --algo bm --icase --from "$offset" --to "$((offset + NAT64_QNAME_LEN))" \
             --hex-string "$NAT64_QNAME" \
-        -m string --algo bm --icase --from "$((_at + 1))" --to 65535 \
+        -m string --algo bm --icase --from "$((offset + 1))" --to 65535 \
             ! --hex-string "$NAT64_QNAME" \
         -j RETURN
 }
@@ -125,29 +128,30 @@ _login_return() {
 
 # _nat_chain IPT: (re)build our nat chain. Fails if the kernel has no NAT.
 _nat_chain() {
-    _i="$1"
-    _chain_open "$_i" nat "$NAT_CHAIN" || return 1
-    for _u in $(exempt_uids | awk '!seen[$0]++'); do
-        _ipt "$_i" -w -t nat -A "$NAT_CHAIN" -m owner --uid-owner "$_u" -j RETURN || return 1
+    local ipt uid protocol
+    ipt="$1"
+    _chain_open "$ipt" nat "$NAT_CHAIN" || return 1
+    for uid in $(exempt_uids | awk '!seen[$0]++'); do
+        _ipt "$ipt" -w -t nat -A "$NAT_CHAIN" -m owner --uid-owner "$uid" -j RETURN || return 1
     done
-    [ "$_i" = ip6tables ] || _login_return
+    [ "$ipt" = ip6tables ] || _login_return
     # Without the string match, keep redirecting anyway.
-    if _nat64_return "$_i" nat "$NAT_CHAIN"; then
-        echo ok > "$RUN/nat64.$_i"
+    if _nat64_return "$ipt" nat "$NAT_CHAIN"; then
+        echo ok > "$RUN/nat64.$ipt"
     else
-        echo unsupported > "$RUN/nat64.$_i"
-        log "redirect: $_i has no string match; NAT64 discovery (IPv6-only networks) goes to Unbound"
+        echo unsupported > "$RUN/nat64.$ipt"
+        log "redirect: $ipt has no string match; NAT64 discovery (IPv6-only networks) goes to Unbound"
     fi
     # What dnsmasq asks for hotspot devices: to their port. If this cannot be
     # added, it goes to the phone's own like any lookup.
     if hotspot_on; then
-        for _p in udp tcp; do
-            _ipt "$_i" -w -t nat -A "$NAT_CHAIN" -m owner --uid-owner "$HOT_UID" -p "$_p" --dport 53 -j REDIRECT --to-ports "$HOT_PORT"
+        for protocol in udp tcp; do
+            _ipt "$ipt" -w -t nat -A "$NAT_CHAIN" -m owner --uid-owner "$HOT_UID" -p "$protocol" --dport 53 -j REDIRECT --to-ports "$HOT_PORT"
         done
     fi
-    _ipt "$_i" -w -t nat -A "$NAT_CHAIN" -p udp --dport 53 -j REDIRECT --to-ports "$UB_PORT" || return 1
-    _ipt "$_i" -w -t nat -A "$NAT_CHAIN" -p tcp --dport 53 -j REDIRECT --to-ports "$UB_PORT" || return 1
-    _chain_close "$_i" nat "$NAT_CHAIN"
+    _ipt "$ipt" -w -t nat -A "$NAT_CHAIN" -p udp --dport 53 -j REDIRECT --to-ports "$UB_PORT" || return 1
+    _ipt "$ipt" -w -t nat -A "$NAT_CHAIN" -p tcp --dport 53 -j REDIRECT --to-ports "$UB_PORT" || return 1
+    _chain_close "$ipt" nat "$NAT_CHAIN"
 }
 
 # _nat_jump IPT: the jump from nat OUTPUT into our chain.
@@ -168,18 +172,19 @@ _socketless_return() {
 # it is in place. Blocking 853 is a hardening extra: it never fails the
 # redirect.
 _dot_add() {
-    _i="$1"
-    rm -f "$RUN/dot.$_i"
-    if _chain_open "$_i" filter "$DOT_CHAIN"; then
-        for _u in $(exempt_uids | awk '!seen[$0]++'); do
-            _ipt "$_i" -w -A "$DOT_CHAIN" -m owner --uid-owner "$_u" -j RETURN
+    local ipt uid
+    ipt="$1"
+    rm -f "$RUN/dot.$ipt"
+    if _chain_open "$ipt" filter "$DOT_CHAIN"; then
+        for uid in $(exempt_uids | awk '!seen[$0]++'); do
+            _ipt "$ipt" -w -A "$DOT_CHAIN" -m owner --uid-owner "$uid" -j RETURN
         done
-        _socketless_return "$_i" "$DOT_CHAIN"
-        _ipt "$_i" -w -A "$DOT_CHAIN" -p tcp --dport 853 -j REJECT --reject-with tcp-reset
-        _ipt "$_i" -w -A "$DOT_CHAIN" -p udp --dport 853 -j REJECT
-        _chain_close "$_i" filter "$DOT_CHAIN"
-        if _ipt "$_i" -w -C OUTPUT -j "$DOT_CHAIN" || _ipt "$_i" -w -I OUTPUT -j "$DOT_CHAIN"; then
-            echo ok > "$RUN/dot.$_i"
+        _socketless_return "$ipt" "$DOT_CHAIN"
+        _ipt "$ipt" -w -A "$DOT_CHAIN" -p tcp --dport 853 -j REJECT --reject-with tcp-reset
+        _ipt "$ipt" -w -A "$DOT_CHAIN" -p udp --dport 853 -j REJECT
+        _chain_close "$ipt" filter "$DOT_CHAIN"
+        if _ipt "$ipt" -w -C OUTPUT -j "$DOT_CHAIN" || _ipt "$ipt" -w -I OUTPUT -j "$DOT_CHAIN"; then
+            echo ok > "$RUN/dot.$ipt"
         fi
     fi
     return 0
@@ -189,9 +194,10 @@ _dot_add() {
 # falling back off) and its jump; 0 when it is in place. NAT64 discovery
 # stays exempt where the kernel has the string match, as in our nat chain.
 _v6_block_add() {
+    local uid
     _chain_open ip6tables filter "$V6_CHAIN" || return 1
-    for _u in $(exempt_uids | awk '!seen[$0]++'); do
-        _ipt ip6tables -w -A "$V6_CHAIN" -m owner --uid-owner "$_u" -j RETURN || return 1
+    for uid in $(exempt_uids | awk '!seen[$0]++'); do
+        _ipt ip6tables -w -A "$V6_CHAIN" -m owner --uid-owner "$uid" -j RETURN || return 1
     done
     _socketless_return ip6tables "$V6_CHAIN"
     _nat64_return ip6tables filter "$V6_CHAIN"
@@ -209,11 +215,11 @@ _v6_block_del() {
     return 0
 }
 
-# _v6_none: no IPv6 NAT here. Falling back off: reject IPv6 DNS and record
-# "blocked"; otherwise (or if even that fails) it stays "unsupported". The
-# DNS-over-TLS block is a filter-table rule, which needs no NAT: it is built
+# _v6_without_nat: no IPv6 NAT here. Falling back off: reject IPv6 DNS and
+# record "blocked"; otherwise (or if even that fails) it stays "unsupported".
+# The DNS-over-TLS block is a filter-table rule, which needs no NAT: it is built
 # all the same, or apps could reach port 853 over IPv6 past Unbound.
-_v6_none() {
+_v6_without_nat() {
     _nat_del ip6tables
     _installed ip6tables dot || _dot_add ip6tables
     if [ "$(opt NETWORK_FALLBACK)" != 0 ]; then
@@ -266,10 +272,11 @@ _dot_del() {
 # with a route on the interface they go out by (src/approute.c says why), and
 # that goes whenever the interface does: so on every pass.
 redirect_linklocal() {
+    local error
     _installed ip6tables v6 || { linklocal_clear; return 0; }
     true > "$RUN/linklocal"
-    if _le="$("$BIN/approute" linklocal on 2>&1)"; then rm -f "$RUN/linklocal.failed"; return 0; fi
-    [ -e "$RUN/linklocal.failed" ] || log "redirect: lookups to link-local DNS servers may fail: $(printf '%s' "$_le" | head -n 1)"
+    if error="$("$BIN/approute" linklocal on 2>&1)"; then rm -f "$RUN/linklocal.failed"; return 0; fi
+    [ -e "$RUN/linklocal.failed" ] || log "redirect: lookups to link-local DNS servers may fail: $(printf '%s' "$error" | head -n 1)"
     true > "$RUN/linklocal.failed"
 }
 
@@ -292,7 +299,7 @@ redirect_apply() {
     if _chains_add ip6tables; then
         echo ok > "$RUN/redirect.v6"
     else
-        _v6_none
+        _v6_without_nat
     fi
     if ! _chains_add iptables; then
         hotspot_clear; apps_clear; login_clear; linklocal_clear
@@ -303,7 +310,7 @@ redirect_apply() {
         log "redirect: failed to install IPv4 rules"
         return 1
     fi
-    exempt_list; echo "$_eu" > "$RUN/exempt.uids"
+    exempt_list; echo "$exempt_now" > "$RUN/exempt.uids"
     log "${1:-redirect: on}"
     redirect_linklocal
     apps_sync
@@ -319,54 +326,58 @@ redirect_remove() {
         "$RUN/dot.iptables" "$RUN/dot.ip6tables" "$RUN/exempt.uids" "$RUN/apps.failed" "$RUN/login.failed" "$RUN/linklocal.failed"
 }
 
-# _has_jump IPT TABLE CHAIN [HOOK]: HOOK (OUTPUT) in TABLE still jumps to CHAIN. Reads
-# the rules with IPT-save, which (unlike "iptables -C") does not take the
-# xtables lock, so looking never makes another app's iptables command wait
-# or fail. Returns 0 yes, 1 no, 2 could not tell.
+# _has_jump IPT TABLE CHAIN [HOOK]: HOOK (OUTPUT) in TABLE still jumps to CHAIN.
+# Reads the rules with IPT-save, which (unlike "iptables -C") does not take the
+# xtables lock, so looking never makes another app's iptables command wait or
+# fail. Returns 0 yes, 1 no, 2 could not tell.
 _has_jump() {
-    _hj="$("$1-save" -t "$2" 2>/dev/null)"
-    _hs=$?
-    if [ "$_hs" = 127 ]; then                 # no IPT-save on this system
+    local status
+    table_rules="$("$1-save" -t "$2" 2>/dev/null)"
+    status=$?
+    if [ "$status" = 127 ]; then                 # no IPT-save on this system
         _ipt "$1" -w -t "$2" -C "${4:-OUTPUT}" -j "$3"
         return
     fi
-    { [ "$_hs" = 0 ] && [ -n "$_hj" ]; } || return 2
-    case "$NL$_hj$NL" in *"$NL-A ${4:-OUTPUT} -j $3$NL"*) return 0 ;; esac
+    { [ "$status" = 0 ] && [ -n "$table_rules" ]; } || return 2
+    case "$NL$table_rules$NL" in *"$NL-A ${4:-OUTPUT} -j $3$NL"*) return 0 ;; esac
     return 1
 }
 
-# _in_place IPT TABLE CHAIN [HOOK]: HOOK in TABLE jumps to CHAIN, and CHAIN still
-# holds rules. A chain another app emptied, its jump left, lets everything
+# _in_place IPT TABLE CHAIN [HOOK]: HOOK in TABLE jumps to CHAIN, and CHAIN
+# still holds rules. A chain another app emptied, its jump left, lets everything
 # through as a removed jump does. Reads as _has_jump does (the same single
 # IPT-save, no lock). Returns 0 yes, 1 no, 2 could not tell.
 _in_place() {
-    _has_jump "$@"; _ip=$?
-    [ "$_ip" = 0 ] || return "$_ip"
-    if [ -n "$_hj" ]; then
-        case "$NL$_hj" in *"$NL-A $3 "*) return 0 ;; esac
+    local status
+    _has_jump "$@"; status=$?
+    [ "$status" = 0 ] || return "$status"
+    if [ -n "$table_rules" ]; then
+        case "$NL$table_rules" in *"$NL-A $3 "*) return 0 ;; esac
         return 1
     fi
     # No IPT-save: list the chain (takes the lock, as -C did).
-    _hj="$(_ipt "$1" -w -t "$2" -S "$3")" || return 2
-    case "$NL$_hj" in *"$NL-A $3 "*) return 0 ;; esac
+    table_rules="$(_ipt "$1" -w -t "$2" -S "$3")" || return 2
+    case "$NL$table_rules" in *"$NL-A $3 "*) return 0 ;; esac
     return 1
 }
 
 # _installed IPT PART: we put PART (v6, dot) in place for IPT.
 _installed() {
-    _inst=""
+    local state
+    state=""
     case "$2" in
-        v6) read -r _inst 2>/dev/null < "$RUN/redirect.v6" ;;
-        dot) read -r _inst 2>/dev/null < "$RUN/dot.$1" ;;
+        v6) read -r state 2>/dev/null < "$RUN/redirect.v6" ;;
+        dot) read -r state 2>/dev/null < "$RUN/dot.$1" ;;
     esac
-    [ "$_inst" = ok ]
+    [ "$state" = ok ]
 }
 
-# _v6_is WORD: run/redirect.v6 says WORD.
-_v6_is() {
-    _v6w=""
-    read -r _v6w 2>/dev/null < "$RUN/redirect.v6"
-    [ "$_v6w" = "$1" ]
+# _v6_state_is WORD: run/redirect.v6 says WORD.
+_v6_state_is() {
+    local state
+    state=""
+    read -r state 2>/dev/null < "$RUN/redirect.v6"
+    [ "$state" = "$1" ]
 }
 
 # redirect_active: the IPv4 jump into the redirect is there.
@@ -382,17 +393,18 @@ redirect_active() {
 # at all without it. "all": also IPv6 and the DoT blocks (the filter table is
 # large). A read that fails counts as "not gone".
 redirect_missing() {
+    local ipt
     _in_place iptables nat "$NAT_CHAIN"; [ $? = 1 ] && return 0
     if [ "${1:-}" != all ]; then
         [ -e "$RUN/apps.rules" ] && _installed ip6tables v6 || return 1
         _in_place ip6tables nat "$NAT_CHAIN"; [ $? = 1 ]
         return
     fi
-    for _i in iptables ip6tables; do
-        _installed "$_i" dot || continue
-        _in_place "$_i" filter "$DOT_CHAIN"; [ $? = 1 ] && return 0
+    for ipt in iptables ip6tables; do
+        _installed "$ipt" dot || continue
+        _in_place "$ipt" filter "$DOT_CHAIN"; [ $? = 1 ] && return 0
     done
-    if _v6_is blocked; then
+    if _v6_state_is blocked; then
         _in_place ip6tables filter "$V6_CHAIN"; [ $? = 1 ] && return 0
     fi
     _installed ip6tables v6 || return 1
@@ -405,55 +417,55 @@ redirect_missing() {
 # each; the parts still in place are left alone. The DoT block is there
 # for IPv6 also without IPv6 NAT.
 redirect_repair() {
-    _fixed=""
-    for _i in iptables ip6tables; do
-        if _installed "$_i" dot; then
-            _in_place "$_i" filter "$DOT_CHAIN"
+    local fixed ipt
+    fixed=""
+    for ipt in iptables ip6tables; do
+        if _installed "$ipt" dot; then
+            _in_place "$ipt" filter "$DOT_CHAIN"
             if [ $? = 1 ]; then
-                _dot_add "$_i"
-                _fixed="$_fixed $_i/$DOT_CHAIN"
+                _dot_add "$ipt"
+                fixed="$fixed $ipt/$DOT_CHAIN"
             fi
         fi
-        if [ "$_i" = ip6tables ]; then
-            if _v6_is blocked; then
+        if [ "$ipt" = ip6tables ]; then
+            if _v6_state_is blocked; then
                 _in_place ip6tables filter "$V6_CHAIN"; [ $? = 1 ] || continue
                 if _v6_block_add; then
-                    _fixed="$_fixed ip6tables/$V6_CHAIN"
+                    fixed="$fixed ip6tables/$V6_CHAIN"
                 else
-                    _v6_none
+                    _v6_without_nat
                 fi
                 continue
             fi
             _installed ip6tables v6 || continue
         fi
-        _in_place "$_i" nat "$NAT_CHAIN"; [ $? = 1 ] || continue
-        if _nat_chain "$_i" && _nat_jump "$_i"; then
-            _fixed="$_fixed $_i/$NAT_CHAIN"
-        elif [ "$_i" = iptables ]; then
+        _in_place "$ipt" nat "$NAT_CHAIN"; [ $? = 1 ] || continue
+        if _nat_chain "$ipt" && _nat_jump "$ipt"; then
+            fixed="$fixed $ipt/$NAT_CHAIN"
+        elif [ "$ipt" = iptables ]; then
             log "redirect: could not put the IPv4 rules back"
             return 1
         else
-            _v6_none
+            _v6_without_nat
         fi
     done
-    [ -z "$_fixed" ] || log "redirect: put back our rules that were removed:$_fixed"
+    [ -z "$fixed" ] || log "redirect: put back our rules that were removed:$fixed"
     return 0
 }
 
-# redirect_v6_sync [retry]: without IPv6 NAT, make the IPv6 DNS handling
-# match NETWORK_FALLBACK now: rejected when off, left alone when on. A reject
-# that could not be built is tried again only with "retry" (maintenance
-# passes). Builtins only when there is nothing to change (it overwrites $setting_value).
-# shellcheck disable=SC2154  # setting_value is set by setting_var (common.sh)
+# redirect_v6_sync [retry]: without IPv6 NAT, make the IPv6 DNS handling match
+# NETWORK_FALLBACK now: rejected when off, left alone when on. A reject that
+# could not be built is tried again only with "retry" (maintenance passes).
+# Builtins only when there is nothing to change (it overwrites $setting_value).
 redirect_v6_sync() {
-    if _v6_is unsupported; then
+    if _v6_state_is unsupported; then
         setting_var NETWORK_FALLBACK 1
         [ "$setting_value" = 0 ] || return 0
         [ ! -f "$RUN/v6.failed" ] || [ "${1:-}" = retry ] || return 0
-        _v6_none
-    elif _v6_is blocked; then
+        _v6_without_nat
+    elif _v6_state_is blocked; then
         setting_var NETWORK_FALLBACK 1
-        [ "$setting_value" = 0 ] || _v6_none
+        [ "$setting_value" = 0 ] || _v6_without_nat
     fi
     return 0
 }

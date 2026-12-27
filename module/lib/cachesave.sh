@@ -50,12 +50,12 @@ cache_save() {
 }
 
 # cache_load: $CACHE_DUMP into the Unbound that has just started, aged by the
-# time since it was saved. The log is scanned first (unwanted_scan), so a
-# copy saved before Unbound emptied its cache never comes back; a scan that
-# cannot have its lock loads nothing. A file "from the future" (the clock went back),
-# one another Unbound version wrote, one the ageing does not understand and
-# one Unbound refuses are deleted, not loaded. Then this Unbound's cache may
-# be saved (run/cache.loaded). Never fails a start.
+# time since it was saved. The log is scanned first (unwanted_scan), so a copy
+# saved before Unbound emptied its cache never comes back; a scan that cannot
+# have its lock loads nothing. A file "from the future" (the clock went back),
+# one another Unbound version wrote, one the ageing does not understand and one
+# Unbound refuses are deleted, not loaded. Then this Unbound's cache may be
+# saved (run/cache.loaded). Never fails a start.
 cache_load() {
     # Never loaded unscanned: a scan that could not have its lock (2) leaves
     # the file for the next start, and this Unbound's cache is not saved.
@@ -170,7 +170,6 @@ unwanted_found() {
 
 # _unwanted_scan_locked: the same for a caller that holds the unwanted lock
 # (the lock is not re-entrant). 0 when it found the warning, else 1.
-# shellcheck disable=SC2154  # _ub*: ublog_state, whole_lines (common.sh)
 _unwanted_scan_locked() {
     local result new_lines
     ublog_state "$UNWANTED_POS"
@@ -221,13 +220,12 @@ cache_leftovers() {
 }
 
 # cache_tick: in the supervisor's maintenance pass, after stats_bank (which
-# leaves the number of cached answers in $_uc_ca): a save every
+# leaves the number of cached answers in $cache_answers): a save every
 # UNBOUND_CACHE_SAVE seconds, skipped when that number has not changed
 # since the last one.
-# shellcheck disable=SC2154  # _now and _uc_ca are the supervisor's (daemon.sh)
 cache_tick() {
-    [ "$_now" -ge "${cache_save_next:-0}" ] || return 0
-    cache_save_next=$((_now + ${UNBOUND_CACHE_SAVE:-1800}))
-    [ "${_uc_ca:-}" != "${cache_saved_count:-}" ] || return 0
-    cache_save && cache_saved_count="$_uc_ca"
+    [ "$uptime" -ge "${cache_save_next:-0}" ] || return 0
+    cache_save_next=$((uptime + ${UNBOUND_CACHE_SAVE:-1800}))
+    [ "${cache_answers:-}" != "${cache_saved_count:-}" ] || return 0
+    cache_save && cache_saved_count="$cache_answers"
 }
