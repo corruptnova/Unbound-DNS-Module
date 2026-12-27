@@ -52,6 +52,39 @@ for wf in release.yml check-updates.yml; do
         || fail "$wf verifies the attestation of the zip and of update.json"
 done
 
+# That step itself, as the workflows have it, with a "gh" of ours: GitHub may
+# not serve an attestation yet that was made a moment ago.
+if command -v bash >/dev/null 2>&1; then
+    export V="$TMP/verify"; mkdir -p "$V/bin" "$V/dist"; : > "$V/dist/a.zip"; : > "$V/dist/update.json"
+    # gh: fails as often as "lag" says, for each file, or always for "bad".
+    cat > "$V/bin/gh" <<'X'
+#!/bin/sh
+echo "$*" >> "$V/calls"
+[ "$3" != "$(cat "$V/bad" 2>/dev/null)" ] || exit 1
+[ "$(grep -c "verify $3 " "$V/calls")" -gt "$(cat "$V/lag")" ]
+X
+    printf '#!/bin/sh\necho "$1" >> "$V/slept"\n' > "$V/bin/sleep"
+    chmod 0755 "$V/bin/gh" "$V/bin/sleep"
+    # verify LAG [BAD]: the step's exit status.
+    verify() {
+        rm -f "$V/calls" "$V/slept" "$V/bad"; echo "$1" > "$V/lag"; [ -z "${2:-}" ] || echo "$2" > "$V/bad"
+        (cd "$V" && PATH="$V/bin:$PATH" bash -e step.sh >/dev/null 2>&1); echo $?
+    }
+    for wf in release.yml check-updates.yml; do
+        awk '/- name: Verify the attestations/ { s = 1; next } s && /- name:/ { exit }
+             s == 2 { sub(/^          /, ""); print } s == 1 && /run: \|/ { s = 2 }' "$REPO_DIR/.github/workflows/$wf" \
+            | sed 's/\${{ github.repository }}/o\/r/g' > "$V/step.sh"
+        assert_eq "$wf: verified at once" 0 "$(verify 0)"
+        assert_eq "$wf: each file once, by this workflow" "attestation verify dist/a.zip --repo o/r --signer-workflow o/r/.github/workflows/$wf
+attestation verify dist/update.json --repo o/r --signer-workflow o/r/.github/workflows/$wf" "$(cat "$V/calls")"
+        assert_fails "$wf: no waiting then" test -e "$V/slept"
+        assert_eq "$wf: GitHub is late: asked again" 0 "$(verify 3)"
+        assert_eq "$wf: a zip that does not verify" 1 "$(verify 0 dist/a.zip)"
+        [ "$(cat "$V/slept" 2>/dev/null | awk '{ n += $1 } END { print n + 0 }')" -ge 60 ] && pass || fail "$wf: not given up within a minute"
+        assert_eq "$wf: an update.json that does not verify" 1 "$(verify 0 dist/update.json)"
+    done
+fi
+
 # CI reuses binaries built before from the same inputs (build.yml); the key
 # is scripts/build-inputs.sh's hash. The module's revision is not one.
 K="$REPO_DIR/scripts/build-inputs.sh"

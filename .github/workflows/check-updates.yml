@@ -80,9 +80,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for f in dist/*.zip dist/update.json; do
-            # Signed by this workflow, not only by some workflow of this repository.
-            gh attestation verify "$f" --repo "${{ github.repository }}" \
-              --signer-workflow "${{ github.repository }}/.github/workflows/check-updates.yml"
+            # GitHub may not serve yet what was attested a moment ago: asked
+            # again, for two and a half minutes. Nothing is published before.
+            for try in 1 2 3 4 5 6; do
+              # Signed by this workflow, not only by some workflow of this repository.
+              gh attestation verify "$f" --repo "${{ github.repository }}" \
+                --signer-workflow "${{ github.repository }}/.github/workflows/check-updates.yml" && continue 2
+              [ "$try" = 6 ] || sleep "$((try * 10))"
+            done
+            echo "::error::$f: its attestation could not be verified"
+            exit 1
           done
       - name: Publish GitHub release
         env:
