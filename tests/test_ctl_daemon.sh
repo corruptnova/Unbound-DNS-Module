@@ -571,6 +571,50 @@ assert_contains "status reports missing bypass" '"nat64_bypass_v6":"unsupported"
 ctl stop >/dev/null
 rm -f "$STUB_STATE/iptables.nostring" "$STUB_STATE/ip6tables.nostring"
 
+# --- Unbound's pid file gone while a new Unbound starts ---------------------------------
+# ctl.sh stops Unbound for a restart; the supervisor, woken by its end, starts
+# the next one at once. The old pid's file must not take the new pid with it.
+sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 15 jump_present || fail "pid file: the redirect is up"
+# The moment between stop_unbound's look at the file and its rm: it looks, and
+# reads the old pid, but by then the supervisor has written the new one.
+new_unbound="$(cat "$DATA/run/unbound.pid")"
+(
+    MODDIR="$MOD"; UNBOUND_MODDIR="$MOD"; UNBOUND_DATA="$DATA"
+    . "$MOD/lib/common.sh"; . "$MOD/lib/daemon.sh"
+    unbound_pid() { echo 999999999; }
+    stop_unbound
+)
+assert_eq "pid file: a stop leaves the next Unbound's alone" "$new_unbound" "$(cat "$DATA/run/unbound.pid" 2>/dev/null)"
+# And should it vanish all the same (or stay empty, on a full /data), the
+# supervisor finds its Unbound without it, and writes it again.
+running_again() {
+    _ub1="$(cat "$DATA/run/unbound.pid" 2>/dev/null)"
+    [ -n "$_ub1" ] && [ "$_ub1" != "$_ub0" ] && [ "$_ub1" = "$(cat "$STUB_STATE/unbound.pid" 2>/dev/null)" ] && jump_present
+}
+# unbounds: how many of this test's Unbounds run.
+unbounds() {
+    _count=0
+    for _process in /proc/[0-9]*; do
+        # No grep: its own command line would match.
+        case "$(cat "$_process/cmdline" 2>/dev/null | tr '\000' ' ')" in *"$MOD/bin/unbound -d"*) _count=$((_count + 1)) ;; esac
+    done
+    echo "$_count"
+}
+for how in gone empty; do
+    _ub0="$(cat "$STUB_STATE/unbound.pid")"
+    (
+        until _pid="$(cat "$DATA/run/unbound.pid" 2>/dev/null)"; [ -n "$_pid" ] && [ "$_pid" != "$_ub0" ]; do :; done
+        if [ "$how" = gone ]; then rm -f "$DATA/run/unbound.pid"; else true > "$DATA/run/unbound.pid"; fi
+    ) &
+    _thief=$!
+    kill "$_ub0"
+    wait_for 15 running_again && pass || fail "pid file $how during a start: Unbound and the redirect are back"
+    kill "$_thief" 2>/dev/null; wait "$_thief" 2>/dev/null
+    assert_eq "pid file $how during a start: one Unbound" 1 "$(unbounds)"
+done
+ctl stop >/dev/null
+
 # --- a wake just as the supervisor goes to sleep ------------------------------------------
 # Its child has the supervisor's own traps for a moment, and a SIGTERM then is
 # lost: the sleep went on to its end, and the wake waited for that (30 s).

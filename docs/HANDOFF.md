@@ -9,10 +9,10 @@ works; this file is about where things stand.
 
 - **main** (`6d4e15b`) has **v1.26.3-r7**, released 2026-12-26, and on top of
   it items 72 to 75 (PR #55, merged 2026-12-27), which are not released.
-- **On the working branch, no PR yet:** items 76 to 79: numbers 4 to 6 of the
+- **On the working branch, no PR yet:** items 76 to 80: numbers 4 to 6 of the
   owner's ranked list ("Work through #4 through #6", 2026-12-27) and a pass
   over all the code to make it easier to read, which they asked for the same
-  day.
+  day; and a bug found on the way (item 80).
 - **r8** is the owner's call. They have a test build of items 72 to 75 on
   their phone since 2026-12-27; the sign-in page works with it (item 74).
 - **PR #53 on the owner's phone** (item 70): on a real network that blocks by
@@ -782,6 +782,18 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     variables, by their former names, so most of its network DNS fallback
     checks failed in CI; `test_build.sh` looks for that now. Older items here
     may use a function's former name.
+80. **The supervisor waiting for good for Unbound's pid** (seen once, as 39
+    failures of `test_ctl_settings.sh` under load; in every release since r4).
+    `ctl.sh` stops Unbound for a restart, compared the pid in
+    `run/unbound.pid` with the one it had stopped and then removed the file;
+    in between, the supervisor, woken by the end, could have written the next
+    Unbound's pid there. It then waited for a file that never came: no
+    filtering, or no DNS with falling back off, until the supervisor was
+    started again. Now a stop leaves the file to a running supervisor, and one
+    that finds no pid after a second looks for Unbound among its keeper's
+    children (an empty file on a full /data too). `test_ctl_daemon.sh` has
+    all three; the wait was shown with r7's code and is gone with the fix.
+    Not known to have happened on a phone.
 
 ## What is left
 ### Decided by the owner

@@ -272,8 +272,9 @@ listen_changed() {
     [ "$(listen_lines)" != "$(cat "$RUN/unbound.listen")" ]
 }
 
-# start_unbound: start Unbound and wait until it answers. Fails when it does
-# not; why is in run/start_error then (unless it was stopped on purpose).
+# start_unbound: start Unbound ($spawned_pid) and wait until it answers. Fails
+# when it does not; why is in run/start_error then (unless it was stopped on
+# purpose).
 start_unbound() {
     local mark pid waited
     # custom.conf may have been edited by hand since the last start.
@@ -294,7 +295,7 @@ start_unbound() {
     { cksum < "$CA_IN_CHROOT" > "$RUN/ca.started.tmp" && mv -f "$RUN/ca.started.tmp" "$RUN/ca.started"; } 2>/dev/null \
         || rm -f "$RUN/ca.started" "$RUN/ca.started.tmp"
     _spawn_unbound
-    pid="$(cat "$RUN/unbound.pid" 2>/dev/null)"
+    pid="$spawned_pid"
     waited=0
     while [ "$waited" -lt "${UNBOUND_START_TIMEOUT:-90}" ]; do
         if ! alive "$pid"; then
@@ -322,10 +323,15 @@ start_unbound() {
     return 1
 }
 
-# _spawn_unbound: Unbound in the background, its pid in run/unbound.pid. It is
-# started by a keeper ($keeper_pid), our child, that waits for it and wakes us
-# at its end: the supervisor has no SIGCHLD handler (see "supervisor" below).
+# _spawn_unbound: Unbound in the background, its pid in $spawned_pid and
+# run/unbound.pid. It is started by a keeper ($keeper_pid), our child, that
+# waits for it and wakes us at its end: the supervisor has no SIGCHLD handler
+# (see "supervisor" below). The pid comes to us by way of the file. Should that
+# be gone after a second (removed by something else), or empty (/data is full),
+# Unbound is found as the keeper's child, and the file written again: waiting
+# for it once left the phone without Unbound for good.
 _spawn_unbound() {
+    local tries
     rm -f "$RUN/unbound.pid"
     (
         "$BIN/unbound" -d -c "$CONF" >> "$UBLOG" 2>&1 &
@@ -334,7 +340,33 @@ _spawn_unbound() {
         wake_daemon
     ) &
     keeper_pid=$!
-    until [ -s "$RUN/unbound.pid" ] || ! proc_alive "$keeper_pid"; do sleep 0.1; done
+    tries=0
+    until _read_spawned_pid || ! proc_alive "$keeper_pid"; do
+        sleep 0.1; tries=$((tries + 1))
+        if [ "$tries" -ge 10 ] && _find_spawned_pid; then
+            echo "$spawned_pid" > "$RUN/unbound.pid"
+            return 0
+        fi
+    done
+    _read_spawned_pid           # written just before the keeper ended
+}
+
+# _read_spawned_pid: $spawned_pid from run/unbound.pid. Fails while there is none.
+_read_spawned_pid() {
+    spawned_pid=""
+    [ -s "$RUN/unbound.pid" ] && read -r spawned_pid 2>/dev/null < "$RUN/unbound.pid"
+    [ -n "$spawned_pid" ]
+}
+
+# _find_spawned_pid: the same from /proc: the keeper has one child, Unbound.
+_find_spawned_pid() {
+    local process
+    for process in /proc/[0-9]*; do
+        spawned_pid="${process#/proc/}"
+        child_of "$spawned_pid" "$keeper_pid" && proc_alive "$spawned_pid" && return 0
+    done
+    spawned_pid=""
+    return 1
 }
 
 # _start_succeeded PID: Unbound answers. The blocklist it read is the last good
@@ -520,10 +552,10 @@ stop_unbound() {
         alive "$pid" && kill -9 "$pid" 2>/dev/null
     fi
     [ -n "$pid" ] && wait "$pid" 2>/dev/null
-    # Drop the pid file only if it is still the one we stopped: the
-    # supervisor reacts to the exit at once and may already have started a
-    # new Unbound and written its pid.
-    [ "$(unbound_pid)" = "$pid" ] && rm -f "$RUN/unbound.pid"
+    # A running supervisor reacts to the exit at once: by now it may have
+    # started a new Unbound, whose pid is in the file. So the file is left to it
+    # (a start drops the old one; a pid that is gone counts as not running).
+    if [ "${is_supervisor:-0}" = 1 ] || ! daemon_running; then rm -f "$RUN/unbound.pid"; fi
     return 0
 }
 
@@ -1534,7 +1566,7 @@ _pass_unbound_down() {
     fi
     [ "$uptime" -ge "$next_start" ] || return 0
     if start_unbound || { start_failed_again && blocklist_fallback; }; then
-        read -r child_pid < "$RUN/unbound.pid"
+        child_pid="$spawned_pid"
         start_backoff=5; cleared_blocklist=""; failed_starts=0; kept_said=""
         # The resolver it started with (see also settings.reloaded).
         resolver_shown="$(resolver_label "$(opt RESOLVER)")"
