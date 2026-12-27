@@ -184,7 +184,7 @@ _backup_split() {
     for section in settings servers lists allow block apps custom.conf names head other; do
         true > "$restore_dir/raw/$section"
     done
-    LC_ALL=C awk -v d="$restore_dir/raw/" -v locals="$BACKUP_LOCAL_N" -v bom="$(printf '\357\273\277')" \
+    LC_ALL=C awk -v folder="$restore_dir/raw/" -v locals="$BACKUP_LOCAL_N" -v bom="$(printf '\357\273\277')" \
         -f "$LIB_DIR/backup.awk" "$file"
     case $? in
         0) ;;

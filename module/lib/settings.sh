@@ -165,9 +165,11 @@ doh_zones() {
     own_blocklist="$OWN_BLOCK"; [ -f "$own_blocklist" ] || own_blocklist=/dev/null
     block_type=always_nxdomain; [ "$(opt BLOCK_ANSWER)" = null ] && block_type=always_null
     LC_ALL=C awk -v own_type="$block_type" '
-        function covered(n,    p) {
-            for (p = n; p != ""; p = (index(p, ".") ? substr(p, index(p, ".") + 1) : ""))
-                if (p in allow) return 1
+        # parent("a.b.c"): "b.c"; of a name with one label: "".
+        function parent(name) { return index(name, ".") ? substr(name, index(name, ".") + 1) : "" }
+        # The name, or one above it, is allowed.
+        function covered(name) {
+            for (; name != ""; name = parent(name)) if (name in allow) return 1
             return 0
         }
         { sub(/#.*/, ""); gsub(/[ \t\r]/, ""); $0 = tolower($0); sub(/\.$/, "") }
@@ -176,14 +178,20 @@ doh_zones() {
         FILENAME == ARGV[2] { own[$0] = 1; next }
         !covered($0) { print "local-zone: \"" $0 ".\" always_nxdomain"; blocked[$0] = 1 }
         END {
-            for (a in allow)
-                for (p = a; index(p, "."); ) {
-                    p = substr(p, index(p, ".") + 1)
-                    if (p in blocked) { print "local-zone: \"" a ".\" transparent"; through[a] = 1; break }
-                }
-            for (o in own)
-                for (p = o; p != ""; p = (index(p, ".") ? substr(p, index(p, ".") + 1) : ""))
-                    if (p in through) { if (!(o in through)) print "local-zone: \"" o ".\" " own_type; break }
+            # An allowed name under a blocked one gets through.
+            for (allowed in allow)
+                for (above = parent(allowed); above != ""; above = parent(above))
+                    if (above in blocked) {
+                        print "local-zone: \"" allowed ".\" transparent"; through[allowed] = 1
+                        break
+                    }
+            # And a name of the own blocklist under that is blocked again.
+            for (name in own)
+                for (above = name; above != ""; above = parent(above))
+                    if (above in through) {
+                        if (!(name in through)) print "local-zone: \"" name ".\" " own_type
+                        break
+                    }
         }' "$allowlist" "$own_blocklist" "$DOH_LIST"
 }
 

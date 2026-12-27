@@ -63,9 +63,9 @@ hotspot_ifaces() {
     _hot_ip -4 rule show | awk '
         $1 == "21000:" || $1 == "18000:" {
             for (i = 2; i < NF; i++) {
-                n = $(i + 1)
-                if ($i != "iif" || n == "lo" || n !~ /^[A-Za-z0-9_.-]+$/ || $(i + 2) == "[detached]" || seen[n]++) continue
-                printf "%s%s", s, n; s = " "
+                name = $(i + 1)
+                if ($i != "iif" || name == "lo" || name !~ /^[A-Za-z0-9_.-]+$/ || $(i + 2) == "[detached]" || seen[name]++) continue
+                printf "%s%s", space, name; space = " "
             }
         }'
 }
@@ -75,7 +75,8 @@ hotspot_ifaces() {
 # has its link-local address, a moment after it appears.
 _hot_v6() {
     _apps_v6 || return 0
-    awk -v w=" $1 " '$1 ~ /^0+1$/ && $2 == "80" && index(w, " " $10 " ") && !seen[$10]++ { printf "%s%s", s, $10; s = " " }' \
+    awk -v wanted=" $1 " '$1 ~ /^0+1$/ && $2 == "80" && index(wanted, " " $10 " ") && !seen[$10]++ {
+            printf "%s%s", space, $10; space = " " }' \
         "${UNBOUND_IPV6_ROUTE:-/proc/net/ipv6_route}" 2>/dev/null
 }
 
@@ -135,12 +136,20 @@ hotspot_sync() {
 # "local_network", and since Android 17 one of each interface's own.
 _hot_replies() {
     local tables table
-    _hot_ip "$1" rule show | awk -v w=" $hot_ifaces " -v p="$HOT_PREF:" -v d="$HOT_TABLE" '
-        { t = ""; o = 0
-          for (i = 2; i < NF; i++) if ($i == "lookup") t = $(i + 1); else if ($i == "oif" && index(w, " " $(i + 1) " ")) o = 1 }
-        $1 == p { have = have " " t; next }
-        o && t != "" && !seen[t]++ { want = want " " t }
-        END { if (want == "") want = have == "" ? " " d : have; if (want != have) print want }' | {
+    _hot_ip "$1" rule show | awk -v ifaces=" $hot_ifaces " -v our_pref="$HOT_PREF:" -v default_table="$HOT_TABLE" '
+        {
+            table = ""; by_hotspot = 0
+            for (i = 2; i < NF; i++) {
+                if ($i == "lookup") table = $(i + 1)
+                else if ($i == "oif" && index(ifaces, " " $(i + 1) " ")) by_hotspot = 1
+            }
+        }
+        $1 == our_pref { have = have " " table; next }
+        by_hotspot && table != "" && !seen[table]++ { want = want " " table }
+        END {
+            if (want == "") want = have == "" ? " " default_table : have
+            if (want != have) print want
+        }' | {
         read -r tables && _ip_rules_del "$1 rule del pref $HOT_PREF"
         for table in $tables; do _hot_ip "$1" rule add pref "$HOT_PREF" from "$2" lookup "$table"; done
     }

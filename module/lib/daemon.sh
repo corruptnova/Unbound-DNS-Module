@@ -91,27 +91,35 @@ CUSTOM_LOCKED="username chroot directory pidfile logfile do-daemonize port inter
 # (a word like x:port:) it counts: this also checks what a backup brings.
 custom_locked() {
     LC_ALL=C awk -v locked="$CUSTOM_LOCKED" '
-        BEGIN { n = split(locked, a, " "); for (i = 1; i <= n; i++) lk[a[i]] = 1 }
+        BEGIN { count = split(locked, name, " "); for (i = 1; i <= count; i++) is_locked[name[i]] = 1 }
         {
-            s = ""; q = ""; word = 0        # word: inside an unquoted one
+            # The line without its comment, and with what is quoted blanked.
+            bare = ""; quote = ""; in_word = 0      # in_word: an unquoted one
             for (i = 1; i <= length($0); i++) {
-                c = substr($0, i, 1)
-                if (c == "\\") { i++; s = s "\\"; if (q == "") word = 1; continue }
-                if (q != "") { if (c == q) { q = ""; s = s c } else s = s " "; continue }
-                if (c == "#" && !word) break
-                word = 1
-                if (c == "\"" || c == "\047") { q = c; word = 0 }
-                else if (c ~ /[ \t\r]/) word = 0
-                s = s c
+                char = substr($0, i, 1)
+                if (char == "\\") { i++; bare = bare "\\"; if (quote == "") in_word = 1; continue }
+                if (quote != "") {
+                    if (char == quote) { quote = ""; bare = bare char } else bare = bare " "
+                    continue
+                }
+                if (char == "#" && !in_word) break
+                in_word = 1
+                if (char == "\"" || char == "\047") { quote = char; in_word = 0 }
+                else if (char ~ /[ \t\r]/) in_word = 0
+                bare = bare char
             }
-            s = tolower(s)
-            while (match(s, /(^|[^a-z0-9_-])[a-z][a-z0-9-]*[ \t]*:/)) {
-                w = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
-                sub(/^[^a-z]*/, "", w); sub(/[ \t]*:$/, "", w)
-                if ((w in lk) && !(w in seen)) { seen[w] = 1; out = out (out == "" ? "" : " ") w }
+            # Each option in it ("name:").
+            bare = tolower(bare)
+            while (match(bare, /(^|[^a-z0-9_-])[a-z][a-z0-9-]*[ \t]*:/)) {
+                option = substr(bare, RSTART, RLENGTH); bare = substr(bare, RSTART + RLENGTH)
+                sub(/^[^a-z]*/, "", option); sub(/[ \t]*:$/, "", option)
+                if ((option in is_locked) && !(option in seen)) {
+                    seen[option] = 1
+                    found = found (found == "" ? "" : " ") option
+                }
             }
         }
-        END { printf "%s", out }' "$1" 2>/dev/null
+        END { printf "%s", found }' "$1" 2>/dev/null
 }
 
 # write_main_conf: unbound.conf from the module, without custom.conf when it

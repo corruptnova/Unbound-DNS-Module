@@ -679,19 +679,20 @@ apps_json() {
         cmd package list packages -3 2>/dev/null | sed 's/^package:/U /'
         cmd package list packages -U 2>/dev/null | sed 's/^package:/P /'
     } | awk '
-        function out(p, s, o, i) {
-            printf "%s{\"package\":\"%s\",\"system\":%s,\"on\":%s,\"installed\":%s}", (n++ ? "," : ""), p, s, o, i
+        function app(name, is_system, chosen, installed) {
+            printf "%s{\"package\":\"%s\",\"system\":%s,\"on\":%s,\"installed\":%s}", \
+                (count++ ? "," : ""), name, is_system, chosen, installed
         }
         $2 !~ /^[A-Za-z][A-Za-z0-9._]*$/ || $2 !~ /\./ { next }
-        $1 == "L" { on[$2] = 1; next }
+        $1 == "L" { chosen[$2] = 1; next }
         $1 == "U" { user[$2] = 1; next }
         {
             if ($2 in seen) next
             seen[$2] = 1
-            u = $3; sub(/^uid:/, "", u); sub(/,.*/, "", u)
-            if (u % 100000 >= 10000) out($2, ($2 in user) ? "false" : "true", ($2 in on) ? "true" : "false", "true")
+            uid = $3; sub(/^uid:/, "", uid); sub(/,.*/, "", uid)
+            if (uid % 100000 >= 10000) app($2, ($2 in user) ? "false" : "true", ($2 in chosen) ? "true" : "false", "true")
         }
-        END { for (p in on) if (!(p in seen)) out(p, "false", "true", "false") }'
+        END { for (name in chosen) if (!(name in seen)) app(name, "false", "true", "false") }'
     printf ']}\n'
 }
 
@@ -777,7 +778,7 @@ _diag_sockets() {
     local ports file
     ports="$(printf '(%04X|%04X)' "$UB_PORT" "$HOT_PORT")"
     for file in /proc/net/udp /proc/net/udp6 /proc/net/tcp /proc/net/tcp6; do
-        grep -iE ":$ports " "$file" 2>/dev/null | awk -v f="${file##*/}" '{print f, $2, "uid", $8}'
+        grep -iE ":$ports " "$file" 2>/dev/null | awk -v protocol="${file##*/}" '{print protocol, $2, "uid", $8}'
     done
 }
 

@@ -91,25 +91,25 @@ blocked_clear() {
 blocked_json() {
     printf '{"on":%s,' "$(json_bool "$(opt LOG_BLOCKED)")"
     LC_ALL=C awk -v now="$(now)" '
-        function esc(s,   i, c, o) {
-            o = ""
-            for (i = 1; i <= length(s); i++) {
-                c = substr(s, i, 1)
-                if (c < " ") continue
-                if (c == "\\") o = o "\\\\"
-                else if (c == "\"") o = o "\\\""
-                else o = o c
+        function escaped(text,    i, char, result) {
+            result = ""
+            for (i = 1; i <= length(text); i++) {
+                char = substr(text, i, 1)
+                if (char < " ") continue
+                if (char == "\\") result = result "\\\\"
+                else if (char == "\"") result = result "\\\""
+                else result = result char
             }
-            return o
+            return result
         }
-        BEGIN { FS = "\t"; since = now; total = 0; n = 0 }
+        BEGIN { FS = "\t"; since = now; total = 0; names = 0 }
         NR == 1 && $1 == "#" { since = $2 + 0; total = $3 + 0; next }
-        $4 != "" { n++; nm[n] = $4; zn[n] = $5; ct[n] = $2 + 0; tm[n] = $3 }
+        $4 != "" { names++; name[names] = $4; zone[names] = $5; count[names] = $2 + 0; last[names] = $3 }
         END {
             printf "\"since\":%d,\"total\":%d,\"names\":[", since, total
-            for (i = n; i >= 1; i--)
+            for (i = names; i >= 1; i--)
                 printf "%s{\"name\":\"%s\",\"zone\":\"%s\",\"count\":%d,\"last\":\"%s\"}", \
-                    (i < n ? "," : ""), esc(nm[i]), esc(zn[i]), ct[i], esc(tm[i])
+                    (i < names ? "," : ""), escaped(name[i]), escaped(zone[i]), count[i], escaped(last[i])
             printf "]}\n"
         }' "$(if [ -f "$BLOCKED_FILE" ]; then echo "$BLOCKED_FILE"; else echo /dev/null; fi)" \
         || printf '"since":0,"total":0,"names":[]}\n'

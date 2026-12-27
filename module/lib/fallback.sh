@@ -241,7 +241,7 @@ write_test_conf() {
         options=test-options.conf
         awk '/^[ \t]*tls-use-sni:/ { next }
             { print }
-            /^server:$/ && !d { print "    tls-use-sni: no"; d = 1 }' "$OPTIONS_CONF" > "$DATA/$options" || return 1
+            /^server:$/ && !hidden { print "    tls-use-sni: no"; hidden = 1 }' "$OPTIONS_CONF" > "$DATA/$options" || return 1
         chown 0:"$UB_UID" "$DATA/$options" 2>/dev/null
         chmod 0640 "$DATA/$options"
     fi

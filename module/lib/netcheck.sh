@@ -13,16 +13,24 @@ NETCHECK_CLOCK_URL="${UNBOUND_CLOCK_URL:-https://1.1.1.1/}"
 # nothing about the servers after them.
 _check_targets() {
     configured_forwarders | awk '{
-        a = $0; n = ""; p = 853
-        i = index(a, "#"); if (i) { n = substr(a, i + 1); a = substr(a, 1, i - 1) }
-        if (match(a, /@[0-9]+$/)) { p = substr(a, RSTART + 1); a = substr(a, 1, RSTART - 1) }
-        c = split(tolower(n), l, "."); o = (c > 1) ? l[c - 1] "." l[c] : tolower(n)
-        if (!(o in name)) { name[o] = n; order[++k] = o }
-        if (n != name[o]) next
-        if (!(n in first)) first[n] = a " " p
-        if (a !~ /:/ && !(n in four)) four[n] = a " " p
+        address = $0; name = ""; port = 853
+        hash = index(address, "#")
+        if (hash) { name = substr(address, hash + 1); address = substr(address, 1, hash - 1) }
+        if (match(address, /@[0-9]+$/)) { port = substr(address, RSTART + 1); address = substr(address, 1, RSTART - 1) }
+        # The provider: the last two labels of its name.
+        count = split(tolower(name), label, ".")
+        provider = (count > 1) ? label[count - 1] "." label[count] : tolower(name)
+        if (!(provider in name_of)) { name_of[provider] = name; order[++providers] = provider }
+        if (name != name_of[provider]) next
+        if (!(name in first)) first[name] = address " " port
+        if (address !~ /:/ && !(name in ipv4)) ipv4[name] = address " " port
     }
-    END { for (i = 1; i <= k && i <= 2; i++) { n = name[order[i]]; print ((n in four) ? four[n] : first[n]) " " n } }'
+    END {
+        for (i = 1; i <= providers && i <= 2; i++) {
+            name = name_of[order[i]]
+            print ((name in ipv4) ? ipv4[name] : first[name]) " " name
+        }
+    }'
 }
 
 # _check_curl ARG...: the module's curl as Unbound's user (whom the module's own
@@ -60,8 +68,8 @@ _check_tls() {
     status=$?
     case "$status" in 51|60) echo cert; return 0 ;; esac
     connected_at="${times%% *}"; secured_at="${times##* }"
-    if awk -v t="$secured_at" 'BEGIN { exit !(t + 0 > 0) }'; then echo ok
-    elif awk -v t="$connected_at" 'BEGIN { exit !(t + 0 > 0) }'; then echo cut
+    if awk -v seconds="$secured_at" 'BEGIN { exit !(seconds + 0 > 0) }'; then echo ok
+    elif awk -v seconds="$connected_at" 'BEGIN { exit !(seconds + 0 > 0) }'; then echo cut
     else echo port
     fi
 }
@@ -288,7 +296,7 @@ _network_events() {
     separator=""
     tail -n 400 "$MODLOG" 2>/dev/null \
         | grep -E '^[0-9-]+ [0-9:]+ (health|redirect|local names|network check|private dns|unbound: emptied|settings: applied \(.*(RESOLVER|HIDE_SNI))' \
-        | tail -n 8 | awk '{ l[NR] = $0 } END { for (i = NR; i >= 1; i--) print l[i] }' \
+        | tail -n 8 | awk '{ line[NR] = $0 } END { for (i = NR; i >= 1; i--) print line[i] }' \
         | while IFS= read -r line; do
             printf '%s{"time":"%s","text":"%s"}' "$separator" \
                 "$(json_esc "${line%% *} $(echo "$line" | cut -d' ' -f2)")" \

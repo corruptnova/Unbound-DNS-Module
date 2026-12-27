@@ -14,10 +14,10 @@ lists_parse() {
 # always_nxdomain (default) or always_null (answer 0.0.0.0 / ::).
 # Entries for one name sort strongest first (A, U, E, B): only that one counts.
 lists_merge() {
-    LC_ALL=C awk '{ n = split($2, l, "."); r = l[n]
-                    for (i = n - 1; i >= 1; i--) r = r "!" l[i]
+    LC_ALL=C awk '{ count = split($2, label, "."); reversed = label[count]
+                    for (i = count - 1; i >= 1; i--) reversed = reversed "!" label[i]
                     rank = $1 == "A" ? 1 : $1 == "U" ? 2 : $1 == "E" ? 3 : 4
-                    print r " " rank " " $1 }' \
+                    print reversed " " rank " " $1 }' \
         | LC_ALL=C sort -u \
         | LC_ALL=C awk -v countfile="$2" -v blocktype="${3:-always_nxdomain}" -f "$LIB_DIR/merge.awk" > "$1"
 }
@@ -57,7 +57,7 @@ source_remove() {
 
 source_enable() {
     source_exists "$1" || die "no such list"
-    awk -F '\t' -v OFS='\t' -v id="$1" -v en="$2" '$1 == id { $2 = en } { print }' \
+    awk -F '\t' -v OFS='\t' -v id="$1" -v enabled="$2" '$1 == id { $2 = enabled } { print }' \
         "$SOURCES" > "$SOURCES.tmp" && mv -f "$SOURCES.tmp" "$SOURCES"
 }
 
@@ -119,7 +119,7 @@ download_source() {
         result=0
     else
         rm -f "$CACHE/$id.parsed.new"
-        error="$(printf '%s\n' "$error" | awk '/^curl: \(/ { c = $0 } { l = $0 } END { print (c != "" ? c : l) }' | tr -d '\000-\037' | cut -c1-160)"
+        error="$(printf '%s\n' "$error" | awk '/^curl: \(/ { of_curl = $0 } { last = $0 } END { print (of_curl != "" ? of_curl : last) }' | tr -d '\000-\037' | cut -c1-160)"
         limit_message="$(limit_words "$curl_status")"
         [ -n "$limit_message" ] && error="$limit_message"
         _meta_failed "$id" "${error:-download failed}"
