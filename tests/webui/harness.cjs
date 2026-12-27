@@ -171,7 +171,7 @@ function fakeManager(withSpawn) {
   window.ksu = {
     exec(cmd, opts, cb) {
       window.__used.exec++;
-      window.__run(cmd).then((r) => window[cb](r.errno, r.stdout, r.stderr));
+      window.__run(cmd).then((result) => window[cb](result.errno, result.stdout, result.stderr));
     },
   };
   if (!withSpawn) return;
@@ -182,16 +182,24 @@ function fakeManager(withSpawn) {
   })));
   // In the background, reported like KernelSU does: a "data" event per
   // output line, then "exit", then "error" after a failure.
-  const lines = (x) => (x === '' ? [] : x.replace(/\n$/, '').split('\n'));
-  window.ksu.spawn = (cmd, args, opts, name) => {
+  const lines = (text) => (text === '' ? [] : text.replace(/\n$/, '').split('\n'));
+  window.ksu.spawn = (cmd, args, opts, childName) => {
     window.__used.spawn++;
-    window.__run(cmd).then((r) => {
-      const ev = [];
-      lines(r.stdout).forEach((l) => ev.push((cp) => cp.stdout.emit('data', l)));
-      lines(r.stderr).forEach((l) => ev.push((cp) => cp.stderr.emit('data', l)));
-      ev.push((cp) => cp.emit('exit', r.errno));
-      if (r.errno !== 0) ev.push((cp) => { const e = new Error(r.stderr); e.exitCode = r.errno; cp.emit('error', e); });
-      ev.forEach((f, i) => setTimeout(() => { try { f(window[name]); } catch (e) { /* gone after exit, as on KernelSU */ } }, i));
+    window.__run(cmd).then((result) => {
+      const events = []; // each a function of the page's child process
+      lines(result.stdout).forEach((line) => events.push((child) => child.stdout.emit('data', line)));
+      lines(result.stderr).forEach((line) => events.push((child) => child.stderr.emit('data', line)));
+      events.push((child) => child.emit('exit', result.errno));
+      if (result.errno !== 0) {
+        events.push((child) => {
+          const error = new Error(result.stderr);
+          error.exitCode = result.errno;
+          child.emit('error', error);
+        });
+      }
+      events.forEach((event, i) => setTimeout(() => {
+        try { event(window[childName]); } catch (e) { /* gone after exit, as on KernelSU */ }
+      }, i));
     });
   };
 }

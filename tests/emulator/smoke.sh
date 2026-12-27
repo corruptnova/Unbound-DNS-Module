@@ -15,6 +15,11 @@ BUSYBOX="${BUSYBOX:-/bin/busybox}"
 MOD=/data/adb/modules/unbound-dns
 FAILS=0
 
+# What only one section uses begins with letters for it: ln_ local names, ll_
+# servers with a link-local address, hs_ the hotspot, lnp_ Android 17's local
+# network protection, tab_ sign-in pages in the browser, cut_ Unbound cut off
+# from DNS servers, nd_ the network's DNS servers, fc_ fail closed, ho_ the hot
+# install.
 say() { printf '\n== %s\n' "$*"; }
 ok() { echo "ok   $*"; }
 FAILED=""
@@ -30,28 +35,28 @@ has() { grep "$@" | cat > /dev/null; }
 # after boot a shell there can fail to start ("fork failed: Out of
 # memory"), and an empty answer must not pick another ABI's binaries.
 dev_prop() {
-    local v="" i=0
-    while [ -z "$v" ] && [ "$i" -lt 30 ]; do
-        v="$(sh_dev getprop "$1")"; [ -n "$v" ] || sleep 1; i=$((i + 1))
+    local value="" tries=0
+    while [ -z "$value" ] && [ "$tries" -lt 30 ]; do
+        value="$(sh_dev getprop "$1")"; [ -n "$value" ] || sleep 1; tries=$((tries + 1))
     done
-    printf '%s' "$v"
+    printf '%s' "$value"
 }
 ctl() { sh_dev "/data/adb/ksu/bin/busybox sh $MOD/ctl.sh $*"; }
 
 # wait_until SECONDS DESCRIPTION CMD...: records a failure but keeps going,
 # so one run reports everything. Use `|| fatal` where nothing after can work.
 wait_until() {
-    local s="$1" what="$2" start=$SECONDS; shift 2
-    while [ $((SECONDS - start)) -lt "$s" ]; do
+    local limit="$1" what="$2" start=$SECONDS; shift 2
+    while [ $((SECONDS - start)) -lt "$limit" ]; do
         if "$@" >/dev/null 2>&1; then ok "$what"; return 0; fi
         sleep 1
     done
-    bad "$what (after ${s}s)"; return 1
+    bad "$what (after ${limit}s)"; return 1
 }
 # wait_quietly SECONDS CMD...: like wait_until, but a timeout is not a failure.
 wait_quietly() {
-    local s="$1" start=$SECONDS; shift
-    while [ $((SECONDS - start)) -lt "$s" ]; do
+    local limit="$1" start=$SECONDS; shift
+    while [ $((SECONDS - start)) -lt "$limit" ]; do
         "$@" >/dev/null 2>&1 && return 0
         sleep 1
     done
@@ -260,19 +265,19 @@ uid="$(sh_dev "grep ^Uid: /proc/$pid/status" | awk '{print $2}')"
 root="$(sh_dev "readlink /proc/$pid/root")"
 [ "$root" = /data/adb/unbound ] && ok "unbound is chrooted" || bad "unbound root is $root"
 # The Unbound user can write only var/, and nothing there but root.key.
-v="$(sh_dev "ls -A /data/adb/unbound/var" | grep -v '^root\.key\.')"
-[ "$v" = root.key ] && ok "var/ holds only root.key" || bad "var/ holds: $v"
+in_var="$(sh_dev "ls -A /data/adb/unbound/var" | grep -v '^root\.key\.')"
+[ "$in_var" = root.key ] && ok "var/ holds only root.key" || bad "var/ holds: $in_var"
 sh_dev "[ -S /data/adb/unbound/run/unbound.sock ] && echo yes" | has yes \
     && ok "control socket in the root-only run/ folder" || bad "no control socket in run/"
 sh_dev "grep -q 'start of service' /data/adb/unbound/log/unbound.log && echo yes" | has yes \
     && ok "Unbound's log saved in log/" || bad "Unbound's log missing from log/"
 
 say "resolution goes through Unbound"
-q0="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
+queries_before="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
 wait_until 30 "apps resolve www.wikipedia.org through the redirect" resolves www.wikipedia.org
 echo "     lookup: $(sh_dev "ping -c 1 -W 2 www.wikipedia.org 2>&1; true" | head -n 1)"
-q1="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
-[ "$q1" -gt "$q0" ] && ok "Unbound counted the queries ($q0 -> $q1)" || bad "query count did not grow ($q0 -> $q1)"
+queries_after="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
+[ "$queries_after" -gt "$queries_before" ] && ok "Unbound counted the queries ($queries_before -> $queries_after)" || bad "query count did not grow ($queries_before -> $queries_after)"
 ctl status | has '"ipv6":"ok"' && ok "IPv6 DNS redirected" || echo "note: IPv6 NAT not available on this image"
 
 say "apps' own encrypted DNS (on by default): known DNS-over-HTTPS servers do not exist"
@@ -327,7 +332,7 @@ if [ -n "$app_uid" ]; then
     wait_until 30 "app resolves www.example.com through Unbound" app_lookup www.example.com
     wait_until 30 "app resolves a CNAME (www.wikipedia.org)" app_lookup www.wikipedia.org
     q1="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
-    [ "$q1" -gt "$q0" ] && ok "Unbound counted the app's queries ($q0 -> $q1)" || bad "app queries did not reach Unbound ($q0 -> $q1)"
+    [ "$queries_after" -gt "$queries_before" ] && ok "Unbound counted the app's queries ($queries_before -> $queries_after)" || bad "app queries did not reach Unbound ($queries_before -> $queries_after)"
 else
     bad "no app uid found to test with"
 fi
@@ -343,11 +348,11 @@ ln_off() { ln_line | has '^local names: off ('; }
 # android_wifi: Android itself (not the module) says the default network
 # is Wi-Fi: the "Active default network" and that network's transports.
 android_wifi() {
-    local d id
-    d="$(sh_dev "dumpsys connectivity")"
-    id="$(printf '%s\n' "$d" | sed -n 's/^[[:space:]]*Active default network:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)"
-    [ -n "$id" ] || return 1
-    case "$(printf '%s\n' "$d" | grep -F "NetworkAgentInfo{network{$id}")" in
+    local connectivity network
+    connectivity="$(sh_dev "dumpsys connectivity")"
+    network="$(printf '%s\n' "$connectivity" | sed -n 's/^[[:space:]]*Active default network:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)"
+    [ -n "$network" ] || return 1
+    case "$(printf '%s\n' "$connectivity" | grep -F "NetworkAgentInfo{network{$network}")" in
         *"Transports: WIFI"*) return 0 ;;
     esac
     return 1
@@ -666,9 +671,9 @@ if [ -n "$login_uid" ]; then
     wait_until 15 "the login app resolves it" login_lookup www.icann.org || login_rules
     # Android now has that answer for every app, so a name nobody asked for.
     wait_until 10 "still blocked for other apps (lookup.icann.org)" unresolvable lookup.icann.org
-    for t in mangle nat; do
-        n="$(sh_dev "iptables -t $t -vnxL UNBOUND_LOGIN" | awk '$1 ~ /^[0-9]+$/ { n += $1 } END { print n + 0 }')"
-        [ "$n" -gt 0 ] && ok "$t UNBOUND_LOGIN: $n packets" || { bad "$t UNBOUND_LOGIN matched nothing"; login_rules; }
+    for table in mangle nat; do
+        packets="$(sh_dev "iptables -t $table -vnxL UNBOUND_LOGIN" | awk '$1 ~ /^[0-9]+$/ { sum += $1 } END { print sum + 0 }')"
+        [ "$packets" -gt 0 ] && ok "$table UNBOUND_LOGIN: $packets packets" || { bad "$table UNBOUND_LOGIN matched nothing"; login_rules; }
     done
     ctl block-remove icann.org >/dev/null
 else
@@ -719,16 +724,16 @@ ctl settings-apply CACHE_MIN_TTL=0 >/dev/null
 sh_dev "rm -f /data/media/0/Download/$backup"
 
 say "encrypted forwarding (Quad9, DNS-over-TLS) and back"
-qa="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
+queries_before="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
 out="$(ctl settings-apply RESOLVER=quad9)"
-qb="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
-[ "${qb:-0}" -ge "${qa:-1}" ] && [ "${qa:-0}" -gt 0 ] && ok "query totals survive the change ($qa -> $qb)" \
-    || bad "query totals dropped on the change ($qa -> $qb)"
+queries_after="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
+[ "${queries_after:-0}" -ge "${queries_before:-1}" ] && [ "${queries_before:-0}" -gt 0 ] && ok "query totals survive the change ($queries_before -> $queries_after)" \
+    || bad "query totals dropped on the change ($queries_before -> $queries_after)"
 echo "$out" | has '"applied":true' && ok "switched to Quad9" || bad "switch to Quad9: $out"
-q0="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
+queries_before="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
 wait_until 30 "resolves through Quad9 over TLS" resolves www.wikimedia.org
-q1="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
-[ "${q1:-0}" -gt "${q0:-0}" ] && ok "Unbound answered ($q0 -> $q1)" || bad "no queries counted ($q0 -> $q1)"
+queries_after="$(ctl status | sed -n 's/.*"queries":\([0-9]*\).*/\1/p')"
+[ "${queries_after:-0}" -gt "${queries_before:-0}" ] && ok "Unbound answered ($queries_before -> $queries_after)" || bad "no queries counted ($queries_before -> $queries_after)"
 dot="$(sh_dev "cat /proc/net/tcp /proc/net/tcp6" | awk '$3 ~ /:0355$/ && $8 == 3003' | wc -l)"
 [ "$dot" -gt 0 ] && ok "Unbound has TLS connections to port 853" || bad "no connection to port 853 from Unbound"
 # The kernel's last packets of a closed connection have no socket and pass
@@ -740,10 +745,10 @@ for _f in iptables ip6tables; do
         bad "$_f: no DNS-over-TLS block"
         continue
     fi
-    _s="$(sh_dev "$_f -w -S UNBOUND_DOT 2>&1")"
-    case "$_s" in
+    rules="$(sh_dev "$_f -w -S UNBOUND_DOT 2>&1")"
+    case "$rules" in
         *"socket-exists -j RETURN"*) ok "$_f: packets without a socket pass the DNS-over-TLS block" ;;
-        *) bad "$_f: the DNS-over-TLS block has no rule for packets without a socket: $_s" ;;
+        *) bad "$_f: the DNS-over-TLS block has no rule for packets without a socket: $rules" ;;
     esac
 done
 out="$(ctl settings-apply RESOLVER=recursive)"
@@ -849,14 +854,14 @@ wait_until 60 "recovers once the config is fixed" redirect_active
 say "fail closed (falling back off: DNS fails while Unbound is not running)"
 # The emulator has no IPv6 NAT, so IPv6 DNS is rejected instead.
 fc_pid() { ctl status | sed -n 's/.*"pid":\([0-9]*\).*/\1/p'; }
-fc_down() { local p; p="$(fc_pid)"; [ -z "$p" ] || [ "$p" = 0 ]; }
+fc_down() { local pid; pid="$(fc_pid)"; [ -z "$pid" ] || [ "$pid" = 0 ]; }
 fc_up() { ! fc_down; }
 # The kept lines logged since $fc_t0 (the emulator's clock, as the module
 # log has it), in module.log and module.log.1: past 512 KB the supervisor
 # moves module.log there, which a count of module.log alone would miss.
 fc_kept() {
     sh_dev "cat /data/adb/unbound/log/module.log.1 /data/adb/unbound/log/module.log 2>/dev/null" \
-        | awk -v t="$fc_t0" 'substr($0, 1, 19) >= t && /redirect: kept while Unbound is not running \(falling back is off\)/ { n++ }
+        | awk -v since="$fc_t0" 'substr($0, 1, 19) >= since && /redirect: kept while Unbound is not running \(falling back is off\)/ { n++ }
             END { print n + 0 }'
 }
 # A function, as wait_until cannot run sh_dev inside `sh -c`.
@@ -870,10 +875,10 @@ if [ "$v6_off" = 0 ]; then
     [ "$(sh_dev "cat /data/adb/unbound/run/redirect.v6")" = blocked ] && ok "run/redirect.v6 says blocked" \
         || bad "run/redirect.v6: $(sh_dev "cat /data/adb/unbound/run/redirect.v6")"
     # The kernel's last packets of Unbound's closed connections pass it.
-    _s="$(sh_dev "ip6tables -w -S UNBOUND_DNS6 2>&1")"
-    case "$_s" in
+    rules="$(sh_dev "ip6tables -w -S UNBOUND_DNS6 2>&1")"
+    case "$rules" in
         *"socket-exists -j RETURN"*) ok "ip6tables: packets without a socket pass the IPv6 DNS reject" ;;
-        *) bad "ip6tables: the IPv6 DNS reject has no rule for packets without a socket: $_s" ;;
+        *) bad "ip6tables: the IPv6 DNS reject has no rule for packets without a socket: $rules" ;;
     esac
 else
     echo "note: this kernel has IPv6 NAT; the IPv6 block is not checked"
@@ -895,7 +900,7 @@ redirect_active && ok "the redirect stays while Unbound is down" || bad "redirec
 wait_until 60 "lookups fail instead of going to the network" unresolvable www.openbsd.org
 [ -z "$login_uid" ] || wait_until 15 "the Wi-Fi login app reaches the network's DNS all the same" login_lookup www.freebsd.org || login_rules
 redirect_active && ok "the redirect is still there after the lookup" || bad "redirect removed after the lookup"
-n="$(fc_kept)"; [ "$n" = 1 ] && ok "the kept redirect is logged once for the outage" || bad "the kept redirect logged $n times for one outage"
+kept="$(fc_kept)"; [ "$kept" = 1 ] && ok "the kept redirect is logged once for the outage" || bad "the kept redirect logged $kept times for one outage"
 wait_until 10 "module list says DNS is blocked" desc_has "DNS is blocked until Unbound runs (falling back is off)"
 sh_dev "sed -i '/this-is-not-an-option/d' /data/adb/unbound/custom.conf"
 ctl restart >/dev/null
@@ -923,16 +928,16 @@ say "Unbound running but unable to resolve (health check)"
 # Android's network stays fine; only Unbound's own lookups are cut off, as
 # on Wi-Fi that lets DNS through to its own servers only. DROP makes
 # Unbound's sends fail at once instead of timing out.
-dn="$(sh_dev "dumpsys connectivity | grep -m 1 'Active default network'")"
-case "$dn" in
-    *"network: "[0-9]*) ok "dumpsys names the default network ($dn)" ;;
+default_network="$(sh_dev "dumpsys connectivity | grep -m 1 'Active default network'")"
+case "$default_network" in
+    *"network: "[0-9]*) ok "dumpsys names the default network ($default_network)" ;;
     *) echo "note: no 'Active default network' line in dumpsys; the fallback cannot tell whether there is a network" ;;
 esac
 cut_unbound() {
-    for i in iptables ip6tables; do
-        for p in udp tcp; do
+    for tables in iptables ip6tables; do
+        for protocol in udp tcp; do
             for port in 53 853; do
-                sh_dev "$i -w $1 OUTPUT -m owner --uid-owner 3003 -p $p --dport $port -j DROP" >/dev/null 2>&1
+                sh_dev "$tables -w $1 OUTPUT -m owner --uid-owner 3003 -p $protocol --dport $port -j DROP" >/dev/null 2>&1
             done
         done
     done
@@ -951,10 +956,10 @@ esac
 # own servers only.
 cut_unbound_except() {
     [ "$1" = -I ] && cut_unbound -I
-    for a in $nd_servers; do
-        case "$a" in *:*) i=ip6tables ;; *) i=iptables ;; esac
-        for p in udp tcp; do
-            sh_dev "$i -w $1 OUTPUT -m owner --uid-owner 3003 -p $p -d $a --dport 53 -j ACCEPT" >/dev/null 2>&1
+    for server in $nd_servers; do
+        case "$server" in *:*) tables=ip6tables ;; *) tables=iptables ;; esac
+        for protocol in udp tcp; do
+            sh_dev "$tables -w $1 OUTPUT -m owner --uid-owner 3003 -p $protocol -d $server --dport 53 -j ACCEPT" >/dev/null 2>&1
         done
     done
     [ "$1" = -D ] && cut_unbound -D
@@ -1036,15 +1041,15 @@ say "the server's name hidden by itself where the network cuts connections by it
 # cut_name -I|-D: Unbound's connections to port 853 with Quad9's name in the
 # TLS hello are reset, as some firewalls do.
 cut_name() {
-    for i in iptables ip6tables; do
-        sh_dev "$i -w $1 OUTPUT -m owner --uid-owner 3003 -p tcp --dport 853 -m string --string quad9.net --algo kmp \
+    for tables in iptables ip6tables; do
+        sh_dev "$tables -w $1 OUTPUT -m owner --uid-owner 3003 -p tcp --dport 853 -m string --string quad9.net --algo kmp \
             -j REJECT --reject-with tcp-reset 2>&1 && echo done"
     done
 }
 # cut_dot -I|-D: nothing reaches port 853.
 cut_dot() {
-    for i in iptables ip6tables; do
-        sh_dev "$i -w $1 OUTPUT -m owner --uid-owner 3003 -p tcp --dport 853 -j DROP" >/dev/null 2>&1
+    for tables in iptables ip6tables; do
+        sh_dev "$tables -w $1 OUTPUT -m owner --uid-owner 3003 -p tcp --dport 853 -j DROP" >/dev/null 2>&1
     done
 }
 failing_dot() {
@@ -1129,11 +1134,11 @@ out="$(sh_dev "UNBOUND_MODDIR=$MOD /data/adb/ksu/bin/busybox sh -c '. $MOD/lib/c
 notif_dump() { sh_dev "dumpsys notification --noredact"; }
 posted() { notif_dump | grep 'tag=unbound-dns' | has 'pkg=com.android.shell'; }
 wait_until 10 "Android shows it, from the Shell app, with the module's tag" posted
-nd="$(notif_dump)"
-case "$nd" in
+notifications="$(notif_dump)"
+case "$notifications" in
     *"Unbound DNS smoke test"*) ok "with its title" ;;
     *) bad "title not found in dumpsys notification:
-$(printf '%s\n' "$nd" | grep -A 40 'tag=unbound-dns' | head -n 60)" ;;
+$(printf '%s\n' "$notifications" | grep -A 40 'tag=unbound-dns' | head -n 60)" ;;
 esac
 
 say "rules removed by something else"
@@ -1158,7 +1163,7 @@ procs() { sh_dev "sh /data/local/tmp/procs.sh"; }
 # The CPU ticks of every process running the supervisor's script.
 daemon_cpu() { procs | awk '/ctl\.sh daemon/ { sub(/^cpu=/, "", $4); n += $4 } END { print n + 0 }'; }
 ho_pid() { sh_dev "cat /data/adb/unbound/run/daemon.pid 2>/dev/null" | tr -dc 0-9; }
-ho_new() { local p; p="$(ho_pid)"; [ -n "$p" ] && [ "$p" != "$ho_old" ] && sh_dev "test -d /proc/$p"; }
+ho_new() { local pid; pid="$(ho_pid)"; [ -n "$pid" ] && [ "$pid" != "$ho_old" ] && sh_dev "test -d /proc/$pid"; }
 ho_gone() { ! sh_dev "test -d /proc/$ho_sup"; }
 ho_old="$(ho_pid)"
 sh_dev "trap '' PIPE; cd $MOD && ASH_STANDALONE=1 timeout 30 /data/adb/ksu/bin/busybox sh $MOD/hotinstall.sh </dev/null >/dev/null 2>&1"
@@ -1168,8 +1173,8 @@ ho_sup="$(ho_pid)"
 sleep 30                                    # its first passes
 # Another supervisor: a process running its script whose parent does not (a
 # fork of one, as Unbound's keeper, keeps its command line).
-ho_others="$(procs | awk -v s="$ho_sup" '/ctl\.sh daemon/ { pid[$1] = 1; pp[$1] = substr($3, 6) }
-    END { for (p in pid) if (p != s && !(pp[p] in pid)) print p }')"
+ho_others="$(procs | awk -v expected="$ho_sup" '/ctl\.sh daemon/ { found[$1] = 1; parent[$1] = substr($3, 6) }
+    END { for (pid in found) if (pid != expected && !(parent[pid] in found)) print pid }')"
 [ -z "$ho_others" ] && ok "one supervisor" || bad "another supervisor beside $ho_sup: $ho_others"
 ho_c0="$(daemon_cpu)"; sleep 30; ho_c1="$(daemon_cpu)"
 # 30 s at 100 ticks a second: 300 would be 10% of a core.
@@ -1198,7 +1203,7 @@ sh_dev "svc wifi enable" || true
 ho_t1="$(sh_dev "date '+%Y-%m-%d %H:%M:%S'")"    # the old supervisor logged its own stop
 sh_dev "kill $ho_sup"
 wait_until 30 "SIGTERM stops it" ho_gone
-ho_stopped() { sh_dev "cat /data/adb/unbound/log/module.log" | awk -v t="$ho_t1" 'substr($0, 1, 19) >= t && /daemon: stopped/ { f = 1 } END { exit !f }'; }
+ho_stopped() { sh_dev "cat /data/adb/unbound/log/module.log" | awk -v since="$ho_t1" 'substr($0, 1, 19) >= since && /daemon: stopped/ { found = 1 } END { exit !found }'; }
 ho_stopped && ok "it logs daemon: stopped" || bad "no daemon: stopped after SIGTERM"
 fc_down && ok "no Unbound left behind" || bad "Unbound left running after SIGTERM (status: $(ctl status))"
 if [ "$FAILS" -gt 0 ]; then echo "--- processes"; procs; fi
@@ -1249,7 +1254,7 @@ X
     # always arrive.) $on_top: what is on top some seconds later, as the login
     # app opens first in either case.
     signin_open() {
-        local a=""
+        local action=""
         on_top="nothing: Android sees no sign-in page"
         sh_dev "am force-stop com.android.chrome; am force-stop com.google.android.captiveportallogin
             input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; input keyevent KEYCODE_HOME
@@ -1258,13 +1263,13 @@ X
             sleep 1
             # Only what is listened for now ("Action:"): those of earlier
             # networks stay in the list of what was sent.
-            a="$(sh_dev "dumpsys activity broadcasts" | sed -nE 's/^ *Action: "(android\.net\.netmon\.launchCaptivePortalApp_-?[0-9]+_-?[0-9]+)".*/\1/p' | tail -n 1)"
-            [ -z "$a" ] || [ "$a" = "$signin_last" ] || break
+            action="$(sh_dev "dumpsys activity broadcasts" | sed -nE 's/^ *Action: "(android\.net\.netmon\.launchCaptivePortalApp_-?[0-9]+_-?[0-9]+)".*/\1/p' | tail -n 1)"
+            [ -z "$action" ] || [ "$action" = "$signin_last" ] || break
         done
-        [ -n "$a" ] && [ "$a" != "$signin_last" ] || return 1
-        signin_last="$a"
+        [ -n "$action" ] && [ "$action" != "$signin_last" ] || return 1
+        signin_last="$action"
         sleep 2
-        signin_sent="$(sh_dev "am broadcast -a $a 2>&1" | tr '\n' ' ')"
+        signin_sent="$(sh_dev "am broadcast -a $action 2>&1" | tr '\n' ' ')"
         for _ in $(seq 20); do
             sleep 1; on_top="$(top_app)"
             case "$on_top" in *captiveportallogin*|*chrome*) sleep 8; on_top="$(top_app)"; return 0 ;; esac
