@@ -7,15 +7,22 @@ works; this file is about where things stand.
 
 ## Where things stand
 
-- **r7 crashes Android 17 whenever an app is removed** (item 81, reported by
-  the owner on 2026-12-30). The fix is on the working branch. Until it is
-  released, `ctl.sh stop` is the way round it.
-- **main** (`69d65c4`) has **v1.26.3-r7**, released 2026-12-26, and on top of
-  it items 72 to 75 (PR #55) and 76 to 80 (PR #56), both merged 2026-12-27 and
-  not released.
-- **r8** is the owner's call. They have a test build of items 72 to 75 on
-  their phone since 2026-12-27; the sign-in page works with it (item 74).
-  They were sent one of items 76 to 80 the same day.
+- **v1.26.3-r8** is the urgent release for item 81, asked for by the owner on
+  2026-12-30: r7 crashes Android 17 whenever an app is removed. It also holds
+  items 72 to 75 (PR #55) and 76 to 80 (PR #56). Whether it is out: see the
+  releases; the `release` workflow publishes it once all tests pass.
+- **r7 is pulled** (2026-12-30): the owner made it a pre-release, so "latest"
+  was r6 until r8. Don't delete the release or its tag while `main` names it
+  in `versions.env`: the daily job would publish that version again. This
+  session cannot edit releases (403), only start the workflow.
+- **Seen in the emulators** (run 52722372159, 2026-12-30): with the fix,
+  Android 17 lives through an app being removed, twice, and r7's block is
+  gone after the hot install. With r7's block put back, the next removal
+  brings the owner's trace: a NullPointerException in
+  `BpfNetMaps.forEachUidPermission`. Not tried on a phone yet.
+- **On the owner's phone:** a test build of items 72 to 75 since 2026-12-27;
+  the sign-in page works with it (item 74). They were sent one of items 76 to
+  80 the same day; not heard about.
 - **PR #53 on the owner's phone** (item 70): on a real network that blocks by
   name, the name was hidden and Unbound resolved again within 8 seconds, and
   it was sent again once they were on another network. Not seen there: the
