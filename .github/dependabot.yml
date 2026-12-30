@@ -1,0 +1,13 @@
+# Once a month: one pull request with the new versions of the GitHub Actions
+# that the workflows use (each pinned to a commit).
+# Not for what the module is built from: versions.env is kept up to date by
+# check-updates.yml, which also checks the signatures of those releases.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ['*']
