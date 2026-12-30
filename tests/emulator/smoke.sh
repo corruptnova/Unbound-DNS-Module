@@ -653,7 +653,8 @@ if hs_apart && [ "$out" = made ]; then
     wait_until 20 "over TCP, the phone itself, asking 8.8.8.8: blocked" tcp_gets blocked 8.8.8.8 53 hotspot.example.com phone
     # Known, on Android 17: a TCP connection belongs to Unbound's user, whom
     # Android keeps off the hotspot's network (UDP's socket is root's).
-    hs_silent() { hs_out="$(tcp_ask 8.8.8.8 53 www.example.com)"; [ -z "$hs_out" ]; }
+    # An answer is a line of hex; cut off without one, timeout may say "Terminated".
+    hs_silent() { hs_out="$(tcp_ask 8.8.8.8 53 www.example.com)"; [[ ! "$hs_out" =~ (^|$'\n')[0-9a-f]{20} ]]; }
     if lnp_has uid_permission_chunk; then
         hs_silent && ok "over TCP, its device gets no answer: Android keeps Unbound's user from it" || bad "over TCP, its device gets an answer: the checks for that can run on this Android again: $hs_out"
     else for hs_s in 8.8.8.8 192.168.77.1; do

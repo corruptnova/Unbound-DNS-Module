@@ -30,12 +30,13 @@ require('./harness.cjs')(async (t) => {
   check('list: switched off', await t.toast('HaGeZi Pro disabled') && await t.is('#blocked-total', '· 0 domains') && /\t0\tHaGeZi Pro/.test(t.file('lists/sources.list')), t.file('lists/sources.list'));
   check('list: still open after it', await page.isVisible('#sources .item-more'));
   await page.click('#sources .switch');
-  check('list: switched on', await t.is('#blocked-total', '· 1,501 domains'));
+  // Its message comes after the total at times, and would hide the next one.
+  check('list: switched on', await t.toast('HaGeZi Pro enabled') && await t.is('#blocked-total', '· 1,501 domains'));
   // One by its address.
   await row('add');
   await page.fill('#custom-url', 'http://lists.example.org/x.txt');
   await page.click('#add-btn');
-  check('custom list: https only', await t.toast('Only https:// lists are supported.'));
+  check('custom list: https only', await t.toast('Only https:// lists are supported.'), await t.text('#toast'));
   await page.fill('#custom-url', 'https://lists.example.org/pro.txt');
   await page.fill('#custom-name', 'Mine');
   await page.click('#add-btn');
