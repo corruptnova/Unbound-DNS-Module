@@ -166,10 +166,15 @@ on.
 
 ## Releases
 
-- **ci** runs on every push except to `main`, and on pull requests from
-  forks: lint, tests, builds for all three architectures, and the emulator
+- **ci** runs on every push except to `main` (a pull request from a fork gets
+  no run): lint, tests, builds for all three architectures, and the emulator
   test. What reaches `main` has passed on its branch, and a release builds
   and tests it again before publishing.
+- **Dependabot** (`.github/dependabot.yml`) opens one pull request a month
+  with new versions of the GitHub Actions. Its branch gets a `ci` run like any
+  other. That run does not use `actions/attest-build-provenance`: a new
+  version of it runs for the first time when a release is published. The
+  libraries are not Dependabot's: that is **check-updates**.
 - **check-updates** runs daily on `main`. It pins new upstream versions
   whose signatures check out, then builds, tests and publishes a release.
   A release signed with an unknown key stops it until `keys/` is updated.
