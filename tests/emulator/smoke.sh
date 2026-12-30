@@ -240,10 +240,11 @@ home_open() {
 }
 home_closed() { [ -z "$(lnp_open)" ]; }
 home_off_wifi() { lnp_open | awk -v mobile="3003 eth0 $home 1" '$0 != mobile { found = 1 } END { exit found }'; }
-# home_exceptions WHEN: on Android 17, they are as they should be.
+# home_exceptions WHEN: on Android 17, they are as they should be, or are soon:
+# that server may answer over mobile data before the Wi-Fi is there.
 home_exceptions() {
     lnp_has local_net_access || return 0
-    home_open && ok "$1: an exception for Unbound's user and that server alone" || bad "$1: the exceptions: $(lnp_open)"
+    wait_until 60 "$1: an exception for Unbound's user and that server alone" home_open || echo "     there are: $(lnp_open)"
     [ "$(lnp_block2)" = none ] && ok "$1: nothing of the module's in Android's table of permissions" \
         || bad "$1: Android's table of permissions has an entry it did not make: $(lnp_block2)"
 }

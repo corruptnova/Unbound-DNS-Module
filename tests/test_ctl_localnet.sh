@@ -102,7 +102,7 @@ assert_contains "another server: applied" '"applied":true' "$(custom "$HOME_ZONE
     forward-addr: 192.168.1.77")"
 wait_for 10 open_is "$SERVER
 192.168.1.77%wlan0" && pass || fail "another server: open: $(cat "$OPEN.3003")"
-new_log_has "local networks: Unbound may reach 192.168.1.10 on wlan0, 192.168.1.77 on wlan0 (" && pass || fail "another server: logged"
+wait_for 10 new_log_has "local networks: Unbound may reach 192.168.1.10 on wlan0, 192.168.1.77 on wlan0 (" && pass || fail "another server: logged"
 custom "# nothing" >/dev/null
 wait_for 10 open_is "" && pass || fail "no server there any more: nothing is open: $(cat "$OPEN.3003")"
 diag_says "no server there any more: diag" "no server there in the settings"

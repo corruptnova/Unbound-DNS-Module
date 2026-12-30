@@ -123,7 +123,7 @@ wait_for 10 v6_whole wlan2 && pass || fail "hotspot: IPv6 rules soon after its a
 wait_for 5 grep -q 'protocol ipv6 pref 1 u32' "$TC.wlan2" && pass || fail "hotspot: port 53 out of the fast path"
 grep -q 'pref 2 bpf' "$TC.wlan2" && pass || fail "hotspot: the fast path itself left alone"
 [ "$(nl 'filter -I OUTPUT -j UNBOUND_HOTSPOT')" -lt "$(nl 'ip6tables -w -t nat -I PREROUTING')" ] && pass || fail "hotspot: IPv6: the way out for the answers before the way in"
-grep -q 'hotspot: devices on wlan2 go to Unbound (IPv4 and IPv6)' "$DATA/log/module.log" && pass || fail "hotspot: logged"
+wait_for 10 grep -q 'hotspot: devices on wlan2 go to Unbound (IPv4 and IPv6)' "$DATA/log/module.log" && pass || fail "hotspot: logged"
 grep -q ipv4only "$HOT" && grep -q ipv4only "$HOT6" && pass || fail "hotspot: NAT64 discovery let past"
 diag="$(ctl diag)"
 assert_contains "hotspot: diag: its interfaces" "hotspot: on, rules for wlan2; IPv6: wlan2" "$diag"
