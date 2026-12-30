@@ -405,22 +405,23 @@ downloaded from a server at home: downloads run as `nobody`.
   a public IPv6 address.
 - **When.** Android deletes what is there for a network that ends, and all of
   it as its system process starts. So the supervisor runs `localnet open` on
-  each pass while there is anything to open. netd rewrites
-  `/data/misc/net/rt_tables` as a network comes up: `inotifyd` watches it if
-  Unbound has a server at home, and the supervisor then looks every 2 seconds
-  for a while, as Android fills its list of what is off limits a moment later.
-  Unbound is told to forget who did not answer (`flush_infra all`) when
-  something was opened.
+  each pass while something is open. Away from home, where nothing it wants is
+  off limits, it runs it only when the network has changed, and at maintenance.
+  netd rewrites `/data/misc/net/rt_tables` as a network comes up or goes:
+  `inotifyd` watches it if Unbound has a server at home, and the supervisor then
+  looks every 2 seconds for a while, as Android fills its list of what is off
+  limits a moment later. Unbound is told to forget who did not answer
+  (`flush_infra all`) when something was opened.
 - **The safety net.** While an exception is there, the supervisor keeps an eye
   on Android's system process. Once that has ended, the exceptions go at once.
   When there is one again, Android's log tells whether the old one crashed (a
   fatal exception, a fatal signal or the watchdog, with its pid). Not before: a
   phone that shuts down ends that process, too, and soon after its log. If it
-  crashed, or the log can't be read,
-  `/data/adb/unbound/localnet.off` says when and why, and there are no
-  exceptions from then on, reboots and updates included, until the owner
-  presses "Allow again" on Home (`ctl.sh localnet-allow`). A restart on purpose
-  logs nothing of the kind, and they come back.
+  crashed, or the log can't be read, `/data/adb/unbound/localnet.off` says when
+  and why, and there are no exceptions from then on, reboots and updates
+  included, until the owner presses "Allow again" on Home (`ctl.sh
+  localnet-allow`). A restart on purpose logs nothing of the kind, and they come
+  back.
 - **Why exceptions don't crash Android.** It goes through that table only when
   a network ends (`removeLocalNetHostAllowlistForInterface`), looks at each
   key's interface, and deletes by key; it keeps no copy, and only `dumpsys`

@@ -175,7 +175,7 @@ jobs:
           path: dist/
 
   # On two Androids: 14, and 17, whose packet filter lets only those onto a
-  # local network that hold a permission.
+  # local network that hold a permission or have an exception.
   emulator:
     name: emulator (Android ${{ matrix.android }})
     needs: package

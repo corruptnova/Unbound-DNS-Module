@@ -7,10 +7,16 @@ works; this file is about where things stand.
 
 ## Where things stand
 
-- **main** (`7714cf5`) is **v1.26.3-r8**, released 2026-12-30: the urgent
-  release for item 81, asked for by the owner, as r7 crashes Android 17
-  whenever an app is removed. It also holds items 72 to 75 (PR #55) and 76 to
-  80 (PR #56). Nobody has said yet how it runs on a phone.
+- **main** (`eb8da0f`) is **v1.26.3-r8** and PR #57 (Dependabot, this file).
+  r8, released 2026-12-30, was the urgent release for item 81, asked for by the
+  owner, as r7 crashes Android 17 whenever an app is removed. It also holds
+  items 72 to 75 (PR #55) and 76 to 80 (PR #56). Nobody has said yet how it runs
+  on a phone; the owner was still on an earlier build that day.
+- **On the working branch, not released:** item 84, DNS servers at home on
+  Android 17 again. The owner gets a test zip first, and says when there is to
+  be a PR and a release.
+- **PR #58** (Dependabot's first, new versions of the pinned Actions) passed CI
+  and was looked through; it is the owner's to merge.
 - **r7 is pulled** (2026-12-30): the owner made it a pre-release with a
   warning on top, so "latest" was r6 until r8 came out. While `main` named r7
   in `versions.env`, its release had to stay: the daily job publishes the
@@ -677,10 +683,10 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     root it answers). Lookups to the DNS server the Wi-Fi announces are let
     through all the same, so of r6 only a custom DNS server at home is
     affected (and blocklists from one: item 76). Fixed with `localnet` and
-    `lib/localnet.sh`, **in a way that crashed Android and had to go: item
-    81**; see "Local networks on Android 17" in `docs/DEVELOPMENT.md`. CI has an Android 17 emulator
-    since. Confirmed on the owner's phone on 2026-12-24: over TCP from the PC,
-    a blocked name is NXDOMAIN and another one resolves.
+    `lib/localnet.sh`, **in a way that crashed Android and had to go (item 81);
+    done differently since item 84.** CI has an Android 17 emulator since.
+    Confirmed on the owner's phone on 2026-12-24: over TCP from the PC, a
+    blocked name is NXDOMAIN and another one resolves.
 69. **Hotspot devices' lookups over IPv6** (2026-12-24). They timed out on the
     owner's phone, whatever server the PC asked, though the hotspot test
     passed with IPv6. Seen over adb: the questions reached Unbound, and each
@@ -766,12 +772,11 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     `daemon.sh`, `wake_daemon`): none of 1900. In the releases since r4, at
     least.
 76. **Blocklists from a server at home on Android 17** (`625edaa`; found with
-    item 68; **out of use since item 81**, as it needs the permission). Downloads run as `nobody`, whom Android 17 keeps off local
-    networks, on purpose. A list whose own server is on one is downloaded as
-    Unbound's user, which already may go there, with curl pinned to that one
-    address, so that no redirect takes it anywhere else; see "Local networks on
-    Android 17" in `docs/DEVELOPMENT.md`. The emulator downloads one from a
-    server on the host. Its first run failed on both, in the test: the check's
+    item 68; in r8 without effect, as it needed the permission that item 81 took
+    away; **done differently since item 84**). Downloads run as `nobody`, whom
+    Android 17 keeps off local networks, on purpose. So a list whose own server
+    is on one was downloaded as Unbound's user, with curl pinned to that one
+    address. The emulator downloads one from a server on the host. Its first run failed on both, in the test: the check's
     own web server gave no length and ended TLS without saying so, which the newer
     curl takes for an answer cut short (`fbdbd41`). **Not tried on a phone.**
 77. **The signature check when publishing** asks up to six times, over two and
@@ -818,12 +823,11 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     not have. `BpfNetMaps` asks the kernel which blocks there are and its own
     copy what is in them: null, in the PackageManager thread, and
     `system_server` restarts. In r7 only. `localnet` never makes a block now
-    (exit status 5, said once in the log), and the supervisor takes r7's away
-    as it starts. What item 68 and 76 brought is gone with it on every Android
-    17 seen so far. No test had removed an app: `smoke.sh` does now, twice,
+    and the supervisor takes r7's away as it starts. What items 68 and 76
+    brought was gone with it on every Android 17 seen so far, until item 84. No
+    test had removed an app: `smoke.sh` does now, twice,
     and at its very end once more with r7's block put back, which has to crash
-    Android (if it does not, a note says that the way of r7 may be open again).
-    Released in r8.
+    Android (if it does not, a note says so). Released in r8.
 82. **Tests that failed for reasons of their own** (2026-12-30, on the way to
     r8). The emulator test waited 3 to 4 minutes for the health check to see
     that Unbound was cut off; a look just before that finds nothing wrong keeps
@@ -836,45 +840,31 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     request a month for the pinned GitHub Actions, which nothing kept up to
     date. Not for the libraries: it cannot read `versions.env` nor check
     signatures; `check-updates` does both.
+84. **A DNS server at home on Android 17 again** (2026-12-30; the owner: "Is
+    there a way to get a home dns to work like it was suppose to in Android 17
+    without causing that bug?"). With it come back hotspot lookups over TCP (68)
+    and blocklists from a server at home (76). See "Local networks on Android
+    17" in `docs/DEVELOPMENT.md`; in short:
+    - Android has a table of exceptions, too: this user may reach this address
+      on this interface. `localnet` is written anew for it and writes nothing
+      into the table of permissions any more. Unbound's user gets one for each
+      server that the configuration names and for a hotspot's interface;
+      `nobody` one for a list's server while that list downloads.
+    - Android goes through that table by its keys and keeps no copy: read in
+      the branches `android17-release` and `android17-qpr2-release`, and in
+      `service-connectivity.jar` of the owner's phone, which they sent (the
+      code there comes through Google Play and is newer).
+    - Should Android's system process crash while one is there, they go for
+      good, until the owner presses "Allow again" on Home. Asked only once
+      Android is back: a phone that shuts down ends that process and its log,
+      too, and looked like a crash at first.
+    - Other ways thought of, none tried: a file of the module's beside
+      `/system/etc/permissions/platform.xml` that gives user 3003 the
+      permission (needs the root manager's mounts and a reboot, and a second
+      line for INTERNET); Unbound as a user below 1152, whose block Android
+      always has; sockets that belong to root, whom the filter lets through.
 
 ## What is left
-### Local networks on Android 17, without the crash
-
-Wanted back (item 81): a custom DNS server at home that the Wi-Fi does not
-announce, hotspot lookups over TCP, blocklists from a server at home. The
-code for the last two only waits for the permission. Not designed yet; ideas,
-none tried on Android:
-
-- **Android's own table of exceptions,** the most promising.
-  `map_netd_local_net_uid_host_allowlist_map` lets one user reach one address
-  on one interface, or all of an interface. The key is 28 bytes: prefix
-  length, uid, interface index, address (IPv4 as `::ffff:a.b.c.d`); 192 bits
-  long for an address, 64 for the interface. Android walks it only when a
-  network goes, and looks at the keys, never at the values: an entry of ours
-  does not crash it the way item 81 did. It deletes that interface's entries
-  then, so ours has to be put back. Android's own call for it
-  (`allowLocalNetAccess`) refuses all but `system_server`.
-  Read in the branch `android17-qpr2-release` of
-  `packages/modules/Connectivity`, which the emulator's trace matches line by
-  line, and the table tried on a kernel. Phones get newer versions of that
-  code through Google Play (the owner's is 41 lines further down): look at
-  theirs, `/apex/com.android.tethering/javalib/service-connectivity.jar`,
-  before a release. And take the entry out for good should `system_server`
-  restart while it is there.
-- **Let Android give it.** Its own users have the permission from
-  `assign-permission` lines in `/system/etc/permissions/platform.xml`
-  (`dns`, `wifi`, `radio` and so on: the same users as in the phone's table).
-  A file of the module's there, for uid `inet` (3003), would make Android put
-  the block in its table and its copy itself. It has to be there before
-  `system_server` starts, so it needs the root manager's mounts, which this
-  module does not use so far, and a reboot; and it needs a second line, for
-  INTERNET: a comment in `platform.xml` says that a user named there for the
-  first time loses it otherwise.
-- **Unbound as another user, in block 0** (below 1152), which Android always
-  has. Android writes whole blocks from its copy, so the bit can go at any
-  time. Not 1051 or 1052, though they have the permission: the redirect
-  leaves Unbound out by its user, and would leave Android's resolver out too.
-- **Sockets that belong to root,** whom the filter lets through.
 
 ### Decided by the owner
 

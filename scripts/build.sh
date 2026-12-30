@@ -221,8 +221,8 @@ build_curl() {
 }
 
 # The module's own small helpers: dropexec (drops root's rights), approute
-# (the routing rules of apps left out of the blocking) and localnet (Android
-# 17's permission for local networks).
+# (the routing rules of apps left out of the blocking) and localnet (lets
+# Unbound reach a server at home on Android 17).
 build_helpers() {
     for _h in dropexec approute localnet; do
         log "[$ABI] building $_h"
