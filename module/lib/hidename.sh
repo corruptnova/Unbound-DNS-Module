@@ -36,10 +36,10 @@ hide_sni() { [ "$(opt HIDE_SNI)" = 1 ] || hidename_is on; }
 # the network it is on: the name is sent, unless the setting hides it. Two
 # variables last from pass to pass: $hidename_key, the addresses the network
 # gave the phone when the name was hidden (others: perhaps another network), and
-# $hidename_again, 1 while that is to be looked at once more.
+# $hidename_look_until, until when that is looked at on each pass (0: not).
 hidename_start() {
     rm -f "$HIDENAME" "$RUN/netcheck.new"
-    hidename_key=""; hidename_again=0
+    hidename_key=""; hidename_look_until=0
     [ "$(opt HIDE_SNI)" = 1 ] || ! grep -q '^[[:space:]]*tls-use-sni:' "$OPTIONS_CONF" 2>/dev/null || write_options_conf
 }
 
@@ -55,7 +55,7 @@ hidename_apply() {
     fresh=""
     if [ -n "$1" ]; then
         echo "$1 on" > "$HIDENAME.tmp" && mv -f "$HIDENAME.tmp" "$HIDENAME"
-        net_key; hidename_key="$address_key"; hidename_again=0
+        net_key; hidename_key="$address_key"; hidename_look_until=0
         [ ! -f "$RUN/netdns" ] || fresh=fresh
         rm -f "$RUN/netdns"
     else
@@ -152,7 +152,8 @@ hidename_clear() {
 
 # hidename_tick: on each pass while Unbound runs. Hidden, and on another
 # network now: sent again. Read as localnames_tick does: when the phone's
-# addresses changed, on the pass after that, and on maintenance passes.
+# addresses changed, on each pass until one would have come by itself, and on
+# maintenance passes.
 # Hidden by the setting now, or Recursive: options.conf is written already.
 hidename_tick() {
     local hidden_by_setting
@@ -162,14 +163,16 @@ hidename_tick() {
     setting_var RESOLVER recursive
     if [ "$hidden_by_setting" = 1 ] || [ "$setting_value" = recursive ]; then rm -f "$HIDENAME"; return 0; fi
     net_key
-    if [ "$address_key" != "${hidename_key:-}" ]; then hidename_key="$address_key"; hidename_again=1
-    elif [ "${hidename_again:-0}" = 1 ]; then hidename_again=0
+    if [ "$address_key" != "${hidename_key:-}" ]; then
+        hidename_key="$address_key"; hidename_look_until=$((uptime + poll_every))
+    elif [ "$hidename_look_until" != 0 ]; then
+        [ "$uptime" -lt "$hidename_look_until" ] || hidename_look_until=0
     elif [ "${maintenance:-0}" != 1 ]; then return 0
     fi
     netdns_read
     [ -n "$net_id" ] && [ "$net_id" != "$hidename_net" ] || return 0
     hidename_apply ""
-    if [ $? = 3 ]; then hidename_again=1; return 0; fi
+    if [ $? = 3 ]; then hidename_look_until=$((uptime + poll_every)); return 0; fi
     log "health: another network; the server's name is sent again"
 }
 

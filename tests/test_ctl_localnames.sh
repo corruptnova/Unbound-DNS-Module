@@ -422,6 +422,27 @@ ctl settings-apply LOCAL_NAMES=1 >/dev/null
 wait_for 6 zones_are 192.168.2.1 || fail "maintenance: on again"
 unset UNBOUND_MAINT
 
+# Android makes a new Wi-Fi the default network only once it has checked it,
+# some seconds after its addresses came. It is looked for until a pass would
+# have come by itself, however many come meanwhile (one every 2 s as a network
+# comes up, with a DNS server at home on Android 17). Here, one when woken.
+export UNBOUND_POLL=60 UNBOUND_MAINT=600
+ln_daemon; passes 1
+zones_are 192.168.2.1 || fail "checked first: forwarded"
+echo CELLULAR > "$STUB_STATE/transport"; fp_change; passes 1
+no_zones || fail "checked first: off on mobile data"
+fp_change; passes 4
+no_zones && pass || fail "checked first: still off while Android checks it"
+rm -f "$STUB_STATE/transport"; passes 1
+zones_are 192.168.2.1 && pass || fail "checked first: forwarded once it is the default network"
+# The same where the look that found the new addresses was for something else:
+# here, the supervisor's start.
+ctl stop >/dev/null; echo CELLULAR > "$STUB_STATE/transport"; ln_daemon; passes 4
+no_zones && pass || fail "checked first, at the start: still off while Android checks it"
+rm -f "$STUB_STATE/transport"; passes 1
+zones_are 192.168.2.1 && pass || fail "checked first, at the start: forwarded once it is the default network"
+export UNBOUND_POLL=1; unset UNBOUND_MAINT
+
 # The network DNS fallback forwards everything to the same servers. The
 # local zones stay as they are, and switching back leaves them alone; an
 # announced domain is not forwarded while in it, nor asked about.

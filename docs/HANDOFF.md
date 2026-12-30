@@ -934,10 +934,10 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     swallows DNS, a slow one, and a dead spot" in `docs/DEVELOPMENT.md`.
     - Seen with the module's own supervisor around the real Unbound 1.26.3 in
       network namespaces, one run each:
-      - Foreign DNS swallowed: the network's servers used after 59 to 106 s (7
+      - Foreign DNS swallowed: the network's servers used after 59 to 106 s (9
         runs: Recursive, DNS-over-TLS, a server at home). r8: 113 s (at home),
         119 s (DNS-over-TLS), 606 s (Recursive).
-      - Foreign DNS refused: after 63 and 120 s.
+      - Foreign DNS refused: after 63 to 120 s (3 runs).
       - Dead spots of 100 and 240 s: nothing done, names resolve 1 to 5 s after
         them, 11 s with a server at home on a quiet phone. r8 after 240 s: with
         Recursive nothing resolved for the minute it was watched; the others
@@ -963,6 +963,18 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
       came in the same pass as other DNS servers, the module looked at the
       network again for 20 s before it said so. The Android 14 emulator hit that
       once. The result comes first now.
+87. **Local names off for minutes after Wi-Fi came back** (2026-12-30; the
+    Android 17 emulator hit it once). Android makes a new Wi-Fi the default
+    network only once it has checked it, often some seconds after the phone has
+    its addresses there. So the module read the network on the pass that found
+    new addresses and on the next one, 30 s later. But since 84 the passes come
+    2 s apart while a network comes up: when Android took a little longer, both
+    were over by then, and the network was not read again until a maintenance
+    pass, up to 5 minutes later. It is read on each pass now until 30 s have
+    gone by, whatever the look was for that found the new addresses. The same
+    for the hidden server name (70), which would have stayed hidden on the next
+    network as long. Hardly seen in r8, whose passes are 30 s apart unless
+    something wakes the supervisor.
 
 ## What is left
 

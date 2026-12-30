@@ -85,6 +85,19 @@ echo 102 > "$STUB_STATE/default-network"; rm -f "$STUB_STATE/name-cut"
 wait_for 10 sent && pass || fail "another network, the same addresses: sent again"
 unset UNBOUND_MAINT
 
+# The new network's addresses come first, and Android makes it the default one
+# once it has checked it: looked for until a pass would have come by itself,
+# however many come meanwhile (here, one when woken).
+export UNBOUND_POLL=60 UNBOUND_MAINT=600
+health_daemon
+by_name; fails; wake
+hides 100 || fail "hidden again (checked first)"
+printf 'fe80000000000000021122fffe334466 0d 40 20 80    wlan0\n' >> "$TMP/if_inet6"; passes 4
+hidden 100 && pass || fail "another network, checked first: still hidden meanwhile"
+echo 104 > "$STUB_STATE/default-network"; rm -f "$STUB_STATE/name-cut"; passes 1
+sent && pass || fail "another network, checked first: sent again once it is the default one"
+export UNBOUND_POLL=1; unset UNBOUND_MAINT
+
 # Turned on in Settings, or Recursive chosen: the setting is what counts.
 health_daemon
 by_name; fails

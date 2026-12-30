@@ -508,6 +508,12 @@ android_wifi() {
     esac
     return 1
 }
+# asks_again [WHEN]: Wi-Fi was turned on again, and the module asks its server
+# again. If it does not: whether Android itself uses that Wi-Fi yet.
+asks_again() {
+    wait_until 60 "local names: asking again once Wi-Fi is back${1:+ ($1)}" ln_asking && return 0
+    if android_wifi; then echo "     Android itself is back on Wi-Fi"; else echo "     Android itself is not back on Wi-Fi"; fi
+}
 # android_mobile: Android itself says mobile data is connected.
 android_mobile() {
     case "$(sh_dev "dumpsys connectivity" | grep -o 'ni{MOBILE[^}]*}')" in *" CONNECTED "*) return 0 ;; esac
@@ -567,7 +573,7 @@ elif wait_until 60 "local names: asking the Wi-Fi's DNS server" ln_asking; then
     [ "$mobile" = 0 ] || wait_until 30 "ordinary lookups still resolve with Wi-Fi off" resolves www.google.com
     ! lnp_has local_net_access || wait_until 20 "no exception on that Wi-Fi once it is off" home_off_wifi || lnp_diag
     sh_dev "svc wifi enable"
-    wait_until 60 "local names: asking again once Wi-Fi is back" ln_asking
+    asks_again
     ln_line
     home_since=$SECONDS
     wait_until 40 "the DNS server at home answers again, too" home_answers || { echo "     answer: $hs_out"; lnp_diag; }
@@ -1406,7 +1412,7 @@ if ln_asking; then
     sh_dev "svc wifi disable"
     wait_until 60 "local names: off once Wi-Fi is off (after the takeover)" ln_off
     sh_dev "svc wifi enable"
-    wait_until 60 "local names: asking again once Wi-Fi is back (after the takeover)" ln_asking
+    asks_again "after the takeover"
 else
     echo "note: local names not asking a Wi-Fi's server now; skipped that check after the takeover"
 fi
