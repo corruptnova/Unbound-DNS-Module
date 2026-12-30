@@ -16,11 +16,12 @@ works; this file is about where things stand.
   in `versions.env`, its release had to stay: the daily job publishes the
   version named there if it has no release. That holds for r8 now, and r7 may
   be deleted.
-- **The files on the release pages** (as seen 2026-12-30, 10:31 UTC): r7 still
-  has its zip, which the owner wanted to take away, and r6 has lost its own.
-  The original is in the `module` artifact of r6's release run (51264702982,
-  kept until 2027-03-23) and still verifies; the owner was sent it. An agent's
-  session cannot edit releases (403), only start the workflow.
+- **The release pages** (2026-12-30): r7 has no zip any more, its
+  `update.json` is r6's, and its warning links to r8. r6's zip was off its
+  page for a while and is back: the original, from the `module` artifact of
+  its release run (51264702982, kept until 2027-03-23), so its attestation
+  still verifies. An agent's session cannot edit releases (403), only start
+  the workflow.
 - **Seen in the emulators** (r8's release run): with the fix, Android 17 lives
   through an app being removed, twice, and r7's block is gone after the hot
   install. With r7's block put back, the next removal brings the owner's
@@ -842,8 +843,24 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
 Wanted back (item 81): a custom DNS server at home that the Wi-Fi does not
 announce, hotspot lookups over TCP, blocklists from a server at home. The
 code for the last two only waits for the permission. Not designed yet; ideas,
-none tried:
+none tried on Android:
 
+- **Android's own table of exceptions,** the most promising.
+  `map_netd_local_net_uid_host_allowlist_map` lets one user reach one address
+  on one interface, or all of an interface. The key is 28 bytes: prefix
+  length, uid, interface index, address (IPv4 as `::ffff:a.b.c.d`); 192 bits
+  long for an address, 64 for the interface. Android walks it only when a
+  network goes, and looks at the keys, never at the values: an entry of ours
+  does not crash it the way item 81 did. It deletes that interface's entries
+  then, so ours has to be put back. Android's own call for it
+  (`allowLocalNetAccess`) refuses all but `system_server`.
+  Read in the branch `android17-qpr2-release` of
+  `packages/modules/Connectivity`, which the emulator's trace matches line by
+  line, and the table tried on a kernel. Phones get newer versions of that
+  code through Google Play (the owner's is 41 lines further down): look at
+  theirs, `/apex/com.android.tethering/javalib/service-connectivity.jar`,
+  before a release. And take the entry out for good should `system_server`
+  restart while it is there.
 - **Let Android give it.** Its own users have the permission from
   `assign-permission` lines in `/system/etc/permissions/platform.xml`
   (`dns`, `wifi`, `radio` and so on: the same users as in the phone's table).
