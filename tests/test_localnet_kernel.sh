@@ -75,26 +75,47 @@ done
 assert_eq "looking changed nothing" "$before" "$("$BPFTABLE" list "$TABLES/phone")"
 
 # 3003 is in block 2 (of 1152 uids each), word 77 (of 9 each), bits 42 to 48.
+# Android has no such block, and its system process dies of one that it did
+# not make itself: none is made.
 bit=4398046511104
-run allow 3003 "$TABLES/phone";     says 0 "given" "given"
-assert_eq "given: that bit, and nothing else" "$before
-2 77 $bit" "$("$BPFTABLE" list "$TABLES/phone")"
-run check 3003 "$TABLES/phone";     says 0 "" "given: check says so"
-run allow 3003 "$TABLES/phone";     says 0 "" "given already: silence"
-run remove 3003 "$TABLES/phone";    says 0 "" "taken back"
-assert_eq "taken back: the table as Android made it" "$before" "$("$BPFTABLE" list "$TABLES/phone")"
-run remove 3003 "$TABLES/phone";    says 0 "" "taken back already"
+no_block="localnet: Android has no entry for user 3003, and would crash over one it did not make"
+run allow 3003 "$TABLES/phone";     says 5 "$no_block" "no block: refused"
+assert_eq "no block: none is made" "$before" "$("$BPFTABLE" list "$TABLES/phone")"
+run check 3003 "$TABLES/phone";     says 1 "" "no block: check says no"
+run remove 3003 "$TABLES/phone";    says 0 "" "no block: nothing to take back"
+assert_eq "no block: still none" "$before" "$("$BPFTABLE" list "$TABLES/phone")"
 
-# Others in the same word, and other permissions of its own, stay.
+# Up to r7 localnet made one. After an update without a reboot it can still be
+# there: it goes, all of it.
+"$BPFTABLE" put "$TABLES/phone" 2 77 "$bit"
+run check 3003 "$TABLES/phone";     says 0 "" "r7's block: it holds the permission"
+run remove 3003 "$TABLES/phone";    says 0 "" "r7's block: taken back"
+assert_eq "r7's block: gone, the table is as Android made it" "$before" "$("$BPFTABLE" list "$TABLES/phone")"
+
+# Where Android has the block itself: others in the same word, and other
+# permissions of its own, stay.
 "$BPFTABLE" put "$TABLES/phone" 2 77 $((bit * 2 + 127)); "$BPFTABLE" put "$TABLES/phone" 2 5 9
 run allow 3003 "$TABLES/phone";     says 0 "given" "beside others: given"
 assert_eq "beside others: theirs stay" "$before
 2 5 9
 2 77 $((bit * 3 + 127))" "$("$BPFTABLE" list "$TABLES/phone")"
+run check 3003 "$TABLES/phone";     says 0 "" "beside others: check says so"
+run allow 3003 "$TABLES/phone";     says 0 "" "beside others: given already: silence"
 run remove 3003 "$TABLES/phone";    says 0 "" "beside others: taken back"
 assert_eq "beside others: theirs still there" "$before
 2 5 9
 2 77 $((bit * 2 + 127))" "$("$BPFTABLE" list "$TABLES/phone")"
+
+# Android takes its block away while localnet writes to it: it stays away.
+fill race
+( rounds=0; while [ "$rounds" -lt 400 ]; do "$BPFTABLE" put "$TABLES/race" 2 5 9; "$BPFTABLE" drop "$TABLES/race" 2; rounds=$((rounds + 1)); done ) &
+android=$!; given=0
+while kill -0 "$android" 2>/dev/null; do
+    run allow 3003 "$TABLES/race"; [ "$status" != 0 ] || given=$((given + 1))
+done
+wait "$android"
+[ "$given" -gt 0 ] && pass || fail "a block that comes and goes: never seen (the test does not work)"
+assert_eq "a block that comes and goes: none left behind" "$before" "$("$BPFTABLE" list "$TABLES/race")"
 
 # A table that is not as we know it: hands off.
 unlike() {

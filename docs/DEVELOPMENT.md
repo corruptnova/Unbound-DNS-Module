@@ -22,7 +22,7 @@ What goes into the zip:
 - **approute** (`src/approute.c`), a small helper that sets the routing
   rules for "Apps without blocking" and the Wi-Fi login app;
 - **localnet** (`src/localnet.c`), a small helper that gives Unbound's user
-  Android 17's permission for local networks.
+  Android 17's permission for local networks, where that is possible.
 
 Every source tarball must carry a good release signature from its project's
 key in `keys/` (see `keys/README.md`) and match the sha256 pinned in
@@ -380,11 +380,23 @@ connection belongs to whoever accepted it.
 
 - Who holds what is in a BPF table,
   `/sys/fs/bpf/netd_shared/map_netd_uid_permission_chunk_map`: blocks of 1152
-  users, 7 bits each, 9 users in a 64-bit word. `localnet allow 3003` sets
-  the one bit, and only in a table it knows: the sizes fit, and root,
+  users, 7 bits each, 9 users in a 64-bit word.
+- **Never make a block in that table.** Android opens it as a
+  `SingleWriterBpfMap`: it reads values from a copy of its own, but asks the
+  kernel which blocks there are. For a block it did not make, its copy has
+  nothing, and `BpfNetMaps.forEachUidPermission` dies of the null, on every
+  removal of an app; `system_server` goes with it. 3003 is in block 2 (2304 to
+  3455), and the Android seen so far has none, so up to r7 `localnet` made
+  one: the phone restarted its interface whenever an app was removed.
+- So `localnet allow 3003` sets the one bit only in a block that is there
+  (`BPF_EXIST`; Android doesn't notice such a bit, and drops it when it next
+  writes the block), and only in a table it knows: the sizes fit, and root,
   `system`, `dns` and `dns_tether` hold the permission there while `nobody`
   doesn't, as in Android's own list. Else it leaves the table alone, and the
-  log and `ctl.sh diag` say so.
+  log says so. **On a Pixel 10 and on the emulator Unbound therefore goes
+  without**, and everything above that needs the permission does not work.
+- r7's block goes at the supervisor's start (`localnet_leftover`): after an
+  update without a reboot it could still be there.
 - Android fills the table as it starts, after the supervisor does, and empties
   and fills it again should its system process restart. So the supervisor asks
   on every pass until Android is up, then at maintenance. An Android without
@@ -397,11 +409,13 @@ connection belongs to whoever accepted it.
   (`home_server_address`), and its curl is pinned to that address with
   `--connect-to ::ADDR:`, so not even a redirect makes it connect anywhere
   else. Every other list still runs as `nobody`. Not covered: a server at
-  home known only by a public IPv6 address, and a download while the module
-  is off (3003 has no permission then).
+  home known only by a public IPv6 address, a download while the module
+  is off, and any phone where 3003 goes without (above).
 
 `test_localnet_kernel.sh` (a real table, with a Pixel 10's content),
 `test_ctl_localnet.sh` (the supervisor) and the emulator on Android 17 test it.
+The emulator also installs and removes an app while the module runs, and again
+after a hot install over r7's block, and checks that `system_server` lives.
 
 **Wi-Fi login pages** (`lib/login.sh`, `src/approute.c`). Often only the
 Wi-Fi's own DNS server knows the page to sign in on, so the login app's

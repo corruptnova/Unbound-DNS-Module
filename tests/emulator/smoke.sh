@@ -200,10 +200,8 @@ import http.server, ssl, sys
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args): pass
     def do_GET(self):
-        away = self.path == '/away'
-        body = b'' if away else b'0.0.0.0 list-at-home.example\n'
-        self.send_response(302 if away else 200)
-        if away: self.send_header('Location', 'https://www.google.com/list')
+        body = b'0.0.0.0 list-at-home.example\n'
+        self.send_response(200)
         # Python ends a TLS connection without saying so: without the length,
         # curl takes the answer for one cut short.
         self.send_header('Content-Length', str(len(body)))
@@ -220,21 +218,19 @@ X
     gets_list() { [ "$(sh_dev "$1 $MOD/bin/curl -q -sS --cacert /proc/self/fd/3 --connect-timeout 5 $at/list 3< $ca")" = "0.0.0.0 list-at-home.example" ]; }
     update_home() { sh_dev "UNBOUND_CA_BUNDLE=$ca $hs_bb sh $MOD/ctl.sh update-lists --force >/dev/null 2>&1; echo rc=\$?"; }
     if wait_until 20 "the test's own server answers the phone" gets_list ""; then
-        if lnp_has uid_permission_chunk; then
-            gets_list "$MOD/bin/dropexec run 9999 9999 3003" && bad "Android lets downloads' own user there too: nothing to test" \
-                || ok "Android keeps downloads' own user off that network"
-        fi
         id="$(ctl list-add $at/list home)"
         out="$(update_home)"
-        [ "$out" = rc=0 ] && ok "a blocklist from a server on the phone's own network" || bad "a blocklist from a server on the phone's own network: $(ctl lists)"
-        sh_dev "cat /data/adb/unbound/blocklist.conf" | has -F '"list-at-home.example."' && ok "and it is applied" || bad "that list is not applied"
-        ctl list-remove "$id" >/dev/null
         if lnp_has uid_permission_chunk; then
-            id="$(ctl list-add $at/away home)"
-            out="$(update_home)"
-            ctl lists | has -E 'via 10\.0\.2\.2:443|10\.0\.2\.2 port 443' && ok "that download reaches no other server, though it is sent to one" || bad "a redirect from a server at home: $out: $(ctl lists)"
-            ctl list-remove "$id" >/dev/null
+            # Known, on Android 17: neither downloads' own user nor Unbound's
+            # may go there. The WebUI shows why it failed.
+            gets_list "$MOD/bin/dropexec run 9999 9999 3003" && bad "Android lets downloads' own user there: this list should work" \
+                || ok "Android keeps downloads' own user off that network"
+            ctl lists | has '"status":"error","message":"curl: ' && ok "so a blocklist from a server there fails, and says so" || bad "a blocklist from a server on the phone's own network: $out: $(ctl lists)"
+        else
+            [ "$out" = rc=0 ] && ok "a blocklist from a server on the phone's own network" || bad "a blocklist from a server on the phone's own network: $(ctl lists)"
+            sh_dev "cat /data/adb/unbound/blocklist.conf" | has -F '"list-at-home.example."' && ok "and it is applied" || bad "that list is not applied"
         fi
+        ctl list-remove "$id" >/dev/null
     fi
     kill "$server" 2>/dev/null; wait "$server" 2>/dev/null
     sh_dev "rm -f $ca"; rm -rf "$dir"
@@ -463,24 +459,24 @@ elif wait_until 60 "local names: asking the Wi-Fi's DNS server" ln_asking; then
     }
     wait_until 20 "Unbound's user reaches the network's own DNS server ($ln_srv)" user_reaches || { echo "     lookup: $ln_out"; lnp_diag; }
     # Android 17 opens a network's own DNS servers to everyone, but nothing
-    # else there: for a custom one, Unbound's user needs the permission the
-    # module gave it. Seen by a ping, which fails at once without it.
+    # else there: for a custom one, Unbound's user would need a permission,
+    # which the module cannot give it without crashing Android (app_removed).
     if lnp_has uid_permission_chunk; then
         ln_other=10.0.2.2
-        user_pings() {
-            ln_out="$(sh_dev "su 3003 ping -c 1 -W 2 $ln_other 2>&1")"
-            case "$ln_out" in *"not permitted"*) return 1 ;; *"packets transmitted"*) ;; *) return 1 ;; esac
-        }
-        # Taken away each time: a maintenance pass at that moment gives it back.
+        out="$(lnp_block2)"
+        [ "$out" = none ] && ok "nothing of the module's in Android's table of permissions" || bad "Android's table of permissions has an entry it did not make: $out"
+        out="$(sh_dev "$MOD/bin/localnet allow 3003 2>&1; echo rc=\$?" | tr '\n' ' ')"
+        case "$out/$(lnp_block2)" in
+            *"would crash"*"rc=5 /none") ok "localnet makes none there" ;;
+            *) bad "localnet allow: $out, block 2: $(lnp_block2)" ;;
+        esac
         user_kept_off() {
-            sh_dev "$MOD/bin/localnet remove 3003"; user_pings && return 1
+            ln_out="$(sh_dev "su 3003 ping -c 1 -W 2 $ln_other 2>&1")"
             case "$ln_out" in *"not permitted"*) ;; *) return 1 ;; esac
         }
-        wait_until 20 "Unbound's user may reach others on that network ($ln_other)" user_pings || { echo "     ping: $ln_out"; lnp_diag; }
-        wait_until 40 "without Android's permission it may not" user_kept_off || echo "     ping: $ln_out"
-        out="$(sh_dev "$MOD/bin/localnet allow 3003; $MOD/bin/localnet check 3003; echo rc=\$?" | tail -n 1)"
-        [ "$out" = rc=0 ] && ok "the permission given to Unbound's user" || bad "localnet allow failed: $out"
-        wait_until 20 "and with it, it may again" user_pings || echo "     ping: $ln_out"
+        wait_until 20 "Android keeps Unbound's user off others on that network ($ln_other)" user_kept_off || { echo "     ping: $ln_out"; lnp_diag; }
+        lnp_logged() { [ "$(sh_dev "grep -c 'local networks: Unbound may not reach them' /data/adb/unbound/log/module.log")" = 1 ]; }
+        wait_until 40 "and the log says so, once" lnp_logged
     elif [ "$api" -ge 37 ]; then
         bad "Android's table of permissions not found"
     fi
@@ -649,10 +645,15 @@ if hs_apart && [ "$out" = made ]; then
     wait_until 20 "its device: a DNS-over-HTTPS server's name resolves (dns.google)" hs_gets answered 8.8.8.8 dns.google
     wait_until 20 "over TCP, the phone itself, asking Unbound: answered" tcp_gets answered 127.0.0.1 5335 www.example.com phone
     wait_until 20 "over TCP, the phone itself, asking 8.8.8.8: blocked" tcp_gets blocked 8.8.8.8 53 hotspot.example.com phone
-    for hs_s in 8.8.8.8 192.168.77.1; do
+    # Known, on Android 17: a TCP connection belongs to Unbound's user, whom
+    # Android keeps off the hotspot's network (UDP's socket is root's).
+    hs_silent() { hs_out="$(tcp_ask 8.8.8.8 53 www.example.com)"; [ -z "$hs_out" ]; }
+    if lnp_has uid_permission_chunk; then
+        hs_silent && ok "over TCP, its device gets no answer: Android keeps Unbound's user from it" || bad "over TCP, its device gets an answer: the checks for that can run on this Android again: $hs_out"
+    else for hs_s in 8.8.8.8 192.168.77.1; do
         wait_until 20 "over TCP, its device, asking $hs_s: a blocked name is blocked" tcp_gets blocked "$hs_s" 53 hotspot.example.com || tcp_trace "$hs_s" hotspot.example.com
         wait_until 20 "over TCP, its device, asking $hs_s: another name resolves" tcp_gets answered "$hs_s" 53 www.example.com
-    done
+    done; fi
     [ "$FAILS" = 0 ] || { echo "$hs_out"; ctl diag | sed -n '/hotspot/,/networks and/p'; sh_dev "ip rule; iptables -w -t nat -vnL PREROUTING; iptables -w -t mangle -vnL PREROUTING"; }
     ctl settings-apply HOTSPOT=0 >/dev/null
     wait_until 15 "turned off: no rule left" hs_norules

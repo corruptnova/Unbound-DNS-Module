@@ -4,6 +4,7 @@
  *
  *   bpftable make PATH WORDS             a new, empty one
  *   bpftable put PATH BLOCK WORD VALUE   one word of a block (made if missing)
+ *   bpftable drop PATH BLOCK             a block taken away
  *   bpftable list PATH                   "BLOCK WORD VALUE" for each word that
  *                                        is not 0, and "BLOCK empty"
  */
@@ -73,6 +74,12 @@ int main(int argc, char **argv)
         block[atoi(argv[4])] = strtoull(argv[5], NULL, 0);
         if (element(BPF_MAP_UPDATE_ELEM, fd, &key, block))
             die("write");
+        return 0;
+    }
+    if (argc == 4 && !strcmp(argv[1], "drop")) {
+        key = (uint32_t)atoi(argv[3]);
+        if (element(BPF_MAP_DELETE_ELEM, fd, &key, NULL))
+            die("drop");
         return 0;
     }
     for (key = 0; key < 900; key++) {

@@ -1,20 +1,21 @@
 # Handoff: state of the work, and what is left
 
-Updated 2026-12-27 for the next agent working on this repository. It covers
-the working sessions of 2026-12-02 to 2026-12-27. Read the README for what
+Updated 2026-12-30 for the next agent working on this repository. It covers
+the working sessions of 2026-12-02 to 2026-12-30. Read the README for what
 the module does and `docs/DEVELOPMENT.md` for how it is built and how it
 works; this file is about where things stand.
 
 ## Where things stand
 
-- **main** (`6d4e15b`) has **v1.26.3-r7**, released 2026-12-26, and on top of
-  it items 72 to 75 (PR #55, merged 2026-12-27), which are not released.
-- **On the working branch, no PR yet:** items 76 to 80: numbers 4 to 6 of the
-  owner's ranked list ("Work through #4 through #6", 2026-12-27) and a pass
-  over all the code to make it easier to read, which they asked for the same
-  day; and a bug found on the way (item 80).
+- **r7 crashes Android 17 whenever an app is removed** (item 81, reported by
+  the owner on 2026-12-30). The fix is on the working branch. Until it is
+  released, `ctl.sh stop` is the way round it.
+- **main** (`69d65c4`) has **v1.26.3-r7**, released 2026-12-26, and on top of
+  it items 72 to 75 (PR #55) and 76 to 80 (PR #56), both merged 2026-12-27 and
+  not released.
 - **r8** is the owner's call. They have a test build of items 72 to 75 on
   their phone since 2026-12-27; the sign-in page works with it (item 74).
+  They were sent one of items 76 to 80 the same day.
 - **PR #53 on the owner's phone** (item 70): on a real network that blocks by
   name, the name was hidden and Unbound resolved again within 8 seconds, and
   it was sent again once they were on another network. Not seen there: the
@@ -661,8 +662,9 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     networks (`su 3003 -c "ping 192.168.1.1"`: "Operation not permitted"; as
     root it answers). Lookups to the DNS server the Wi-Fi announces are let
     through all the same, so of r6 only a custom DNS server at home is
-    affected (and blocklists from one: item 76). Fixed with `localnet` and `lib/localnet.sh`; see "Local networks
-    on Android 17" in `docs/DEVELOPMENT.md`. CI has an Android 17 emulator
+    affected (and blocklists from one: item 76). Fixed with `localnet` and
+    `lib/localnet.sh`, **in a way that crashed Android and had to go: item
+    81**; see "Local networks on Android 17" in `docs/DEVELOPMENT.md`. CI has an Android 17 emulator
     since. Confirmed on the owner's phone on 2026-12-24: over TCP from the PC,
     a blocked name is NXDOMAIN and another one resolves.
 69. **Hotspot devices' lookups over IPv6** (2026-12-24). They timed out on the
@@ -750,7 +752,7 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     `daemon.sh`, `wake_daemon`): none of 1900. In the releases since r4, at
     least.
 76. **Blocklists from a server at home on Android 17** (`625edaa`; found with
-    item 68). Downloads run as `nobody`, whom Android 17 keeps off local
+    item 68; **out of use since item 81**, as it needs the permission). Downloads run as `nobody`, whom Android 17 keeps off local
     networks, on purpose. A list whose own server is on one is downloaded as
     Unbound's user, which already may go there, with curl pinned to that one
     address, so that no redirect takes it anywhere else; see "Local networks on
@@ -796,8 +798,39 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     children (an empty file on a full /data too). `test_ctl_daemon.sh` has
     all three; the wait was shown with r7's code and is gone with the fix.
     Not known to have happened on a phone.
+81. **Android 17 crashed whenever an app was removed** (2026-12-30; the owner's
+    report, with the cause worked out). `localnet` gave Unbound's user its
+    permission by making a block in Android's table that Android itself does
+    not have. `BpfNetMaps` asks the kernel which blocks there are and its own
+    copy what is in them: null, in the PackageManager thread, and
+    `system_server` restarts. In r7 only. `localnet` never makes a block now
+    (exit status 5, said once in the log), and the supervisor takes r7's away
+    as it starts. What item 68 and 76 brought is gone with it on every Android
+    17 seen so far. No test had removed an app: `smoke.sh` does now, twice.
 
 ## What is left
+### Local networks on Android 17, without the crash
+
+Wanted back (item 81): a custom DNS server at home that the Wi-Fi does not
+announce, hotspot lookups over TCP, blocklists from a server at home. The
+code for the last two only waits for the permission. Not designed yet; ideas,
+none tried:
+
+- **Let Android give it.** Its own users have the permission from
+  `assign-permission` lines in `/system/etc/permissions/platform.xml`
+  (`dns`, `wifi`, `radio` and so on: the same users as in the phone's table).
+  A file of the module's there, for uid `inet` (3003), would make Android put
+  the block in its table and its copy itself. It has to be there before
+  `system_server` starts, so it needs the root manager's mounts, which this
+  module does not use so far, and a reboot; and it needs a second line, for
+  INTERNET: a comment in `platform.xml` says that a user named there for the
+  first time loses it otherwise.
+- **Unbound as another user, in block 0** (below 1152), which Android always
+  has. Android writes whole blocks from its copy, so the bit can go at any
+  time. Not 1051 or 1052, though they have the permission: the redirect
+  leaves Unbound out by its user, and would leave Android's resolver out too.
+- **Sockets that belong to root,** whom the filter lets through.
+
 ### Decided by the owner
 
 - **Repository description and topics** are set on GitHub (description:

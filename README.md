@@ -168,6 +168,11 @@ paste the report into a bug report.
   phone's Private DNS, a browser's secure DNS), a VPN on the device, and, on
   kernels that can't redirect IPv6 DNS, an IPv6 DNS server set on the device.
   "Apps without blocking" is about the phone's own apps only.
+- **Android 17 keeps Unbound off local networks,** except for the DNS servers
+  a network hands out. So a DNS server of your own at home works only if your
+  Wi-Fi hands it out, a blocklist can't come from a server in your own
+  network, and hotspot devices get no answer to lookups over TCP (nearly all
+  use UDP).
 - **A Wi-Fi's login page shares answers too,** as on any Android phone: what
   that Wi-Fi's DNS server told the login app stays in the same cache, so other
   apps can get those few names' answers from it, until they run out or you

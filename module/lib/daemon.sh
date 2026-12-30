@@ -1436,6 +1436,7 @@ _supervisor_start() {
     # left behind by an earlier run must not point at nothing. A takeover
     # keeps the redirect (if falling back is off) and is done with its marker.
     down_for_takeover
+    localnet_leftover
     rm -f "$RUN/takeover" "$RUN/redirect.seen"
     rm -f "$RUN/blocklist.starting" "$RUN/blocklist.starting.count"
     cache_leftovers

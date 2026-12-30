@@ -19,6 +19,19 @@ diag_says "local networks: older Android: diag" "no permission needed"
 mark="$(calls_mark)"; ctl stop >/dev/null; wait_for 10 daemon_gone
 assert_eq "local networks: older Android: nothing to take back" "" "$(calls_after "$mark" | grep '^localnet')"
 
+# Android has no entry for Unbound's user, and would crash over one: said once,
+# and nothing is given. One that r7 made, still there after an update without a
+# reboot, goes before anything else.
+echo noblock > "$LNT"; echo 3003 > "$LNU"; log_mark="$(wc -l < "$DATA/log/module.log")"; mark="$(calls_mark)"
+UNBOUND_MAINT=1 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
+wait_for 10 jump_present; passes; sleep 1; passes; sleep 1; passes
+assert_eq "local networks: no entry: r7's is taken back first" "localnet remove 3003" "$(calls_after "$mark" | grep '^localnet' | head -n 1)"
+allowed && fail "local networks: no entry: r7's is still there" || pass
+assert_eq "local networks: no entry: logged once" 1 "$(tail -n "+$((log_mark + 1))" "$DATA/log/module.log" | grep -c 'local networks: .*may not reach them.*Android has no entry for user 3003')"
+diag_says "local networks: no entry: diag" "not allowed"
+ctl status | grep -q '"running":true' && pass || fail "local networks: no entry: Unbound runs"
+ctl stop >/dev/null; wait_for 10 daemon_gone
+
 # The supervisor starts before Android has filled its table: asked on every
 # pass until it has, and from then on only at maintenance.
 echo empty > "$LNT"; : > "$STUB_STATE/booting"; log_mark="$(wc -l < "$DATA/log/module.log")"; mark="$(calls_mark)"

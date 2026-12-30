@@ -6,10 +6,11 @@ user; the how and why belong in the commit message.
 
 ## Unreleased
 
+- **Fix: on Android 17, the phone restarted its interface (a soft reboot) every time an app was removed while the module was running.** r7 did this: please update.
+- This takes back what r7 added on Android 17: Unbound can use a DNS server on your home network only if your Wi-Fi hands it out, hotspot devices get no answer to lookups over TCP, and blocklists on a server in your own network can't be downloaded.
 - Fix: "Sign in to network" pages could fail to load on a Wi-Fi that also has IPv6 DNS servers. Android's login app now asks that Wi-Fi's IPv4 DNS server there, not Unbound.
 - "Sign in to network" pages always open in Android's login app, not in the browser, where they could fail to load (Android 15 and later; undone when you turn the redirect off or remove the module).
 - Rebinding protection takes exceptions: domains that may point to local addresses, such as your NAS's or `plex.direct` (Settings, Privacy and security).
-- Fix: on Android 17, blocklists on a server in your own network could not be downloaded.
 - Fix: rarely, Unbound did not come back after a settings change or a restart from the WebUI, until the phone was restarted.
 - Fix: a certificate you turned off in Android's settings could be trusted again if the phone's storage ran full at the wrong moment.
 - Fix: now and then the module took up to 30 seconds to notice that a hotspot started, or that you had turned the module or the redirect off.

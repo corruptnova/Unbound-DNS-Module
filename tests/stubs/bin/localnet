@@ -2,11 +2,17 @@
 # Test stand-in for localnet (src/localnet.c, tested on a real table in
 # test_localnet_kernel.sh): $STUB_STATE/localnet.table says what Android's
 # table is like: missing (an older Android), "empty" (Android is still
-# starting), "odd" (another form) or "filled"; localnet.uids: who was given it.
+# starting), "odd" (another form), "noblock" (Android has no entry for
+# Unbound's user, and none may be made) or "filled" (it has); localnet.uids:
+# who was given it (with "noblock": by r7, which made one).
 echo "localnet $*" >> "$STUB_STATE/calls.log"
 f="$STUB_STATE/localnet.uids"
 case "$(cat "$STUB_STATE/localnet.table" 2>/dev/null)" in
     filled) ;;
+    noblock)
+        if [ "$1" = allow ] && ! grep -qx "$2" "$f" 2>/dev/null; then
+            echo "localnet: Android has no entry for user $2 (a test)" >&2; exit 5
+        fi ;;
     empty) exit 4 ;;
     odd) echo "localnet: Android's table has another form (a test)" >&2; exit 3 ;;
     *) exit 2 ;;
