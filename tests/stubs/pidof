@@ -1,0 +1,4 @@
+#!/bin/sh
+# Test stand-in for pidof system_server: the process that stands for Android's
+# (android_starts in ctl_lib.sh).
+cat "$STUB_STATE/android.pid" 2>/dev/null

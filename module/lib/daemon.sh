@@ -123,7 +123,8 @@ custom_locked() {
 }
 
 # write_main_conf: unbound.conf from the module, without custom.conf when it
-# sets a locked option ($RUN/custom.refused says which, for status).
+# sets a locked option ($RUN/custom.refused says which, for status). And which
+# servers this configuration has on local networks (localnet.sh).
 write_main_conf() {
     local new_conf locked_options
     new_conf="$CONF.tmp.$$"
@@ -144,6 +145,7 @@ write_main_conf() {
     else
         rm -f "$RUN/custom.refused"
     fi
+    localnet_servers
     conf_install "$new_conf" "$CONF"
 }
 
@@ -279,6 +281,7 @@ start_unbound() {
     local mark pid waited
     # custom.conf may have been edited by hand since the last start.
     write_main_conf
+    localnet_tick               # its servers may be others now
     rm -f "$RUN/cache.max"      # the cache's limit, read again from this run
     # Only this Unbound, once it has loaded the saved cache, may save it: a
     # mark left by an earlier one could name it (pids repeat across reboots).
@@ -1264,11 +1267,11 @@ problem_tick() {
 #     announces no rule changes, so rules removed by something else can only
 #     be found by looking; only the missing parts are put back. The phone's
 #     addresses are read too (shell builtins): the network is read only when
-#     they change, for the local names (localnames.sh).
+#     they change, for the local names (localnames.sh). With a DNS server at
+#     home, Android's exceptions for it are looked at (localnet.sh).
 #   - Every UNBOUND_MAINT seconds (300) we do the heavier checks: the IPv6
 #     and DoT-block rules (the filter table is large), list refresh due,
-#     statistics, logs, the network for the local names, Unbound's permission
-#     for local networks (localnet.sh).
+#     statistics, logs, the network for the local names.
 
 # uptime_now: whole seconds since boot in $uptime, without starting a process.
 uptime_now() {
@@ -1359,26 +1362,26 @@ nap() {
     rm -f "$RUN/daemon.sleep"
 }
 
-# watch_start [module]: run inotifyd (busybox or toybox) on the module folder;
-# it sleeps in the kernel until a file is created ("n") or renamed into it
-# ("y"). And on ip_forward, which Android writes ("c") as a hotspot starts or
-# ends (hotspot.sh), unless told "module": one that cannot watch it ends.
+# watch_start: run inotifyd (busybox or toybox); it sleeps in the kernel until
+# something happens to one of so many of these ($watch_count):
+#   1. the module folder: a file is created ("n") or renamed into it ("y");
+#   2. ip_forward: Android writes it ("c") as a hotspot starts or ends;
+#   3. rt_tables: netd writes it ("w") as a network comes up or goes. Only
+#      where that matters (localnet.sh).
+# One that cannot watch them all ends (_watch_check).
 # The masks start with a spare letter because toybox 0.8.9 skips the first
 # one after ":".
 watch_start() {
-    watches_forwarding=0
-    if [ "${1:-}" != module ]; then
-        watches_forwarding=1
-        inotifyd "$LIB_DIR/notify.sh" "$MODDIR:nny" "$SYSNET/ipv4/ip_forward:cc" >/dev/null 2>&1 &
-    else
-        inotifyd "$LIB_DIR/notify.sh" "$MODDIR:nny" >/dev/null 2>&1 &
-    fi
+    set -- "$MODDIR:nny"
+    [ "$watch_count" -lt 2 ] || set -- "$@" "$SYSNET/ipv4/ip_forward:cc"
+    [ "$watch_count" -lt 3 ] || set -- "$@" "$RT_TABLES:ww"
+    inotifyd "$LIB_DIR/notify.sh" "$@" >/dev/null 2>&1 &
     watch_pid=$!
     echo "$watch_pid" > "$RUN/daemon.watch"        # for daemon_exit_cmd
 }
 
 # all_down [keep]: no redirect (first, so apps use the network's DNS at once),
-# no Unbound, no test Unbound, no permission for them, and nothing left to
+# no Unbound, no test Unbound, no exceptions for them, and nothing left to
 # report. "keep" leaves the redirect in place.
 all_down() {
     [ "$1" = keep ] || redirect_remove
@@ -1424,7 +1427,7 @@ daemon_main() {
 _supervisor_start() {
     rm -f "$RUN/stop" "$RUN/wake" "$RUN/daemon.sleep" "$RUN/daemon.watch" \
         "$RUN/apps.kernel" "$RUN/apps.old" "$RUN/apps.failed" "$RUN/login.failed" \
-        "$RUN/linklocal.failed" "$RUN/hotspot.failed" "$RUN/hotspot.notc" "$RUN/localnet.failed"
+        "$RUN/linklocal.failed" "$RUN/hotspot.failed" "$RUN/hotspot.notc"
     is_supervisor=1
     log "daemon: started ($(module_version), unbound $(unbound_version))"
     # What the root manager's module list shows, and the resolver named in it.
@@ -1436,7 +1439,7 @@ _supervisor_start() {
     # left behind by an earlier run must not point at nothing. A takeover
     # keeps the redirect (if falling back is off) and is done with its marker.
     down_for_takeover
-    localnet_leftover
+    localnet_start
     rm -f "$RUN/takeover" "$RUN/redirect.seen"
     rm -f "$RUN/blocklist.starting" "$RUN/blocklist.starting.count"
     cache_leftovers
@@ -1463,9 +1466,9 @@ _supervisor_start() {
     # The problem on hand (problem_tick), since when, and whether its
     # notification is out; how many lists have not downloaded for a day.
     problem_timed=""; problem_since=0; problem_posted=0; late_lists=""
-    localnet_state=ask              # see localnet_tick
     tab_checked=0; tab_failure_said=""          # see logintab_tick
     watch_restarted=0               # 1: look soon whether the new one stays
+    watch_count=2; [ "$localnet_limited" = 0 ] || [ ! -e "$RT_TABLES" ] || watch_count=3
     watch_start
     uptime_now; next_maintenance="$uptime"
     # The next save of the cache, and how many answers the last one held.
@@ -1514,6 +1517,7 @@ _supervisor_pass() {
     # No redirect, no app's rule: an app would be without any DNS. For one
     # that could not be removed with it (builtins only if there is none).
     [ "$redirect_applied" = 1 ] || { hotspot_clear; apps_clear; login_clear; linklocal_clear; }
+    localnet_hotspot
     # The redirect is as this pass's setting wants: ctl.sh redirect may
     # answer.
     [ -e "$RUN/redirect.seen" ] && rm -f "$RUN/redirect.seen"
@@ -1615,14 +1619,16 @@ _pass_unbound_up() {
     return 0
 }
 
-# _watch_check: inotifyd ended, or there is none: started once more without
-# ip_forward; if that one ends too, we look for "disable" every 10 s instead.
+# _watch_check: inotifyd ended, or there is none: started again with one thing
+# less to watch; if the last of them ends too, we look for "disable" every
+# 10 s instead.
 _watch_check() {
     [ -n "$watch_pid" ] && ! proc_alive "$watch_pid" || return 0
     wait "$watch_pid" 2>/dev/null
     watch_pid=""; rm -f "$RUN/daemon.watch"
-    if [ "$watches_forwarding" = 1 ]; then
-        watch_start module          # perhaps it was ip_forward
+    if [ "$watch_count" -gt 1 ]; then
+        watch_count=$((watch_count - 1))
+        watch_start
         watch_restarted=1           # look soon whether this one stays
     else
         [ "$poll_every" -gt 10 ] && poll_every=10
@@ -1637,8 +1643,10 @@ _supervisor_sleep() {
     local pause
     [ -f "$RUN/wake" ] && return 0
     pause="$poll_every"
-    # A hotspot just appeared: Android sets it up in steps.
-    [ "$redirect_applied" = 1 ] && [ "${hot_looks_left:-0}" -gt 0 ] && [ "$pause" -gt 2 ] && pause=2
+    # A hotspot or a network just appeared: Android sets them up in steps.
+    if { [ "$redirect_applied" = 1 ] && [ "${hot_looks_left:-0}" -gt 0 ]; } || [ "$localnet_looks_left" -gt 0 ]; then
+        [ "$pause" -le 2 ] || pause=2
+    fi
     if ! child_alive; then
         uptime_now
         pause=$((next_start - uptime))

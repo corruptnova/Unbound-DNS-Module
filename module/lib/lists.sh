@@ -91,26 +91,22 @@ limit_words() {
 # the unprivileged DL_UID, with only the "inet" group for network access.
 # It cannot open anything under /data/adb itself: root hands it the CA
 # bundle on fd 3 and takes the download from its stdout into run/.
-#
-# Android 17 keeps that user off local networks. A list on a server at home
-# is downloaded as Unbound's user, which may go there (localnet.sh), and that
-# curl can connect to that one server only, wherever a redirect points.
+# Android 17 keeps that user off local networks: let past to a list's server
+# at home for as long as the download takes (localnet.sh).
 download_source() {
-    local id url download download_user home_server ca_file curl_status error count
-    local result limit_message
+    local id url download home_server ca_file curl_status error count result limit_message
     id="$1"; url="$2"; download="$RUN/dl.$id"
-    download_user="$DL_UID"; set --
-    if home_server="$(home_server_address "$url")"; then
-        download_user="$UB_UID"; set -- --connect-to "::$home_server:"
-    fi
     ca_file="$(ca_bundle)" || { _meta_failed "$id" "no CA certificates found"; return 1; }
+    set --
+    ! home_server_open "$url" || set -- --connect-to "$home_server"
     curl_status=0
-    error="$("$BIN/dropexec" run "$download_user" "$download_user" "$UB_UID" \
+    error="$("$BIN/dropexec" run "$DL_UID" "$DL_UID" "$UB_UID" \
             "$BIN/curl" -q --fail --silent --show-error --location \
             --proto '=https' --proto-redir '=https' --cacert /proc/self/fd/3 \
             --connect-timeout 20 --max-time 300 --retry 2 --retry-delay 3 \
             --max-filesize 104857600 --user-agent "unbound-dns-module" \
             "$@" "$url" 3< "$ca_file" 2>&1 > "$download")" || curl_status=$?
+    [ $# = 0 ] || home_server_close
     if [ "$curl_status" = 0 ] && lists_parse "$download" "$CACHE/$id.parsed.new"; then
         count="$(grep -c '^B ' "$CACHE/$id.parsed.new")"
         mv -f "$CACHE/$id.parsed.new" "$CACHE/$id.parsed"

@@ -21,6 +21,8 @@ export UNBOUND_IP=false                 # never this machine's own routing rules
 # The phone forwards for nobody (no hotspot), whatever this machine does.
 export UNBOUND_SYSNET="$TMP/sysnet"; mkdir -p "$UNBOUND_SYSNET/ipv4"; echo 0 > "$UNBOUND_SYSNET/ipv4/ip_forward"
 export UNBOUND_PROC_NET_UDP="$STUB_STATE/proc_net_udp"
+export UNBOUND_PIDOF="$TESTS_DIR/stubs/pidof"  # by path: busybox has its own
+export UNBOUND_RT_TABLES="$TMP/rt_tables"
 mkdir -p "$TMP/cg/v2" "$TMP/cg/acct"; : > "$TMP/cg/v2/cgroup.procs"; : > "$TMP/cg/acct/cgroup.procs"
 export UNBOUND_CGROUPS="$TMP/cg/v2 $TMP/cg/acct $TMP/cg/missing"
 export PATH="$TESTS_DIR/stubs:$PATH"
@@ -159,6 +161,15 @@ blocked_now() {
 }
 RUNNING="Running · Recursive (on this phone)"
 
+# android_starts, android_ends: Android's system process, which the module
+# keeps an eye on while Unbound has an exception for local networks.
+android_starts() { sleep 600 & echo $! > "$STUB_STATE/android.pid"; }
+android_ends() {
+    [ -s "$STUB_STATE/android.pid" ] || return 0
+    { kill "$(cat "$STUB_STATE/android.pid")"; wait "$(cat "$STUB_STATE/android.pid")"; } 2>/dev/null
+    rm -f "$STUB_STATE/android.pid"
+}
+
 # A supervisor, Unbound or test Unbound a file leaves running is stopped when
 # it ends, before its folder goes, and a lock holder (lock_holder) a check
 # that ended early left is let go.
@@ -167,7 +178,7 @@ _holder_end() {
         && kill "$_holder" 2>/dev/null
     return 0
 }
-trap '_holder_end; ctl stop >/dev/null 2>&1; rm -rf "$TMP"' EXIT
+trap '_holder_end; ctl stop >/dev/null 2>&1; android_ends; rm -rf "$TMP"' EXIT
 
 # ctl_fixture: what test_ctl.sh's first sections leave for the sections in
 # the other files: the module set up, and a blocklist downloaded and loaded
