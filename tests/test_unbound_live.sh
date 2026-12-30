@@ -428,21 +428,44 @@ EOT
     assert_eq "live: the right bundle again, after a restart" 192.0.2.80 "$(q +short c.tls.example A)"
     cp "$TMP/custom.keep" "$DATA/custom.conf"
 
-    # A network that cuts connections by the server's name (snicut.py), and
-    # the name hidden there (hidename.sh) with the module's own options.conf:
-    # the same server, behind the filter, as the custom resolver.
-    if command -v python3 >/dev/null 2>&1; then
-        python3 "$TESTS_DIR/snicut.py" $((PORT + 6)) $((PORT + 3)) tls.example "$TMP/snicut.log" &
-        CUTP=$!
-        trap 'kill $UNBOUND_PID $NET $TLSU $CUTP 2>/dev/null; rm -rf "$TMP"' EXIT
-        cat >> "$DATA/custom.conf" <<EOT
+    # From here on that server is the custom resolver, with the module's own
+    # options.conf.
+    cat >> "$DATA/custom.conf" <<EOT
 server:
     tls-cert-bundle: "$DATA/tls-ca.pem"
     domain-insecure: "tls.example."
 EOT
-        # to NAME: Unbound's server is the one behind the filter, its
-        # certificate checked against NAME.
-        to() { echo "127.0.0.1@$((PORT + 6))#$1" > "$DATA/forwarders.list"; render RESOLVER=custom; chmod 0644 "$DATA/options.conf"; }
+    # to_server PORT NAME: Unbound's server is the one on PORT, its certificate
+    # checked against NAME.
+    to_server() { echo "127.0.0.1@$1#$2" > "$DATA/forwarders.list"; render RESOLVER=custom; chmod 0644 "$DATA/options.conf"; }
+
+    # The server does not answer for a while (as in a dead spot), then it is
+    # back. Unbound waits twice as long for it each time, then does not ask it
+    # any more: with its own limits, lookups go on failing long after that.
+    to_server $((PORT + 3)) tls.example; restart_ub
+    assert_eq "live: the server answers" 192.0.2.80 "$(q +short up.tls.example A)"
+    kill -STOP "$TLSU"
+    tries=0; wait_ms=0
+    until [ "${wait_ms:-0}" -ge 12000 ] || [ "$tries" -gt 60 ]; do
+        dig +time=1 +tries=1 @127.0.0.1 -p "$PORT" "down$tries.tls.example" A >/dev/null 2>&1
+        sleep 0.2; tries=$((tries + 1))
+        wait_ms="$(ubctl dump_infra | sed -n 's/.* rto \([0-9]*\) .*/\1/p')"
+    done
+    assert_eq "live: a server that does not answer: Unbound waits 12 s for it at most" 12000 "$wait_ms"
+    kill -CONT "$TLSU"
+    tries=0
+    until [ "$(q +short "back$tries.tls.example" A)" = 192.0.2.80 ] || [ "$tries" -ge 20 ]; do
+        sleep 1; tries=$((tries + 1))
+    done
+    [ "$tries" -lt 20 ] && pass || fail "live: the server is back, and Unbound does not ask it: $(ubctl dump_infra)"
+
+    # A network that cuts connections by the server's name (snicut.py), and
+    # the name hidden there (hidename.sh): the same server, behind the filter.
+    if command -v python3 >/dev/null 2>&1; then
+        python3 "$TESTS_DIR/snicut.py" $((PORT + 6)) $((PORT + 3)) tls.example "$TMP/snicut.log" &
+        CUTP=$!
+        trap 'kill $UNBOUND_PID $NET $TLSU $CUTP 2>/dev/null; rm -rf "$TMP"' EXIT
+        to() { to_server $((PORT + 6)) "$1"; }
         # A reload that keeps the cache also keeps which servers did not
         # answer, and asks them nothing: forgotten first, as health_probe does.
         again() { : > "$TMP/snicut.log"; ubctl reload_keep_cache >/dev/null || fail "live: a reload"; ubctl flush_infra all >/dev/null; }
@@ -479,10 +502,10 @@ EOT
         assert_contains "live: sent again: cut again" "status: SERVFAIL" "$(q h.tls.example A)"
         assert_eq "live: sent again" cut "$(sort -u "$TMP/snicut.log")"
         kill "$CUTP"; wait "$CUTP" 2>/dev/null
-        cp "$TMP/custom.keep" "$DATA/custom.conf"; rm -f "$DATA/forwarders.list"; render; chmod 0644 "$DATA/options.conf"
     else
         echo "note: no python3; the network that cuts by the server's name is skipped"
     fi
+    cp "$TMP/custom.keep" "$DATA/custom.conf"; rm -f "$DATA/forwarders.list"; render; chmod 0644 "$DATA/options.conf"
     restart_ub
     kill "$TLSU"; wait "$TLSU" 2>/dev/null
 else
