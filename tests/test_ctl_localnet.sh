@@ -156,22 +156,31 @@ ends() {
         | sed "s/PID/$(cat "$STUB_STATE/android.pid")/" > "$STUB_STATE/logcat"
     mark="$(calls_mark)"; android_ends; passes 1
 }
+# back: there is one again, and with it the network; a pass later:
+back() { android_starts; home; passes 1; }
 start "Android restarts"; passes; open_is "$SERVER" || fail "Android restarts: open before it"
 ends "12-30 10:00:02.000  PID  5001 I SystemServer: a line of its own"
 open_is "" && pass || fail "Android restarts: closed at once: $(cat "$OPEN.3003")"
 passes 1; open_is "" && pass || fail "Android restarts: nothing goes in while it is not there"
-is_off && fail "Android restarts: no crash, and yet off" || pass
-android_starts; home; passes 1
+back; is_off && fail "Android restarts: no crash, and yet off" || pass
 open_is "$SERVER" && pass || fail "Android restarts: open again once it is back"
+
+# The phone shuts down: that process ends, and soon after there is no log to
+# read any more. No crash; the supervisor just does not live to see it back.
+: > "$STUB_STATE/logcat-fails"; ends "no matter"; passes 2
+is_off && fail "shutting down: taken for a crash" || pass
+open_is "" && pass || fail "shutting down: closed"
+rm -f "$STUB_STATE/logcat-fails"; back
+open_is "$SERVER" && pass || fail "shutting down: or not: open again once it is back"
 
 # A crash: perhaps over what is open, so none of that again.
 for _line in "12-30 10:00:02.000  PID  5001 E AndroidRuntime: *** FATAL EXCEPTION IN SYSTEM PROCESS: ConnectivityServiceThread" \
         "12-30 10:00:02.000  PID  PID F libc    : Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0 in tid PID (system_server)" \
         "12-30 10:00:02.000  PID  5002 W Watchdog: *** WATCHDOG KILLING SYSTEM PROCESS: Blocked in handler on main thread"; do
     ends "$_line"
-    is_off && pass || fail "a crash turns it off: $_line"
     open_is "" && pass || fail "a crash: closed at once: $_line"
-    android_starts; home; mark="$(calls_mark)"; passes 2
+    back; is_off && pass || fail "a crash turns it off: $_line"
+    mark="$(calls_mark)"; passes 2
     assert_eq "a crash: off stays off: $_line" 0 "$(asked "$mark")"
     [ "$_line" = "${_line#*WATCHDOG}" ] || break
     assert_contains "allowed again: answers" '"ok":true' "$(ctl localnet-allow)"
@@ -186,21 +195,21 @@ assert_json "a crash: status" "$(ctl status)"
 ctl localnet-allow >/dev/null; wait_for 10 open_is "$SERVER" || fail "a crash's trace: open before it"
 ends "$(printf '12-30 10:00:0%s.000  PID  5001 E AndroidRuntime: %s\n' 2 "*** FATAL EXCEPTION IN SYSTEM PROCESS: main" \
     3 "java.lang.NullPointerException: a test" 4 "	at com.android.server.BpfNetMaps.aTest(BpfNetMaps.java:1)")"
+back
 assert_contains "a crash's trace: diag" "BpfNetMaps.aTest" "$(ctl diag)"
 new_log_has "NullPointerException" && fail "a crash's trace: in the log, too" || pass
-android_starts; home
 # For good: also after a restart of the module, and for the lists.
 stop; start "off"; passes
 is_off && open_is "" && [ "$(asked "$mark")" = 0 ] && pass || fail "off: after a restart too"
 ctl localnet-allow >/dev/null; wait_for 10 open_is "$SERVER" && pass || fail "allowed again after a restart"
 new_log_has "local networks: allowed again" && pass || fail "allowed again: logged"
-# The log cannot be read: taken for a crash.
-: > "$STUB_STATE/logcat-fails"; ends "no matter"; rm -f "$STUB_STATE/logcat-fails"
+# Android is back, but its log cannot be read: taken for a crash.
+: > "$STUB_STATE/logcat-fails"; ends "no matter"; back; rm -f "$STUB_STATE/logcat-fails"
 is_off && pass || fail "no log to read: off"
 ctl localnet-allow >/dev/null; stop
 # Nothing was open: whatever Android does has other reasons.
 away; android_starts; start "away"; passes
-ends "12-30 10:00:02.000  PID  5001 E AndroidRuntime: *** FATAL EXCEPTION IN SYSTEM PROCESS: main"; passes 1
+ends "12-30 10:00:02.000  PID  5001 E AndroidRuntime: *** FATAL EXCEPTION IN SYSTEM PROCESS: main"; back
 is_off && fail "nothing open: a crash is not for us" || pass
 stop
 
@@ -234,12 +243,24 @@ done
 echo near.txt > "$STUB_STATE/curl.hold"; mark="$(calls_mark)"; ctl update-lists --force >/dev/null 2>&1 &
 _update=$!; wait_for 20 [ -s "$OPEN.9999" ] || fail "lists at home: a download under way"
 echo "12-30 10:00:02.000  $(cat "$STUB_STATE/android.pid")  5001 E AndroidRuntime: *** FATAL EXCEPTION IN SYSTEM PROCESS: main" > "$STUB_STATE/logcat"
-android_ends; rm -f "$STUB_STATE/curl.hold"; wait "$_update"
-is_off && [ ! -s "$OPEN.9999" ] && pass || fail "lists at home: a crash meanwhile: closed, and off from then on"
+android_ends; rm -f "$STUB_STATE/curl.hold"
+wait_for 10 [ ! -s "$OPEN.9999" ] && sleep 2 && ! is_off && pass || fail "lists at home: a crash meanwhile: closed, and nothing decided until Android is back"
+android_starts; wait "$_update"
+is_off && [ ! -s "$OPEN.9999" ] && pass || fail "lists at home: a crash meanwhile: off from then on"
 assert_eq "lists at home: a crash meanwhile: the next one is not let past" "9999 9999" "$(ran port.txt)"
-android_starts; mark="$(calls_mark)"; ctl update-lists --force >/dev/null 2>&1
+mark="$(calls_mark)"; ctl update-lists --force >/dev/null 2>&1
 assert_eq "lists at home: off: as ever" "9999 9999 0" "$(ran near.txt) $(looked)"
 ctl localnet-allow >/dev/null
+# An update that is killed while something is open: that goes at the supervisor's maintenance.
+UNBOUND_MAINT=2 start "a killed update"; passes
+echo near.txt > "$STUB_STATE/curl.hold"; ctl update-lists --force >/dev/null 2>&1 &
+wait_for 20 [ -s "$OPEN.9999" ] || fail "a killed update: a download under way"
+sleep 3; [ -s "$OPEN.9999" ] && pass || fail "a killed update: not while it runs"
+kill -9 "$(cat "$DATA/run/update.lock/pid")"; rm -f "$STUB_STATE/curl.hold"
+wait_for 10 [ ! -s "$OPEN.9999" ] && pass || fail "a killed update: what it left open goes"
+mark="$(calls_mark)"; sleep 3
+assert_eq "a killed update: once" "" "$(calls_after "$mark" | grep '^localnet clear 9999')"
+stop
 # An older Android lets "nobody" there too.
 rm -f "$GUARDED"; mark="$(calls_mark)"; ctl update-lists --force >/dev/null 2>&1
 assert_eq "lists at home: older Android: as ever, not looked up" "9999 9999 0" "$(ran near.txt) $(looked)"

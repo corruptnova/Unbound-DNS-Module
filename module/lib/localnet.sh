@@ -58,12 +58,23 @@ localnet_servers() {
 localnet_start() {
     localnet_open=""; localnet_asked=""; localnet_said=""; localnet_ifaces=""
     android_pid=""
+    localnet_ended=""           # the pid of one that ended, not judged yet
     localnet_looks_left=0       # so many passes more, soon after each other
     rm -f "$RUN/localnet" "$RUN/localnet.look" "$RUN/localnet.failed"
     localnet_limited=1
     "$BIN/localnet" clear "$UB_UID" >/dev/null 2>&1
     if [ $? = 2 ]; then localnet_limited=0; return 0; fi
-    locked update || "$BIN/localnet" clear "$DL_UID" >/dev/null 2>&1    # no list is downloading
+    true > "$RUN/localnet.download"; _localnet_download_left
+}
+
+# _localnet_download_left: a list update that was killed could not close what it
+# had opened (home_server_open): that goes, unless another one runs. Builtins
+# only if there is nothing.
+_localnet_download_left() {
+    [ -e "$RUN/localnet.download" ] && lock update || return 0
+    "$BIN/localnet" clear "$DL_UID" >/dev/null 2>&1
+    rm -f "$RUN/localnet.download"
+    unlock update
 }
 
 # localnet_tick: Unbound may reach what the configuration, the hotspot and the
@@ -79,8 +90,14 @@ localnet_tick() {
     elif [ "$localnet_looks_left" -gt 0 ]; then
         localnet_looks_left=$((localnet_looks_left - 1))
     fi
+    [ "$maintenance" = 0 ] || _localnet_download_left
     if [ -n "$localnet_open" ] && ! proc_alive "$android_pid"; then
-        localnet_open=""; _localnet_android_ended "$UB_UID"
+        "$BIN/localnet" open "$UB_UID" >/dev/null 2>&1
+        localnet_open=""; localnet_ended="$android_pid"; localnet_looks_left=5
+    fi
+    if [ -n "$localnet_ended" ]; then
+        _android_runs || return 0
+        _localnet_judge "$localnet_ended"; localnet_ended=""
     fi
     _hotspot_ifaces; localnet_ifaces="$ifaces"
     servers=""; read -r servers 2>/dev/null < "$RUN/localnet.servers"
@@ -181,17 +198,19 @@ _android_runs() {
     [ -n "$android_pid" ]
 }
 
-# _localnet_android_ended UID: the one with the pid $android_pid has ended while
-# UID had an exception. That goes at once. Did it crash? Then perhaps over that:
-# no more of them. (An Android whose log cannot be read is taken for a crash. A
-# restart on purpose, from the root manager's menu say, logs none.)
-_localnet_android_ended() {
+# _localnet_judge PID: Android runs again. The process with this PID ended while
+# an exception was there, which was closed then. Did it crash? Then perhaps over
+# that: no more of them. (If Android's log cannot be read, it is taken for a
+# crash. A restart on purpose, from the root manager's menu say, logs none.)
+# Never before Android is back: a phone that shuts down ends that process, too,
+# and then its log.
+_localnet_judge() {
     local lines crash
-    "$BIN/localnet" open "$1" >/dev/null 2>&1
+    [ ! -e "$LOCALNET_OFF" ] || return 0
     if lines="$(timeout 10 logcat -b crash -b system -d -v threadtime \
             -s AndroidRuntime:E libc:F Watchdog:W 2>/dev/null)"; then
         # The last crash of that process, and where in Android it was.
-        crash="$(printf '%s\n' "$lines" | awk -v pid="$android_pid" '
+        crash="$(printf '%s\n' "$lines" | awk -v pid="$1" '
             $3 != pid { next }
             /FATAL EXCEPTION IN SYSTEM PROCESS|Fatal signal|WATCHDOG KILLING SYSTEM PROCESS/ { crash = ""; left = 12 }
             left-- > 0 { crash = crash $0 "\n" }
@@ -230,14 +249,25 @@ home_server_open() {
     host="${1#https://}"; host="${host%%/*}"; host="${host%%:*}"
     address="$("$BIN/dropexec" local "$DL_UID" "$DL_UID" "$UB_UID" "$host" 2>/dev/null)"
     [ -n "$address" ] && _android_runs || return 1
-    [ -n "$("$BIN/localnet" open "$DL_UID" "$address" 2>/dev/null)" ] || return 1
+    true > "$RUN/localnet.download"         # for _localnet_download_left
+    if [ -z "$("$BIN/localnet" open "$DL_UID" "$address" 2>/dev/null)" ]; then
+        rm -f "$RUN/localnet.download"
+        return 1
+    fi
     case "$address" in *:*) address="[$address]" ;; esac
     home_server="$host::$address:"
 }
 
 home_server_close() {
+    local ended waited
     "$BIN/localnet" open "$DL_UID" >/dev/null 2>&1
-    proc_alive "$android_pid" || _localnet_android_ended "$DL_UID"
+    rm -f "$RUN/localnet.download"
+    ! proc_alive "$android_pid" || return 0
+    # Android's system process ended meanwhile. (Not back after a minute, and
+    # this still runs: the phone is not shutting down.)
+    ended="$android_pid"; waited=0
+    until _android_runs || [ "$waited" -ge 60 ]; do sleep 1; waited=$((waited + 1)); done
+    _localnet_judge "$ended"
 }
 
 # --- diagnostics ----------------------------------------------------------------------

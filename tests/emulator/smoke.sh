@@ -1516,13 +1516,14 @@ if lnp_has local_net_access; then
             sh_dev "$lnp_tool drop $lnp_table 2"
             ok "with r7's entry there, it crashes as an app is removed (pid $server)"
             server_trace | sed 's/^/     /'
+            wait_until 60 "the exception goes at once" home_closed || echo "     open: $(lnp_open)"
+            wait_until 240 "Android is back after the crash" server_back "$server"
             wait_until 60 "the module takes no chances: no exceptions any more" status_has '"localnet_off":true'
             sh_dev "cat /data/adb/unbound/localnet.off" | sed 's/^/     /'
-            home_closed && ok "none is left" || bad "exceptions after the crash: $(lnp_open)"
-            wait_until 240 "Android is back after the crash" server_back "$server"
             sh_dev "svc wifi enable"
             home_kept_off() { android_wifi && kept_off 3003 $home; }
             wait_until 120 "back on that Wi-Fi, Unbound's user is kept off" home_kept_off || { echo "     ping: $ln_out"; lnp_diag; }
+            home_closed && ok "no exception there" || bad "exceptions after the crash: $(lnp_open)"
             home_answers && bad "the DNS server at home answers all the same" || ok "so the DNS server at home does not answer"
             ctl localnet-allow >/dev/null
             wait_until 60 "allowed again by the owner: it answers" home_answers || { echo "     answer: $hs_out"; lnp_diag; }

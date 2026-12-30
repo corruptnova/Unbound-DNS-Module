@@ -412,9 +412,11 @@ downloaded from a server at home: downloads run as `nobody`.
   Unbound is told to forget who did not answer (`flush_infra all`) when
   something was opened.
 - **The safety net.** While an exception is there, the supervisor keeps an eye
-  on Android's system process. Once that has ended, the exceptions go, and
-  Android's log tells whether it crashed (a fatal exception, a fatal signal or
-  the watchdog, with its pid). If it did, or the log can't be read,
+  on Android's system process. Once that has ended, the exceptions go at once.
+  When there is one again, Android's log tells whether the old one crashed (a
+  fatal exception, a fatal signal or the watchdog, with its pid). Not before: a
+  phone that shuts down ends that process, too, and soon after its log. If it
+  crashed, or the log can't be read,
   `/data/adb/unbound/localnet.off` says when and why, and there are no
   exceptions from then on, reboots and updates included, until the owner
   presses "Allow again" on Home (`ctl.sh localnet-allow`). A restart on purpose
