@@ -17,9 +17,9 @@ FAILS=0
 
 # What only one section uses begins with letters for it: ln_ local names, ll_
 # servers with a link-local address, hs_ the hotspot, lnp_ Android 17's local
-# network protection, tab_ sign-in pages in the browser, cut_ Unbound cut off
-# from DNS servers, nd_ the network's DNS servers, fc_ fail closed, ho_ the hot
-# install.
+# network protection, home_ a server at home, tab_ sign-in pages in the browser,
+# cut_ Unbound cut off from DNS servers, nd_ the network's DNS servers, fc_ fail
+# closed, ho_ the hot install.
 say() { printf '\n== %s\n' "$*"; }
 ok() { echo "ok   $*"; }
 FAILED=""
@@ -112,7 +112,8 @@ tcp_gets() {
 }
 
 # Android 17's packet filter lets only those onto a local network that hold a
-# permission; it keeps both in tables: the networks, and who may.
+# permission, and has exceptions: this user may reach this address. All of it is
+# in tables: the networks, who holds the permission, and the exceptions.
 lnp_dir=/sys/fs/bpf/netd_shared
 lnp_has() { [ "$(sh_dev "ls $lnp_dir/map_netd_$1_map 2>/dev/null")" = "$lnp_dir/map_netd_$1_map" ]; }
 lnp_diag() {
@@ -121,10 +122,11 @@ lnp_diag() {
         bpftool map show pinned $lnp_dir/map_netd_uid_permission_chunk_map
         for c in 0 1 2; do echo \"block \$c\"; bpftool map lookup pinned $lnp_dir/map_netd_uid_permission_chunk_map key hex 0\$c 00 00 00; done
         ip addr show wlan0; bpftool map dump pinned $lnp_dir/map_netd_local_net_access_map | tr -d ' \n'" 2>&1 | cut -c1-6000 | sed 's/^/     /'
+    echo "     exceptions: $(lnp_open)"
+    ctl diag | grep 'local networks' | sed 's/^/     /'
 }
 
-# The table of who may, read and written by this test itself: "BLOCK WORD
-# VALUE" for each word that is not 0 (tests/stubs/bpftable.c).
+# The tables read, and one written, by this test itself (tests/stubs/bpftable.c).
 lnp_table=$lnp_dir/map_netd_uid_permission_chunk_map
 lnp_tool=/data/local/tmp/bpftable
 push_bpftable() {
@@ -133,8 +135,16 @@ push_bpftable() {
         || bad "bpftable, for the test itself: not built or not sent"
     sh_dev "chmod 0755 $lnp_tool"; rm -rf "$dir"
 }
-# Unbound's user, 3003, is in block 2, of users Android gives nothing: it has
-# no such block itself. Prints "none", or what is there.
+# lnp_open: the exceptions there are, "UID INTERFACE ADDRESS|all VALUE" each.
+lnp_open() { sh_dev "$lnp_tool hosts $lnp_dir/map_netd_local_net_uid_host_allowlist_map 2>&1"; }
+# kept_off UID ADDRESS: Android's filter keeps UID from it.
+kept_off() {
+    ln_out="$(sh_dev "su $1 ping -c 1 -W 2 $2 2>&1")"
+    case "$ln_out" in *"not permitted"*) ;; *) return 1 ;; esac
+}
+# Who holds the permission: Unbound's user, 3003, is in block 2, of users Android
+# gives nothing: it has no such block itself. Prints "none", or what is there
+# ("BLOCK WORD VALUE").
 lnp_block2() {
     local list; list="$(sh_dev "$lnp_tool list $lnp_table 2>&1")"
     case "$list" in "0 "*) ;; *) echo "not read: $list"; return ;; esac
@@ -172,6 +182,11 @@ server_pid() { sh_dev pidof system_server; }
 # What brought Android's system process down since the last "logcat -c".
 server_trace() { sh_dev "logcat -b crash -d" | grep -a -A 24 'FATAL EXCEPTION IN SYSTEM PROCESS' | cut -c1-220; }
 server_up() { [ "$(sh_dev "pm path android 2>/dev/null" | head -n 1 | cut -c1-8)" = package: ]; }
+# server_back PID: Android runs again, with another system process than PID.
+server_back() {
+    local now; now="$(server_pid)"
+    [ -n "$now" ] && [ "$now" != "$1" ] && server_up
+}
 # app_removed WHEN: an app is installed and removed, and Android's system
 # process lives through it. On Android 17 it walks the table of permissions
 # then, and dies of a block that it did not make itself (shown at the very end).
@@ -194,13 +209,75 @@ app_removed() {
     wait_quietly 180 server_up; sleep 20; sh_dev "svc wifi enable" || true
 }
 
-# lists_at_home: a blocklist on a server of the phone's own network. The server
-# is this computer (10.0.2.2 to the emulator), with a certificate of its own.
+# A server at home is this computer: the emulated phone's Wi-Fi has it at
+# 10.0.2.2, beside the DNS server that this Wi-Fi announces (10.0.2.3).
+home=10.0.2.2
+# home_dns_for ZONE...: Unbound asks the DNS server there (home_dns.py) about
+# these, as custom.conf says.
+home_dns_for() {
+    local zone conf='server:
+    domain-insecure: "at-home.example"'
+    for zone in "$@"; do conf+="
+forward-zone:
+    name: \"$zone\"
+    forward-addr: $home@15353"; done
+    out="$(ctl custom-set "$(printf '%s\n' "$conf" | base64 | tr -d '\n')")"
+    case "$out" in *'"applied":true'*) ;; *) bad "custom.conf with a DNS server at home for $*: $out" ;; esac
+}
+home_answers() { tcp_gets answered 127.0.0.1 5335 "r$RANDOM$RANDOM.at-home.example" phone; }
+# A name that only the internet's servers know about: did that server pass it on?
+home_gets_all() {
+    local name="r$RANDOM$RANDOM.wikipedia.org"
+    hs_out="$(tcp_ask 127.0.0.1 5335 "$name" phone)"
+    case "${hs_out:11:1}" in 0 | 3) grep -qx "$name" "$home_asked" ;; *) return 1 ;; esac
+}
+# The exceptions there are: for Unbound's user and that server on the Wi-Fi, and
+# no other; or none.
+home_open() {
+    lnp_open | awk -v home="$home" '$1 " " $3 " " $4 != "3003 " home " 1" { other = 1 } $2 == "wlan0" { found = 1 }
+        END { exit !found || other }'
+}
+home_closed() { [ -z "$(lnp_open)" ]; }
+# home_exceptions WHEN: on Android 17, they are as they should be.
+home_exceptions() {
+    lnp_has local_net_access || return 0
+    home_open && ok "$1: an exception for Unbound's user and that server alone" || bad "$1: the exceptions: $(lnp_open)"
+    [ "$(lnp_block2)" = none ] && ok "$1: nothing of the module's in Android's table of permissions" \
+        || bad "$1: Android's table of permissions has an entry it did not make: $(lnp_block2)"
+}
+
+# dns_at_home: a DNS server at home answers Unbound; on Android 17 by an
+# exception for its user and that server. It stays in custom.conf for the rest of
+# this test.
+dns_at_home() {
+    local server dump
+    home_asked="$(mktemp)"
+    python3 "$(dirname "$0")/home_dns.py" 15353 "$home_asked" & home_dns_pid=$!
+    trap 'kill "$home_dns_pid" 2>/dev/null' EXIT
+    wait_until 20 "the test's own DNS server answers the phone" tcp_gets answered $home 15353 x.at-home.example phone \
+        || { echo "     answer: $hs_out"; return; }
+    home_dns_for at-home.example
+    wait_until 20 "a DNS server at home answers Unbound" home_answers || { echo "     answer: $hs_out"; lnp_diag; }
+    lnp_has local_net_access || return 0
+    home_exceptions "a DNS server at home"
+    kept_off 9999 $home && ok "another user is kept off it as ever" || bad "another user, to $home: $ln_out"
+    kept_off 3003 10.0.2.9 && ok "and Unbound's off others there" || bad "Unbound's user, to 10.0.2.9: $ln_out"
+    home_logged() { [ "$(sh_dev "grep -c 'local networks: Unbound may reach $home on wlan0 ' /data/adb/unbound/log/module.log")" = 1 ]; }
+    wait_until 10 "the log says so, once" home_logged || sh_dev "grep 'local networks' /data/adb/unbound/log/module.log"
+    ctl diag | has "^Unbound on local networks: may reach $home on wlan0\$" && ok "and the diagnostics" || bad "diagnostics: $(ctl diag | grep 'local networks')"
+    # Android reads the table itself for a bug report.
+    server="$(server_pid)"
+    dump="$(sh_dev "dumpsys connectivity trafficcontroller" | grep -A 3 sLocalNetUidHostAllowlistMap)"
+    case "$dump" in *"$home"*true*) ok "Android's own dump has it" ;; *) bad "Android's own dump: $dump" ;; esac
+    [ "$(server_pid)" = "$server" ] && ok "and its system process lives on" || bad "Android's system process died of reading it"
+}
+
+# lists_at_home: a blocklist on a server at home, with a certificate of its own.
 lists_at_home() {
-    local dir server id out ca=/data/local/tmp/home-ca.pem at=https://10.0.2.2:18443
+    local dir server id out ca=/data/local/tmp/home-ca.pem at=https://$home:18443
     dir="$(mktemp -d)"
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=home \
-        -addext subjectAltName=IP:10.0.2.2 -keyout "$dir/key.pem" -out "$dir/cert.pem" 2>/dev/null
+        -addext subjectAltName=IP:$home -keyout "$dir/key.pem" -out "$dir/cert.pem" 2>/dev/null
     cat > "$dir/server.py" <<'X'
 import http.server, ssl, sys
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -223,19 +300,20 @@ X
     adb push "$dir/cert.pem" "$ca" >/dev/null; sh_dev "chmod 0644 $ca"
     gets_list() { [ "$(sh_dev "$1 $MOD/bin/curl -q -sS --cacert /proc/self/fd/3 --connect-timeout 5 $at/list 3< $ca")" = "0.0.0.0 list-at-home.example" ]; }
     update_home() { sh_dev "UNBOUND_CA_BUNDLE=$ca $hs_bb sh $MOD/ctl.sh update-lists --force >/dev/null 2>&1; echo rc=\$?"; }
-    if wait_until 20 "the test's own server answers the phone" gets_list ""; then
+    if wait_until 20 "the test's own list server answers the phone" gets_list ""; then
+        # Android 17 keeps downloads' own user off it but for the download.
+        off_limits() {
+            lnp_has local_net_access || return 0
+            if gets_list "$MOD/bin/dropexec run 9999 9999 3003"; then bad "$1: downloads' own user may go there"
+            else ok "$1: Android keeps downloads' own user off that server"; fi
+        }
+        off_limits "before the download"
         id="$(ctl list-add $at/list home)"
         out="$(update_home)"
-        if lnp_has uid_permission_chunk; then
-            # Known, on Android 17: neither downloads' own user nor Unbound's
-            # may go there. The WebUI shows why it failed.
-            gets_list "$MOD/bin/dropexec run 9999 9999 3003" && bad "Android lets downloads' own user there: this list should work" \
-                || ok "Android keeps downloads' own user off that network"
-            ctl lists | has '"status":"error","message":"curl: ' && ok "so a blocklist from a server there fails, and says so" || bad "a blocklist from a server on the phone's own network: $out: $(ctl lists)"
-        else
-            [ "$out" = rc=0 ] && ok "a blocklist from a server on the phone's own network" || bad "a blocklist from a server on the phone's own network: $(ctl lists)"
-            sh_dev "cat /data/adb/unbound/blocklist.conf" | has -F '"list-at-home.example."' && ok "and it is applied" || bad "that list is not applied"
-        fi
+        [ "$out" = rc=0 ] && ok "a blocklist from a server at home" || bad "a blocklist from a server at home: $out: $(ctl lists)"
+        sh_dev "cat /data/adb/unbound/blocklist.conf" | has -F '"list-at-home.example."' && ok "and it is applied" || bad "that list is not applied"
+        off_limits "after the download"
+        home_exceptions "after the download"
         ctl list-remove "$id" >/dev/null
     fi
     kill "$server" 2>/dev/null; wait "$server" 2>/dev/null
@@ -465,27 +543,14 @@ elif wait_until 60 "local names: asking the Wi-Fi's DNS server" ln_asking; then
     }
     wait_until 20 "Unbound's user reaches the network's own DNS server ($ln_srv)" user_reaches || { echo "     lookup: $ln_out"; lnp_diag; }
     # Android 17 opens a network's own DNS servers to everyone, but nothing
-    # else there: for a custom one, Unbound's user would need a permission,
-    # which the module cannot give it without crashing Android (app_removed).
-    if lnp_has uid_permission_chunk; then
-        ln_other=10.0.2.2
-        out="$(lnp_block2)"
-        [ "$out" = none ] && ok "nothing of the module's in Android's table of permissions" || bad "Android's table of permissions has an entry it did not make: $out"
-        out="$(sh_dev "$MOD/bin/localnet allow 3003 2>&1; echo rc=\$?" | tr '\n' ' ')"
-        case "$out/$(lnp_block2)" in
-            *"would crash"*"rc=5 /none") ok "localnet makes none there" ;;
-            *) bad "localnet allow: $out, block 2: $(lnp_block2)" ;;
-        esac
-        user_kept_off() {
-            ln_out="$(sh_dev "su 3003 ping -c 1 -W 2 $ln_other 2>&1")"
-            case "$ln_out" in *"not permitted"*) ;; *) return 1 ;; esac
-        }
-        wait_until 20 "Android keeps Unbound's user off others on that network ($ln_other)" user_kept_off || { echo "     ping: $ln_out"; lnp_diag; }
-        lnp_logged() { [ "$(sh_dev "grep -c 'local networks: Unbound may not reach them' /data/adb/unbound/log/module.log")" = 1 ]; }
-        wait_until 40 "and the log says so, once" lnp_logged
+    # else there.
+    if lnp_has local_net_access; then
+        wait_until 20 "Android keeps Unbound's user off others on that network ($home)" kept_off 3003 $home || { echo "     ping: $ln_out"; lnp_diag; }
+        home_closed && ok "no exception while Unbound has no server there" || bad "exceptions: $(lnp_open)"
     elif [ "$api" -ge 37 ]; then
-        bad "Android's table of permissions not found"
+        bad "Android's list of local networks not found"
     fi
+    dns_at_home
     lists_at_home
     wait_until 20 "a local name: that server is asked, and has none" tcp_gets blocked 127.0.0.1 5335 "r$RANDOM.lan" phone \
         || echo "     answer: $hs_out"
@@ -495,10 +560,19 @@ elif wait_until 60 "local names: asking the Wi-Fi's DNS server" ln_asking; then
     ln_line
     status_has '"running":true' && ok "Unbound still running with Wi-Fi off" || bad "Unbound not running with Wi-Fi off: $(ctl status)"
     [ "$mobile" = 0 ] || wait_until 30 "ordinary lookups still resolve with Wi-Fi off" resolves www.google.com
+    ! lnp_has local_net_access || wait_until 20 "no exception with that Wi-Fi off" home_closed || lnp_diag
     sh_dev "svc wifi enable"
     wait_until 60 "local names: asking again once Wi-Fi is back" ln_asking
     ln_line
+    home_since=$SECONDS
+    wait_until 40 "the DNS server at home answers again, too" home_answers || { echo "     answer: $hs_out"; lnp_diag; }
+    echo "     $((SECONDS - home_since)) s after that"
+    home_exceptions "Wi-Fi back"
     wait_until 60 "ordinary lookups resolve with Wi-Fi back" resolves www.google.com
+    home_dns_for .
+    wait_until 40 "a DNS server at home for all lookups" home_gets_all || { echo "     answer: $hs_out; it was asked:"; tail -n 5 "$home_asked"; ctl status; }
+    wait_until 20 "and apps resolve" resolves www.apache.org
+    home_dns_for at-home.example
 else
     echo "the emulator is not on Wi-Fi, or local names do not follow it:"
     ln_line
@@ -651,19 +725,18 @@ if hs_apart && [ "$out" = made ]; then
     wait_until 20 "its device: a DNS-over-HTTPS server's name resolves (dns.google)" hs_gets answered 8.8.8.8 dns.google
     wait_until 20 "over TCP, the phone itself, asking Unbound: answered" tcp_gets answered 127.0.0.1 5335 www.example.com phone
     wait_until 20 "over TCP, the phone itself, asking 8.8.8.8: blocked" tcp_gets blocked 8.8.8.8 53 hotspot.example.com phone
-    # Known, on Android 17: a TCP connection belongs to Unbound's user, whom
-    # Android keeps off the hotspot's network (UDP's socket is root's).
-    # An answer is a line of hex; cut off without one, timeout may say "Terminated".
-    hs_silent() { hs_out="$(tcp_ask 8.8.8.8 53 www.example.com)"; [[ ! "$hs_out" =~ (^|$'\n')[0-9a-f]{20} ]]; }
-    if lnp_has uid_permission_chunk; then
-        hs_silent && ok "over TCP, its device gets no answer: Android keeps Unbound's user from it" || bad "over TCP, its device gets an answer: the checks for that can run on this Android again: $hs_out"
-    else for hs_s in 8.8.8.8 192.168.77.1; do
+    # A TCP connection belongs to Unbound's user, whom Android 17 keeps off the
+    # hotspot's network but for the module's exception (UDP's socket is root's).
+    hs_open() { lnp_open | has -x "3003 hs0 all 1"; }
+    ! lnp_has local_net_access || wait_until 15 "Unbound's user may reach the hotspot's devices" hs_open || lnp_diag
+    for hs_s in 8.8.8.8 192.168.77.1; do
         wait_until 20 "over TCP, its device, asking $hs_s: a blocked name is blocked" tcp_gets blocked "$hs_s" 53 hotspot.example.com || tcp_trace "$hs_s" hotspot.example.com
         wait_until 20 "over TCP, its device, asking $hs_s: another name resolves" tcp_gets answered "$hs_s" 53 www.example.com
-    done; fi
+    done
     [ "$FAILS" = 0 ] || { echo "$hs_out"; ctl diag | sed -n '/hotspot/,/networks and/p'; sh_dev "ip rule; iptables -w -t nat -vnL PREROUTING; iptables -w -t mangle -vnL PREROUTING"; }
     ctl settings-apply HOTSPOT=0 >/dev/null
     wait_until 15 "turned off: no rule left" hs_norules
+    ! lnp_has local_net_access || wait_until 15 "turned off: Unbound's user may not reach its devices any more" home_open || lnp_diag
     ctl settings-apply HOTSPOT=1 >/dev/null
     wait_until 15 "and on again" hs_rules
     sh_dev "ip rule del pref 21000; ip rule del pref 17000 iif lo oif hs0; [ $hs_table = 97 ] || ip rule del pref 20000 lookup $hs_table; echo 0 > /proc/sys/net/ipv4/ip_forward"
@@ -1230,8 +1303,11 @@ wait_until 40 "redirect put back within a poll" redirect_active
 restore_logged() { sh_dev "grep -c 'put back our rules that were removed: iptables/UNBOUND_DNS' /data/adb/unbound/log/module.log" | has -v '^0'; }
 wait_until 10 "restore logged" restore_logged
 
-say "an app removed while the module runs"
+say "an app removed while the module runs, with a DNS server at home"
+wait_until 20 "the DNS server at home answers" home_answers
 app_removed "the module running"
+wait_until 20 "it still does" home_answers
+home_exceptions "an app removed"
 
 say "hot install (hotinstall.sh run as KernelSU runs it)"
 # KernelSU runs hotinstall.sh like a boot script, through its busybox, with
@@ -1250,7 +1326,7 @@ ho_old="$(ho_pid)"
 # What r7 left in Android's table if its supervisor was killed: Unbound's
 # user, in a block Android does not know of.
 if lnp_has uid_permission_chunk; then
-    sh_dev "rm -f /data/adb/unbound/run/localnet; $lnp_tool put $lnp_table 2 77 4398046511104"
+    sh_dev "$lnp_tool put $lnp_table 2 77 4398046511104"
     out="$(lnp_block2)"
     [ "$out" = "2 77 4398046511104" ] && ok "r7's entry is in Android's table" || bad "r7's entry could not be put in Android's table: $out"
 fi
@@ -1291,6 +1367,8 @@ if lnp_has uid_permission_chunk; then
     out="$(lnp_block2)"
     [ "$out" = none ] && ok "r7's entry in Android's table is gone" || bad "r7's entry is still in Android's table: $out"
 fi
+wait_until 40 "the DNS server at home answers (after the takeover)" home_answers || { echo "     answer: $hs_out"; lnp_diag; }
+home_exceptions "after the takeover"
 app_removed "after a hot install"
 sh_dev "svc wifi enable" || true
 ho_t1="$(sh_dev "date '+%Y-%m-%d %H:%M:%S'")"    # the old supervisor logged its own stop
@@ -1319,6 +1397,7 @@ wait_until 10 "sign-in pages: Google's value counts again" tab_is 1 || { echo " 
 [ -z "$(sh_dev "grep LOGIN_TAB /data/adb/unbound/settings.conf")" ] && ok "sign-in pages: nothing left in the settings" || bad "LOGIN_TAB_OFF left in the settings"
 wait_until 10 "private dns restored" sh -c "[ \"\$(adb shell settings get global private_dns_mode | tr -d '\r')\" = opportunistic ]"
 resolves www.google.com && ok "DNS works after disable" || bad "DNS after disable"
+! lnp_has local_net_access || wait_until 10 "no exception left once disabled" home_closed || lnp_diag
 
 if [ "$api" -ge 36 ]; then
     say "a Wi-Fi with a sign-in page: the login app or the browser"
@@ -1399,29 +1478,63 @@ X
     esac
 fi
 
-if [ "$FAILS" -gt 0 ]; then
-    net_diag
-    dump_logs
-fi
+dumped=0
+dump_failed() { [ "$FAILS" = "$dumped" ] || { dumped=$FAILS; net_diag; dump_logs; }; }
+dump_failed
 
-# Last, as nothing works after it: the same app removed with r7's entry in the
-# table. It shows that the checks above would see the crash.
-if lnp_has uid_permission_chunk; then
-    say "why the module makes no entry of its own: an app removed with one there"
+# Last, as Android itself is not the same after it: its system process ends while
+# the module has an exception in its table. Restarted on purpose, as root managers
+# do for a "soft reboot": the exception comes back. After a crash it does not,
+# until the owner allows it. The crash is r7's: an app removed while the table of
+# permissions has an entry that Android did not make. (So this shows, too, that
+# app_removed above would see one.)
+if lnp_has local_net_access; then
+    say "Android's system process restarted, with a DNS server at home"
+    sh_dev "settings delete global captive_portal_http_url; settings delete global captive_portal_https_url; svc wifi disable; sleep 3; svc wifi enable" >/dev/null
+    wait_until 90 "the DNS server at home answers" home_answers || { echo "     answer: $hs_out"; lnp_diag; }
+    home_exceptions "before it"
+    m0="$(sh_dev "wc -l < /data/adb/unbound/log/module.log" | tr -dc 0-9)"
+    home_said() { since module "$m0" | has "local networks: $1"; }
+    server="$(server_pid)"
+    sh_dev "setprop ctl.restart zygote"
+    wait_until 240 "Android is back" server_back "$server"
+    wait_until 60 "the module saw it restart" home_said "Android's system process was restarted"
+    status_has '"localnet_off":false' && ok "and took it for no crash" || bad "taken for a crash: $(sh_dev "cat /data/adb/unbound/localnet.off")"
+    sh_dev "svc wifi enable"
+    wait_until 120 "the DNS server at home answers again" home_answers || { echo "     answer: $hs_out"; lnp_diag; }
+    home_exceptions "after it"
+    wait_until 60 "the redirect is there" redirect_active
+
+    say "Android's system process crashes, with a DNS server at home"
+    sleep 20                            # the package manager has more to do
     server="$(server_pid)"
     if app_in; then
         sh_dev "logcat -b crash -c; $lnp_tool put $lnp_table 2 77 4398046511104"
         app_gone
         server_died() { server_trace | has forEachUidPermission; }
         if wait_quietly 60 server_died; then
-            ok "with it, Android's system process crashes (pid $server, now $(server_pid))"
+            sh_dev "$lnp_tool drop $lnp_table 2"
+            ok "with r7's entry there, it crashes as an app is removed (pid $server)"
             server_trace | sed 's/^/     /'
+            wait_until 60 "the module takes no chances: no exceptions any more" status_has '"localnet_off":true'
+            sh_dev "cat /data/adb/unbound/localnet.off" | sed 's/^/     /'
+            home_closed && ok "none is left" || bad "exceptions after the crash: $(lnp_open)"
+            wait_until 240 "Android is back after the crash" server_back "$server"
+            sh_dev "svc wifi enable"
+            home_kept_off() { android_wifi && kept_off 3003 $home; }
+            wait_until 120 "back on that Wi-Fi, Unbound's user is kept off" home_kept_off || { echo "     ping: $ln_out"; lnp_diag; }
+            home_answers && bad "the DNS server at home answers all the same" || ok "so the DNS server at home does not answer"
+            ctl localnet-allow >/dev/null
+            wait_until 60 "allowed again by the owner: it answers" home_answers || { echo "     answer: $hs_out"; lnp_diag; }
+            home_exceptions "allowed again"
         else
-            echo "note: this Android lives through it (pid $server, now $(server_pid)): the entry may be possible again; $app_out"
+            echo "note: this Android lives through r7's entry (pid $server, now $(server_pid)): $app_out"
         fi
     else
         bad "the test's own app: $app_out"
     fi
+    since module "$m0" | grep 'local networks' | sed 's/^/     /'
+    dump_failed
 fi
 
 if [ "$FAILS" -gt 0 ]; then
