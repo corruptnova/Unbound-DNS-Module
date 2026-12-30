@@ -7,19 +7,24 @@ works; this file is about where things stand.
 
 ## Where things stand
 
-- **v1.26.3-r8** is the urgent release for item 81, asked for by the owner on
-  2026-12-30: r7 crashes Android 17 whenever an app is removed. It also holds
-  items 72 to 75 (PR #55) and 76 to 80 (PR #56). Whether it is out: see the
-  releases; the `release` workflow publishes it once all tests pass.
-- **r7 is pulled** (2026-12-30): the owner made it a pre-release, so "latest"
-  was r6 until r8. Don't delete the release or its tag while `main` names it
-  in `versions.env`: the daily job would publish that version again. This
+- **main** (`7714cf5`) is **v1.26.3-r8**, released 2026-12-30: the urgent
+  release for item 81, asked for by the owner, as r7 crashes Android 17
+  whenever an app is removed. It also holds items 72 to 75 (PR #55) and 76 to
+  80 (PR #56). Nobody has said yet how it runs on a phone.
+- **r7 is pulled** (2026-12-30): the owner made it a pre-release with a
+  warning on top, so "latest" was r6 until r8 came out. While `main` named r7
+  in `versions.env`, its release had to stay: the daily job publishes the
+  version named there if it has no release. That holds for r8 now, and r7 may
+  be deleted.
+- **The files on the release pages** (as seen 2026-12-30, 10:31 UTC): r7 still
+  has its zip, which the owner wanted to take away, and r6 has lost its own.
+  The original is in the `module` artifact of r6's release run (51264702982,
+  kept until 2027-03-23) and still verifies; the owner was sent it. An agent's
   session cannot edit releases (403), only start the workflow.
-- **Seen in the emulators** (run 52722372159, 2026-12-30): with the fix,
-  Android 17 lives through an app being removed, twice, and r7's block is
-  gone after the hot install. With r7's block put back, the next removal
-  brings the owner's trace: a NullPointerException in
-  `BpfNetMaps.forEachUidPermission`. Not tried on a phone yet.
+- **Seen in the emulators** (r8's release run): with the fix, Android 17 lives
+  through an app being removed, twice, and r7's block is gone after the hot
+  install. With r7's block put back, the next removal brings the owner's
+  trace: a NullPointerException in `BpfNetMaps.forEachUidPermission`.
 - **On the owner's phone:** a test build of items 72 to 75 since 2026-12-27;
   the sign-in page works with it (item 74). They were sent one of items 76 to
   80 the same day; not heard about.
@@ -49,10 +54,11 @@ works; this file is about where things stand.
   day. With the rule (2026-12-17): one radio wake-up in a couple of hours.
 - **Hot install** works on the owner's phone with r4 (2026-12-16): the
   update went in without a reboot and the supervisor is idle (item 50).
-- The latest published release is **v1.26.3-r7** (2026-12-26, the
-  `release` workflow, run 51924326776; checked afterwards: the zip holds
+- The latest published release is **v1.26.3-r8** (2026-12-30, the
+  `release` workflow, run 52727009211; checked afterwards: the zip holds
   `module/` as on `main`, and the attestations of the zip and `update.json`
-  verify). Before that: **v1.26.3-r6** (2026-12-23, run 51264702982),
+  verify). Before that: **v1.26.3-r7** (2026-12-26, run 51924326776; pulled),
+  **v1.26.3-r6** (2026-12-23, run 51264702982),
   **v1.26.3-r5**
   (2026-12-17, run 50048414080: the wake-ups from closed DNS-over-TLS
   connections, item 52), **v1.26.3-r4**
@@ -813,7 +819,22 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     `system_server` restarts. In r7 only. `localnet` never makes a block now
     (exit status 5, said once in the log), and the supervisor takes r7's away
     as it starts. What item 68 and 76 brought is gone with it on every Android
-    17 seen so far. No test had removed an app: `smoke.sh` does now, twice.
+    17 seen so far. No test had removed an app: `smoke.sh` does now, twice,
+    and at its very end once more with r7's block put back, which has to crash
+    Android (if it does not, a note says that the way of r7 may be open again).
+    Released in r8.
+82. **Tests that failed for reasons of their own** (2026-12-30, on the way to
+    r8). The emulator test waited 3 to 4 minutes for the health check to see
+    that Unbound was cut off; a look just before that finds nothing wrong keeps
+    it quiet for 5 (`health_quiet_until`), so it waits 7 now. The WebUI test of
+    the blocklists went on before a switch's own message had come, and that
+    message then covered the one it was looking for. On Android 14 one lookup
+    over DNS-over-TLS, just after the fallback, failed once; not explained,
+    and `smoke.sh` prints what Unbound knew if it happens again.
+83. **Dependabot** (`.github/dependabot.yml`; the owner's idea): one pull
+    request a month for the pinned GitHub Actions, which nothing kept up to
+    date. Not for the libraries: it cannot read `versions.env` nor check
+    signatures; `check-updates` does both.
 
 ## What is left
 ### Local networks on Android 17, without the crash
