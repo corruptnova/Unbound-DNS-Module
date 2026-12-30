@@ -850,10 +850,18 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
       into the table of permissions any more. Unbound's user gets one for each
       server that the configuration names and for a hotspot's interface;
       `nobody` one for a list's server while that list downloads.
-    - Android goes through that table by its keys and keeps no copy: read in
+    - Android goes through that table by its keys alone. What an entry says it
+      looks up in a copy of its own, as with the table of permissions, but
+      only for `dumpsys`, which is ready for finding nothing there. Read in
       the branches `android17-release` and `android17-qpr2-release`, and in
       `service-connectivity.jar` of the owner's phone, which they sent (the
       code there comes through Google Play and is newer).
+    - A hotspot's interface is opened for root, too. Without that more than
+      half of the TCP lookups hung on the emulator: the filter looks once per
+      connection, and that is root's until Unbound accepts it. With r7's
+      permission that did not matter. Shown with the real Unbound behind the
+      filter's own functions on Linux 6.18: of 40 questions sent right after
+      connecting none was answered, with root's exception all were.
     - Should Android's system process crash while one is there, they go for
       good, until the owner presses "Allow again" on Home. Asked only once
       Android is back: a phone that shuts down ends that process and its log,
