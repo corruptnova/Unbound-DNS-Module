@@ -160,30 +160,36 @@ X
         && keytool -genkeypair -keystore "$1/key" -storepass throwaway -alias app -dname CN=test -keyalg RSA -keysize 2048 2>/dev/null \
         && "$tools/apksigner" sign --ks "$1/key" --ks-pass pass:throwaway "$1/app.apk"
 }
-server_crashes() { sh_dev "ls /data/system/dropbox | grep -c '^system_server_crash'"; }
+app_dir=""
+app_in() {
+    if [ -z "$app_dir" ]; then
+        app_dir="$(mktemp -d)"; app_out="$(throwaway_app "$app_dir" 2>&1)" || return 1
+    fi
+    app_out="$(timeout 120 adb install -r "$app_dir/app.apk" 2>&1)"
+}
+app_gone() { app_out="$(timeout 60 adb uninstall example.unbound.throwaway 2>&1 | tr '\n' ' ')"; }
+server_pid() { sh_dev pidof system_server; }
+# What brought Android's system process down since the last "logcat -c".
+server_trace() { sh_dev "logcat -b crash -d" | grep -a -A 24 'FATAL EXCEPTION IN SYSTEM PROCESS' | cut -c1-220; }
 server_up() { [ "$(sh_dev "pm path android 2>/dev/null" | head -n 1 | cut -c1-8)" = package: ]; }
 # app_removed WHEN: an app is installed and removed, and Android's system
 # process lives through it. On Android 17 it walks the table of permissions
-# then, and dies of a block that it did not make itself.
+# then, and dies of a block that it did not make itself (shown at the very end).
 app_removed() {
-    local dir server crashes out
-    dir="$(mktemp -d)"
-    server="$(sh_dev pidof system_server)"; crashes="$(server_crashes)"
-    if ! out="$(throwaway_app "$dir" 2>&1 && timeout 120 adb install "$dir/app.apk" 2>&1)"; then
-        bad "$1: the test's own app: $out"; rm -rf "$dir"; return
-    fi
-    rm -rf "$dir"
-    out="$(timeout 60 adb uninstall example.unbound.throwaway 2>&1 | tr '\n' ' ')"
-    sleep 20                            # it happens a moment later
-    if [ "$(sh_dev pidof system_server)" = "$server" ] && [ "$(server_crashes)" = "$crashes" ]; then
-        case "$out" in
+    local server trace
+    sh_dev "logcat -b crash -c"; server="$(server_pid)"
+    app_in || { bad "$1: the test's own app: $app_out"; return; }
+    app_gone; sleep 20                  # it happens a moment later
+    trace="$(server_trace)"
+    if [ "$(server_pid)" = "$server" ] && [ -z "$trace" ]; then
+        case "$app_out" in
             *Success*) ok "$1: an app removed, and Android's system process (pid $server) lives on" ;;
-            *) bad "$1: the test's own app was not removed: $out" ;;
+            *) bad "$1: the test's own app was not removed: $app_out" ;;
         esac
         return
     fi
-    bad "$1: Android's system process crashed as an app was removed ($crashes crashes before, $(server_crashes) now)"
-    sh_dev "dumpsys dropbox --print system_server_crash 2>/dev/null" | grep -aE '^(20|Process|Build|java|[[:space:]]*at |[*])' | tail -n 24 | cut -c1-220 | sed 's/^/     /'
+    bad "$1: Android's system process crashed as an app was removed (pid $server, now $(server_pid))"
+    printf '%s\n' "$trace" | sed 's/^/     /'
     ! lnp_has uid_permission_chunk || echo "     block 2 of its table of permissions now: $(lnp_block2)"
     wait_quietly 180 server_up; sleep 20; sh_dev "svc wifi enable" || true
 }
@@ -1391,6 +1397,29 @@ fi
 if [ "$FAILS" -gt 0 ]; then
     net_diag
     dump_logs
+fi
+
+# Last, as nothing works after it: the same app removed with r7's entry in the
+# table. It shows that the checks above would see the crash.
+if lnp_has uid_permission_chunk; then
+    say "why the module makes no entry of its own: an app removed with one there"
+    server="$(server_pid)"
+    if app_in; then
+        sh_dev "logcat -b crash -c; $lnp_tool put $lnp_table 2 77 4398046511104"
+        app_gone
+        server_died() { server_trace | has forEachUidPermission; }
+        if wait_quietly 60 server_died; then
+            ok "with it, Android's system process crashes (pid $server, now $(server_pid))"
+            server_trace | sed 's/^/     /'
+        else
+            echo "note: this Android lives through it (pid $server, now $(server_pid)): the entry may be possible again; $app_out"
+        fi
+    else
+        bad "the test's own app: $app_out"
+    fi
+fi
+
+if [ "$FAILS" -gt 0 ]; then
     echo "emulator smoke test: $FAILS failed:$FAILED"
     exit 1
 fi

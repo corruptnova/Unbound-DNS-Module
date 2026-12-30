@@ -416,6 +416,9 @@ connection belongs to whoever accepted it.
 `test_ctl_localnet.sh` (the supervisor) and the emulator on Android 17 test it.
 The emulator also installs and removes an app while the module runs, and again
 after a hot install over r7's block, and checks that `system_server` lives.
+As its very last step it puts r7's block back and removes the app once more:
+Android crashes, so the checks before would have seen it. Should an Android
+live through that one day, the test says so in a note.
 
 **Wi-Fi login pages** (`lib/login.sh`, `src/approute.c`). Often only the
 Wi-Fi's own DNS server knows the page to sign in on, so the login app's
