@@ -123,6 +123,71 @@ lnp_diag() {
         ip addr show wlan0; bpftool map dump pinned $lnp_dir/map_netd_local_net_access_map | tr -d ' \n'" 2>&1 | cut -c1-6000 | sed 's/^/     /'
 }
 
+# The table of who may, read and written by this test itself: "BLOCK WORD
+# VALUE" for each word that is not 0 (tests/stubs/bpftable.c).
+lnp_table=$lnp_dir/map_netd_uid_permission_chunk_map
+lnp_tool=/data/local/tmp/bpftable
+push_bpftable() {
+    local dir; dir="$(mktemp -d)"
+    cc -O2 -static -o "$dir/bpftable" "$(dirname "$0")/../stubs/bpftable.c" && adb push "$dir/bpftable" $lnp_tool >/dev/null \
+        || bad "bpftable, for the test itself: not built or not sent"
+    sh_dev "chmod 0755 $lnp_tool"; rm -rf "$dir"
+}
+# Unbound's user, 3003, is in block 2, of users Android gives nothing: it has
+# no such block itself. Prints "none", or what is there.
+lnp_block2() {
+    local list; list="$(sh_dev "$lnp_tool list $lnp_table 2>&1")"
+    case "$list" in "0 "*) ;; *) echo "not read: $list"; return ;; esac
+    printf '%s\n' "$list" | awk '$1 == 2 { print; found = 1 } END { if (!found) print "none" }'
+}
+
+# throwaway_app DIR: DIR/app.apk, an app with nothing in it, made with the
+# Android tools that this computer has for the emulator.
+throwaway_app() {
+    local tools platform sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+    tools="$(find "$sdk/build-tools" -name aapt2 | sort -V | tail -n 1)"; tools="${tools%/*}"
+    platform="$(find "$sdk/platforms" -name android.jar | sort -V | tail -n 1)"
+    cat > "$1/AndroidManifest.xml" <<'X'
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="example.unbound.throwaway" android:versionCode="1" android:versionName="1">
+  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+  <uses-permission android:name="android.permission.INTERNET" />
+  <application android:hasCode="false" />
+</manifest>
+X
+    "$tools/aapt2" link --manifest "$1/AndroidManifest.xml" -I "$platform" -o "$1/plain.apk" \
+        && "$tools/zipalign" -f 4 "$1/plain.apk" "$1/app.apk" \
+        && keytool -genkeypair -keystore "$1/key" -storepass throwaway -alias app -dname CN=test -keyalg RSA -keysize 2048 2>/dev/null \
+        && "$tools/apksigner" sign --ks "$1/key" --ks-pass pass:throwaway "$1/app.apk"
+}
+server_crashes() { sh_dev "ls /data/system/dropbox | grep -c '^system_server_crash'"; }
+server_up() { [ "$(sh_dev "pm path android 2>/dev/null" | head -n 1 | cut -c1-8)" = package: ]; }
+# app_removed WHEN: an app is installed and removed, and Android's system
+# process lives through it. On Android 17 it walks the table of permissions
+# then, and dies of a block that it did not make itself.
+app_removed() {
+    local dir server crashes out
+    dir="$(mktemp -d)"
+    server="$(sh_dev pidof system_server)"; crashes="$(server_crashes)"
+    if ! out="$(throwaway_app "$dir" 2>&1 && timeout 120 adb install "$dir/app.apk" 2>&1)"; then
+        bad "$1: the test's own app: $out"; rm -rf "$dir"; return
+    fi
+    rm -rf "$dir"
+    out="$(timeout 60 adb uninstall example.unbound.throwaway 2>&1 | tr '\n' ' ')"
+    sleep 20                            # it happens a moment later
+    if [ "$(sh_dev pidof system_server)" = "$server" ] && [ "$(server_crashes)" = "$crashes" ]; then
+        case "$out" in
+            *Success*) ok "$1: an app removed, and Android's system process (pid $server) lives on" ;;
+            *) bad "$1: the test's own app was not removed: $out" ;;
+        esac
+        return
+    fi
+    bad "$1: Android's system process crashed as an app was removed ($crashes crashes before, $(server_crashes) now)"
+    sh_dev "dumpsys dropbox --print system_server_crash 2>/dev/null" | grep -aE '^(20|Process|Build|java|[[:space:]]*at |[*])' | tail -n 24 | cut -c1-220 | sed 's/^/     /'
+    ! lnp_has uid_permission_chunk || echo "     block 2 of its table of permissions now: $(lnp_block2)"
+    wait_quietly 180 server_up; sleep 20; sh_dev "svc wifi enable" || true
+}
+
 # lists_at_home: a blocklist on a server of the phone's own network. The server
 # is this computer (10.0.2.2 to the emulator), with a certificate of its own.
 lists_at_home() {
@@ -211,6 +276,7 @@ sh_dev "mkdir -p /data/adb/ksu/bin /data/adb/modules"
 adb push "$BUSYBOX" /data/adb/ksu/bin/busybox >/dev/null
 sh_dev "chmod 0755 /data/adb/ksu/bin/busybox; cp /data/adb/ksu/bin/busybox $any_bb; chmod 0755 $any_bb"
 push_dnstcp
+push_bpftable
 echo "     Android $(dev_prop ro.build.version.release), SDK $(sh_dev "getprop ro.build.version.sdk; getprop ro.build.version.sdk_full" | tr '\n' ' '), kernel $(sh_dev uname -r)"
 
 say "install like the KernelSU installer"
@@ -1152,6 +1218,9 @@ wait_until 40 "redirect put back within a poll" redirect_active
 restore_logged() { sh_dev "grep -c 'put back our rules that were removed: iptables/UNBOUND_DNS' /data/adb/unbound/log/module.log" | has -v '^0'; }
 wait_until 10 "restore logged" restore_logged
 
+say "an app removed while the module runs"
+app_removed "the module running"
+
 say "hot install (hotinstall.sh run as KernelSU runs it)"
 # KernelSU runs hotinstall.sh like a boot script, through its busybox, with
 # stdin /dev/null and SIGPIPE ignored, and waits at most 30 s. The supervisor
@@ -1166,6 +1235,13 @@ ho_pid() { sh_dev "cat /data/adb/unbound/run/daemon.pid 2>/dev/null" | tr -dc 0-
 ho_new() { local pid; pid="$(ho_pid)"; [ -n "$pid" ] && [ "$pid" != "$ho_old" ] && sh_dev "test -d /proc/$pid"; }
 ho_gone() { ! sh_dev "test -d /proc/$ho_sup"; }
 ho_old="$(ho_pid)"
+# What r7 left in Android's table if its supervisor was killed: Unbound's
+# user, in a block Android does not know of.
+if lnp_has uid_permission_chunk; then
+    sh_dev "rm -f /data/adb/unbound/run/localnet; $lnp_tool put $lnp_table 2 77 4398046511104"
+    out="$(lnp_block2)"
+    [ "$out" = "2 77 4398046511104" ] && ok "r7's entry is in Android's table" || bad "r7's entry could not be put in Android's table: $out"
+fi
 sh_dev "trap '' PIPE; cd $MOD && ASH_STANDALONE=1 timeout 30 /data/adb/ksu/bin/busybox sh $MOD/hotinstall.sh </dev/null >/dev/null 2>&1"
 wait_until 90 "a new supervisor took over" ho_new
 wait_until 90 "Unbound runs under it" fc_up
@@ -1199,6 +1275,11 @@ if ln_asking; then
 else
     echo "note: local names not asking a Wi-Fi's server now; skipped that check after the takeover"
 fi
+if lnp_has uid_permission_chunk; then
+    out="$(lnp_block2)"
+    [ "$out" = none ] && ok "r7's entry in Android's table is gone" || bad "r7's entry is still in Android's table: $out"
+fi
+app_removed "after a hot install"
 sh_dev "svc wifi enable" || true
 ho_t1="$(sh_dev "date '+%Y-%m-%d %H:%M:%S'")"    # the old supervisor logged its own stop
 sh_dev "kill $ho_sup"
