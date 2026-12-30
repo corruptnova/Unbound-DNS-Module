@@ -866,6 +866,13 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
       good, until the owner presses "Allow again" on Home. Asked only once
       Android is back: a phone that shuts down ends that process and its log,
       too, and looked like a crash at first.
+    - Seen on the Android 17 emulator: the server answers, also with Wi-Fi off
+      and on, after an app was removed, after a hot install over r7's entry and
+      after Android's system process was restarted; a blocklist from there
+      downloads; a hotspot's device gets all its answers over TCP. With r7's
+      entry put there on purpose, removing an app crashes Android as it did on
+      the owner's phone: the exceptions go at once and stay away until allowed
+      again. Not tried on a phone yet.
     - Other ways thought of, none tried: a file of the module's beside
       `/system/etc/permissions/platform.xml` that gives user 3003 the
       permission (needs the root manager's mounts and a reboot, and a second
