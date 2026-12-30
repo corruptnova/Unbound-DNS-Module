@@ -76,7 +76,7 @@ assert_eq "held off: what is posted" \
     "$(last_post)"
 grep -q '^dropexec run 2000 2000 - [^ ]*/cmd notification post ' "$STUB_STATE/calls.log" && pass \
     || fail "posted as the shell user (2000), through cmd"
-new_log_has "notify: Blocking is off on this network" && pass || fail "post logged"
+logged "notify: Blocking is off on this network" && pass || fail "post logged"
 sleep 4; passes 1
 assert_eq "posted once while it lasts" "$((n0 + 1))" "$(posts)"
 # Over; the same kind again within 6 hours is not posted again.
@@ -153,7 +153,7 @@ echo none > "$STUB_STATE/probe"; counts 10 10
 wait_for 10 posted_more "$n1" && pass || fail "a post was tried"
 sleep 4; passes 1
 assert_eq "a refused post is not tried again while it lasts" "$((n1 + 1))" "$(posts)"
-new_log_has "notify: could not post: Blocking is off on this network" && pass || fail "refused post logged"
+logged "notify: could not post: Blocking is off on this network" && pass || fail "refused post logged"
 rm -f "$STUB_STATE/cmd.fail"; echo 3 > "$STUB_STATE/probe"
 # Android 9 has no command for it: nothing is run.
 ctl stop >/dev/null
@@ -161,7 +161,7 @@ echo 28 > "$STUB_STATE/sdk"
 health_daemon
 n1="$(grep -c 'notification post' "$STUB_STATE/calls.log")"
 echo none > "$STUB_STATE/probe"; counts 10 10
-wait_for 10 new_log_has "notify: not posted, as Android before 10 cannot: Blocking is off" && pass \
+logged "notify: not posted, as Android before 10 cannot: Blocking is off" && pass \
     || fail "Android 9: not posted, and logged"
 assert_eq "Android 9: cmd not run" "$n1" "$(grep -c 'notification post' "$STUB_STATE/calls.log")"
 rm -f "$STUB_STATE/sdk"; echo 3 > "$STUB_STATE/probe"
@@ -477,7 +477,7 @@ if command -v "$bb_sh" >/dev/null 2>&1; then
         log_mark="$(wc -l < "$DATA/log/module.log")"; blackbox_pid="$(bb_pid)"
         kill "$blackbox_pid"
         wait_for 15 eval '[ ! -d "/proc/$blackbox_pid" ]' && pass || fail "busybox supervisor: $1: SIGTERM stops it"
-        new_log_has 'daemon: stopped' && pass || fail "busybox supervisor: $1: SIGTERM: daemon: stopped logged"
+        logged 'daemon: stopped' && pass || fail "busybox supervisor: $1: SIGTERM: daemon: stopped logged"
         ctl status | grep -q '"running":false' && pass || fail "busybox supervisor: $1: SIGTERM: no Unbound left behind"
         jump_absent && pass || fail "busybox supervisor: $1: SIGTERM: the redirect removed"
         [ ! -e "$DATA/run/daemon.pid" ] && pass || fail "busybox supervisor: $1: SIGTERM: its pid file removed"
@@ -503,7 +503,7 @@ if command -v "$bb_sh" >/dev/null 2>&1; then
     # Unbound's end ends its sleep.
     log_mark="$(wc -l < "$DATA/log/module.log")"
     kill -9 "$(cat "$STUB_STATE/unbound.pid")"
-    wait_for 10 new_log_has "unbound: running" && pass || fail "busybox supervisor: Unbound's end noticed at once"
+    logged "unbound: running" && pass || fail "busybox supervisor: Unbound's end noticed at once"
     bb_idle "after Unbound's restart"
     bb_term "started at boot"
 
@@ -532,7 +532,7 @@ if command -v "$bb_sh" >/dev/null 2>&1; then
         fail "busybox supervisor: kill -9: one supervisor ($supervisor_count)"
         ps -eo pid,ppid,stat,etime,args | grep "[c]tl\.sh daemon" >&2
     }
-    wait_for 10 new_log_has 'local names: asking 192\.168\.1\.1 ' && pass \
+    logged 'local names: asking 192\.168\.1\.1 ' && pass \
         || fail "busybox supervisor: kill -9: local names"
     bb_idle "after the takeover"
     started="$(date +%s)"
@@ -543,7 +543,7 @@ if command -v "$bb_sh" >/dev/null 2>&1; then
     cp "$TMP/fib_trie" "$TMP/fib_trie.bb"
     sed 's/192\.168\.1\.23$/192.168.1.99/' "$TMP/fib_trie.bb" > "$TMP/fib_trie.new" && mv -f "$TMP/fib_trie.new" "$TMP/fib_trie"
     echo CELLULAR > "$STUB_STATE/transport"; wake
-    wait_for 10 new_log_has 'local names: off (mobile data)' && pass \
+    logged 'local names: off (mobile data)' && pass \
         || fail "busybox supervisor: kill -9: local names after a switch to mobile data"
     bb_term "after a takeover"
     mv -f "$TMP/fib_trie.bb" "$TMP/fib_trie"; rm -f "$STUB_STATE/transport" "$STUB_STATE/dns-servers"

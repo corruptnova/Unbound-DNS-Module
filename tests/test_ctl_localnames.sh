@@ -60,7 +60,7 @@ wait_for 5 new_log_has 'local names: asking 192\.168\.1\.1 for lan\. ' && pass \
 # Mobile data: the forwards go, and Unbound answers its own zones again.
 mark="$(calls_mark)"; log_mark="$(wc -l < "$DATA/log/module.log")"
 echo CELLULAR > "$STUB_STATE/transport"; fp_change
-wait_for 10 new_log_has 'local names: off (mobile data)' && pass || fail "local names: mobile data: logged"
+logged 'local names: off (mobile data)' && pass || fail "local names: mobile data: logged"
 no_zones && lifted_none && pass || fail "local names: mobile data: nothing forwarded, Unbound's own zones back ($(lifted_now))"
 calls_after "$mark" | grep -qFx 'unbound-control local_zone 168.192.in-addr.arpa. static' && pass \
     || fail "local names: mobile data: 168.192.in-addr.arpa. answered by Unbound again"
@@ -342,7 +342,7 @@ wait_for 10 new_log_has 'local names: asking 192\.168\.2\.1 for .*fritz\.box\.' 
 echo '3 0' > "$STUB_STATE/prove.fritz.box"; echo '^forward_remove \+i fritz\.box\.$' > "$STUB_STATE/fail-call"
 mark="$(calls_mark)"; log_mark="$(wc -l < "$DATA/log/module.log")"
 echo 112 > "$STUB_STATE/default-network"; fp_change
-wait_for 10 new_log_has 'did not take every change' && pass || fail "announced, a failed unforward: noticed"
+logged 'did not take every change' && pass || fail "announced, a failed unforward: noticed"
 assert_eq "announced, a failed unforward: not proven meanwhile" "" "$(proved_since)"
 assert_contains "announced, a failed unforward: kept track of" " fritz.box." "$(sed -n 's/^zones=//p' "$DATA/run/localnames")"
 rm -f "$STUB_STATE/fail-call"; ln_extra=""; fp_change

@@ -297,7 +297,7 @@ assert_contains "died in the reload: not applied" '"ok":false' "$out"
 assert_not_contains "died in the reload: rolled back" "PREFETCH=0" "$(cat "$DATA/settings.conf")"
 wait_for 10 jump_present && pass || fail "died in the reload: Unbound and the redirect back"
 # Unbound still starting: restarted with the new settings, as before.
-echo 3 > "$STUB_STATE/start-delay"; kill "$(cat "$STUB_STATE/unbound.pid")"; sleep 1
+dies_and_starts 3
 mark="$(calls_mark)"
 assert_contains "still starting: applied" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
 calls_after "$mark" | grep -q '^unbound-control reload' && fail "still starting: no reload" || pass

@@ -212,7 +212,7 @@ rm -f "$STUB_STATE/ip6tables.noconntrack"; ctl stop >/dev/null; wait_for 10 daem
 let_past() { [ "$(cat "$STUB_STATE/localnet.open.3003")" = "$1" ]; }
 echo %wlan2 > "$STUB_STATE/localnet.guarded"; android_starts; log_mark="$(wc -l < "$DATA/log/module.log")"; start
 wait_for 10 let_past %wlan2 && pass || fail "hotspot: Android 17: Unbound may answer over TCP: $(cat "$STUB_STATE/localnet.open.3003")"
-new_log_has "local networks: Unbound may reach every device on wlan2" && pass || fail "hotspot: Android 17: logged"
+logged "local networks: Unbound may reach every device on wlan2" && pass || fail "hotspot: Android 17: logged"
 assert_contains "hotspot: Android 17: diag" "Unbound on local networks: may reach every device on wlan2" "$(ctl diag)"
 ctl settings-apply HOTSPOT=0 >/dev/null; wait_for 10 let_past "" && pass || fail "hotspot: Android 17: turned off: closed again"
 ctl settings-apply HOTSPOT=1 >/dev/null; wait_for 10 let_past %wlan2 && pass || fail "hotspot: Android 17: turned on: open"

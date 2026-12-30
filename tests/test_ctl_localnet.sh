@@ -82,7 +82,7 @@ assert_eq "at home: open before Unbound starts" "localnet open 3003 192.168.1.10
     "$(calls_after "$mark" | grep -E '^(localnet open|unbound started)' | head -n 1)"
 open_is "$SERVER" && pass || fail "at home: that server alone: $(cat "$OPEN.3003")"
 SAID="local networks: Unbound may reach 192.168.1.10 on wlan0 (Android keeps it off them otherwise)"
-new_log_has "$SAID" && pass || fail "at home: logged"
+logged "$SAID" && pass || fail "at home: logged"
 diag_says "at home: diag" "may reach 192.168.1.10 on wlan0"
 mark="$(calls_mark)"; passes 2
 [ "$(asked "$mark")" -ge 2 ] && pass || fail "at home: looked at on each pass"
@@ -102,7 +102,7 @@ assert_contains "another server: applied" '"applied":true' "$(custom "$HOME_ZONE
     forward-addr: 192.168.1.77")"
 wait_for 10 open_is "$SERVER
 192.168.1.77%wlan0" && pass || fail "another server: open: $(cat "$OPEN.3003")"
-wait_for 10 new_log_has "local networks: Unbound may reach 192.168.1.10 on wlan0, 192.168.1.77 on wlan0 (" && pass || fail "another server: logged"
+logged "local networks: Unbound may reach 192.168.1.10 on wlan0, 192.168.1.77 on wlan0 (" && pass || fail "another server: logged"
 custom "# nothing" >/dev/null
 wait_for 10 open_is "" && pass || fail "no server there any more: nothing is open: $(cat "$OPEN.3003")"
 diag_says "no server there any more: diag" "no server there in the settings"
@@ -187,7 +187,7 @@ for _line in "12-30 10:00:02.000  PID  5001 E AndroidRuntime: *** FATAL EXCEPTIO
     is_off && fail "allowed again: still off" || pass
     wait_for 10 open_is "$SERVER" && pass || fail "allowed again: open"
 done
-new_log_has "local networks: Android's system process crashed" && pass || fail "a crash: logged"
+logged "local networks: Android's system process crashed" && pass || fail "a crash: logged"
 diag_says "a crash: diag" "off since "
 assert_contains "a crash: diag names it" "WATCHDOG KILLING SYSTEM PROCESS" "$(ctl diag | grep '^Unbound on local networks')"
 assert_json "a crash: status" "$(ctl status)"
@@ -202,7 +202,7 @@ new_log_has "NullPointerException" && fail "a crash's trace: in the log, too" ||
 stop; start "off"; passes
 is_off && open_is "" && [ "$(asked "$mark")" = 0 ] && pass || fail "off: after a restart too"
 ctl localnet-allow >/dev/null; wait_for 10 open_is "$SERVER" && pass || fail "allowed again after a restart"
-new_log_has "local networks: allowed again" && pass || fail "allowed again: logged"
+logged "local networks: allowed again" && pass || fail "allowed again: logged"
 # Android is back, but its log cannot be read: taken for a crash.
 : > "$STUB_STATE/logcat-fails"; ends "no matter"; back; rm -f "$STUB_STATE/logcat-fails"
 is_off && pass || fail "no log to read: off"

@@ -33,7 +33,7 @@ restart_wait
 assert_eq "restart: cache kept" 4 "$(cat "$STUB_STATE/ub.cached")"
 assert_eq "restart: saved file root's, 0600" "600 0" "$(stat -c '%a %u' "$DATA/run/cache.dump" 2>/dev/null)"
 head -n 1 "$DATA/run/cache.dump" | grep -q '^# unbound [^ ]* saved [0-9][0-9]*$' && pass || fail "restart: the save's time in the file"
-new_log_has "cache: 4 answers kept from 0 minutes ago" && pass || fail "restart: load logged"
+logged "cache: 4 answers kept from 0 minutes ago" && pass || fail "restart: load logged"
 # Ten minutes old: TTLs 600 lower (a start takes a second or two); 300 and 600 are gone.
 echo 4 > "$STUB_STATE/ub.cached"; aged_start 600
 assert_eq "10 minutes old: two kept" 2 "$(cat "$STUB_STATE/ub.cached")"
@@ -41,17 +41,17 @@ assert_eq "10 minutes old: aged" "1 1" "$(loaded_in 290 300) $(loaded_in 590 600
 # A day old: nothing left to keep; Unbound runs as usual.
 echo 4 > "$STUB_STATE/ub.cached"; aged_start 86400
 assert_eq "a day old: nothing kept" 0 "$(cat "$STUB_STATE/ub.cached")"
-new_log_has "cache: 0 answers kept from 1440 minutes ago" && pass || fail "a day old: logged"
+logged "cache: 0 answers kept from 1440 minutes ago" && pass || fail "a day old: logged"
 # Saved "in the future" (the clock went back): not used, deleted.
 echo 4 > "$STUB_STATE/ub.cached"; aged_start -3600
 assert_eq "from the future: not loaded" 0 "$(cat "$STUB_STATE/ub.cached")"
 [ ! -e "$DATA/run/cache.dump" ] && pass || fail "from the future: deleted"
-new_log_has "cache: saved in the future (clock changed); not used" && pass || fail "from the future: logged"
+logged "cache: saved in the future (clock changed); not used" && pass || fail "from the future: logged"
 # A saved cache Unbound refuses: deleted.
 echo 4 > "$STUB_STATE/ub.cached"; touch "$STUB_STATE/load-refuses"
 restart_wait
 [ ! -e "$DATA/run/cache.dump" ] && pass || fail "refused: deleted"
-new_log_has "cache: Unbound refused the saved cache; deleted it" && pass || fail "refused: logged"
+logged "cache: Unbound refused the saved cache; deleted it" && pass || fail "refused: logged"
 rm -f "$STUB_STATE/load-refuses"
 # A dump cut short (Unbound gone mid-way) never replaces a good file.
 echo 3 > "$STUB_STATE/ub.cached"; restart_wait
@@ -64,7 +64,7 @@ rm -f "$STUB_STATE/dump-cut"
 # Still starting (not answering): nothing to save, the file stays.
 cp "$DATA/run/cache.dump" "$TMP/cache.keep"
 grep -q '^msg ' "$TMP/cache.keep" && pass || fail "still starting: a saved cache to keep"
-echo 10 > "$STUB_STATE/start-delay"; kill "$(cat "$STUB_STATE/unbound.pid")"; sleep 1
+dies_and_starts 10
 ctl restart >/dev/null
 cmp -s "$TMP/cache.keep" "$DATA/run/cache.dump" && pass || fail "still starting: the file stays"
 rm -f "$STUB_STATE/start-delay"
@@ -140,7 +140,7 @@ for _i in 1 2 3 4 5; do [ -f "$DATA/run/update.lock/pid" ] && break; sleep 1; do
 log_mark="$(wc -l < "$DATA/log/module.log")"
 assert_contains "rebind on (restart): applied" '"applied":true' "$(ctl settings-apply REBIND_PROTECT=1)"
 kill "$_holder" 2>/dev/null; wait "$_holder" 2>/dev/null; rm -rf "$DATA/run/update.lock"
-new_log_has "unbound: running" && pass || fail "rebind on (restart): restarted"
+logged "unbound: running" && pass || fail "rebind on (restart): restarted"
 [ ! -e "$DATA/run/cache.dump" ] && pass || fail "rebind on (restart): no saved cache"
 assert_eq "rebind on (restart): nothing loaded" 0 "$(cat "$STUB_STATE/ub.cached")"
 ctl settings-apply REBIND_PROTECT=0 >/dev/null
@@ -156,7 +156,7 @@ sed -i 's/^END_RRSET_CACHE$/NEWTHING 1 2 3\nEND_RRSET_CACHE/' "$DATA/run/cache.d
 cache_up
 assert_eq "not understood: nothing loaded" 0 "$(cat "$STUB_STATE/ub.cached")"
 [ ! -e "$DATA/run/cache.dump" ] && pass || fail "not understood: deleted"
-new_log_has "cache: saved cache not understood; deleted it" && pass || fail "not understood: logged"
+logged "cache: saved cache not understood; deleted it" && pass || fail "not understood: logged"
 # Saved by another Unbound version (a module update): not used.
 echo 3 > "$STUB_STATE/ub.cached"; restart_wait; ctl stop >/dev/null
 cp "$MOD/bin/BUILDINFO" "$TMP/BUILDINFO.keep"
@@ -164,13 +164,13 @@ printf 'abi=x86_64\nunbound=9.9.9 openssl=3.5.9\n' > "$MOD/bin/BUILDINFO"
 cache_up
 assert_eq "another version: nothing loaded" 0 "$(cat "$STUB_STATE/ub.cached")"
 [ ! -e "$DATA/run/cache.dump" ] && pass || fail "another version: deleted"
-new_log_has "cache: saved by another Unbound version; not used" && pass || fail "another version: logged"
+logged "cache: saved by another Unbound version; not used" && pass || fail "another version: logged"
 cp "$TMP/BUILDINFO.keep" "$MOD/bin/BUILDINFO"
 # "Clear DNS cache" while Unbound is still starting (it cannot reload yet):
 # the saved cache goes all the same.
 echo 3 > "$STUB_STATE/ub.cached"; restart_wait
 [ -e "$DATA/run/cache.dump" ] && pass || fail "clear while starting: a saved cache first"
-echo 10 > "$STUB_STATE/start-delay"; kill "$(cat "$STUB_STATE/unbound.pid")"; sleep 1
+dies_and_starts 10
 ctl cache-clear >/dev/null 2>&1
 [ ! -e "$DATA/run/cache.dump" ] && pass || fail "clear while starting: saved cache deleted"
 rm -f "$STUB_STATE/start-delay"
@@ -216,7 +216,7 @@ echo 4 > "$STUB_STATE/ub.cached"; restart_wait
 ub_warn; ctl stop >/dev/null
 [ ! -e "$DATA/run/cache.dump" ] && pass || fail "spoofing: the stop's save deletes the saved cache"
 assert_eq "spoofing: logged" 1 "$(warn_count)"
-new_log_has "spoofing attempt; the saved copy is deleted too" && pass || fail "spoofing: the line says the saved copy went"
+logged "spoofing attempt; the saved copy is deleted too" && pass || fail "spoofing: the line says the saved copy went"
 case "$(cat "$DATA/run/unwanted.last" 2>/dev/null)" in ''|*[!0-9]*) fail "spoofing: the time kept" ;; *) pass ;; esac
 # Once: the same line is not found again.
 cache_up; ctl stop >/dev/null
@@ -303,7 +303,7 @@ ctl settings-apply CACHE_KEEP=0 >/dev/null
 rm -f "$DATA/run/cache.dump"; ub_warn
 log_mark="$(wc -l < "$DATA/log/module.log")"
 cache_up; ctl stop >/dev/null 2>&1
-new_log_has "emptied its cache after a flood of unwanted replies, a sign of a spoofing attempt" && pass || fail "spoofing: keep off: the flood logged"
+logged "emptied its cache after a flood of unwanted replies, a sign of a spoofing attempt" && pass || fail "spoofing: keep off: the flood logged"
 new_log_has "saved copy is deleted" && fail "spoofing: keep off: no saved copy said to go" || pass
 ctl settings-apply CACHE_KEEP=1 >/dev/null
 # A log over 512 KiB is not rotated while the scan cannot have its lock.
@@ -337,7 +337,7 @@ log_mark="$(wc -l < "$DATA/log/module.log")"
     rotate_logs
 )
 grep -q 'unwanted reply total reached threshold' "$DATA/log/unbound.log.1" && pass || fail "spoofing: a late warning: kept in the rotated copy"
-new_log_has "emptied its cache after a flood of unwanted replies" && pass || fail "spoofing: a late warning: found"
+logged "emptied its cache after a flood of unwanted replies" && pass || fail "spoofing: a late warning: found"
 case "$(cat "$DATA/run/unwanted.last" 2>/dev/null)" in ''|*[!0-9]*) fail "spoofing: a late warning: the time kept" ;; *) pass ;; esac
 rm -f "$DATA/log/unbound.log" "$DATA/log/unbound.log.1" "$DATA/run/unwanted.pos"
 # A log that has not grown is not read, nor its position written again.
@@ -478,7 +478,7 @@ assert_not_contains "blocked: no stop (off)" 'stop' "$calls"
 assert_eq "blocked: same Unbound (off)" "$old_unbound" "$(cat "$STUB_STATE/unbound.pid")"
 assert_not_contains "blocked: options.conf without it (running)" 'log-local-actions' "$(cat "$DATA/options.conf")"
 # Unbound still starting (alive, not answering yet): the switch waits for it, then reaches it.
-echo 3 > "$STUB_STATE/start-delay"; kill "$(cat "$STUB_STATE/unbound.pid")"; sleep 1
+dies_and_starts 3
 mark="$(calls_mark)"
 assert_contains "blocked: on while Unbound starts: applied" '"applied":true' "$(ctl settings-apply LOG_BLOCKED=1)"
 calls="$(calls_after "$mark")"

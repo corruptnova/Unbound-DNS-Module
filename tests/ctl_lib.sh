@@ -91,6 +91,15 @@ passes() {
         passes_left=$((passes_left - 1))
     done
 }
+# dies_and_starts SECONDS: Unbound dies; returns once the next one has been
+# started, which answers only after that long.
+dies_and_starts() {
+    local pid_before
+    pid_before="$(cat "$DATA/run/unbound.pid")"
+    echo "$1" > "$STUB_STATE/start-delay"; kill "$pid_before"
+    wait_for 10 eval '[ -s "$DATA/run/unbound.pid" ] && [ "$(cat "$DATA/run/unbound.pid")" != "'"$pid_before"'" ]' \
+        || fail "Unbound died: the next one is started"
+}
 # live_jumps: our jumps in OUTPUT now, as FAMILY/CHAIN words.
 live_jumps() {
     local family
@@ -163,7 +172,7 @@ RUNNING="Running · Recursive (on this phone)"
 
 # android_starts, android_ends: Android's system process, which the module
 # keeps an eye on while Unbound has an exception for local networks.
-android_starts() { sleep 600 & echo $! > "$STUB_STATE/android.pid"; }
+android_starts() { android_ends; sleep 600 & echo $! > "$STUB_STATE/android.pid"; }
 android_ends() {
     [ -s "$STUB_STATE/android.pid" ] || return 0
     { kill "$(cat "$STUB_STATE/android.pid")"; wait "$(cat "$STUB_STATE/android.pid")"; } 2>/dev/null
@@ -193,7 +202,10 @@ ctl_fixture() {
 }
 
 # new_log_has TEXT / new_log_count TEXT: in the module log since line $log_mark.
+# logged TEXT: is, or is in a moment: what a check waited for may come before
+# the line about it.
 new_log_has() { tail -n +"$((log_mark + 1))" "$DATA/log/module.log" | grep -q "$1"; }
+logged() { wait_for 10 new_log_has "$1"; }
 new_log_count() { tail -n +"$((log_mark + 1))" "$DATA/log/module.log" | grep -c "$1"; }
 # calls_mark: where the stubs' call log is now; calls_after MARK: the calls since.
 calls_mark() { wc -l < "$STUB_STATE/calls.log"; }
@@ -231,6 +243,8 @@ counts() {
 }
 probes() { grep -c '^dropexec probe ' "$STUB_STATE/calls.log"; }
 bypassed() { ctl status | grep -q '"bypassed":true'; }
+# bypassed_and_said: and the supervisor is through with saying so.
+bypassed_and_said() { bypassed && [ -s "$DATA/run/health.error" ]; }
 not_bypassed() { ctl status | grep -q '"bypassed":false,"health_error":""'; }
 snapshots() { grep -c '^unbound-control stats$' "$STUB_STATE/calls.log"; }
 health_daemon() {
