@@ -6,9 +6,10 @@
 # port 5336 (the test Unbound) only while the fake test Unbound runs; on
 # 5335 while it forwards to the network's servers (ub.forward "+i ..."), with
 # the code in $STUB_STATE/probe-network (default 3), as do the network's
-# servers when they are asked themselves (addresses after the seconds; a file
-# $STUB_STATE/probe-next then becomes $STUB_STATE/probe: Unbound's own servers
-# answer from now on). $STUB_STATE/probe-delay: seconds each probe takes. With
+# servers when they are asked themselves (addresses after the seconds). A
+# number N in $STUB_STATE/dead-spot-ends: Unbound answers N more questions with
+# nothing, and right after the last of them everybody answers.
+# $STUB_STATE/probe-delay: seconds each probe takes. With
 # $STUB_STATE/probe-counts, a question Unbound does not answer counts as ten
 # lookups without a reply, as it does with the real one (ub.health). With
 # $STUB_STATE/name-cut, the network cuts what names its server: an Unbound
@@ -43,7 +44,11 @@ case "$mode" in
             [ -n "$tp" ] && kill -0 "$tp" 2>/dev/null || r=none
         elif [ -n "${7:-}" ]; then
             r="$(cat "$STUB_STATE/probe-network" 2>/dev/null || echo 3)"
-            [ ! -f "$STUB_STATE/probe-next" ] || mv -f "$STUB_STATE/probe-next" "$STUB_STATE/probe"
+        elif [ -f "$STUB_STATE/dead-spot-ends" ]; then
+            r=none; read -r left < "$STUB_STATE/dead-spot-ends"
+            if [ "$left" -gt 1 ]; then echo $((left - 1)) > "$STUB_STATE/dead-spot-ends"
+            else rm -f "$STUB_STATE/dead-spot-ends"; echo 3 > "$STUB_STATE/probe"; echo 3 > "$STUB_STATE/probe-network"
+            fi
         else
             case "$(cat "$STUB_STATE/ub.forward" 2>/dev/null)" in
                 "+i "*) r="$(cat "$STUB_STATE/probe-network" 2>/dev/null || echo 3)" ;;

@@ -601,12 +601,19 @@ suspected.
 
 A dead spot looks the same as a network that swallows DNS, and falling back is
 no use there. `_health_confirm` tells them apart: it asks the network's own
-servers itself (`netdns_answers`; as Unbound's user, whom the redirect leaves
-alone). If they answer and Unbound does not, it falls back at the first look. If
-nobody answers, the redirect is held off only after three looks in a row, and
-Unbound is not switched to those servers: that, and back, empties its cache.
+servers itself (`health_ask_network`; as Unbound's user, whom the redirect
+leaves alone). If they answer and Unbound does not, it falls back at the first
+look. If nobody answers, the redirect is held off only after three looks in a
+row, and Unbound is not switched to those servers: that, and back, empties its
+cache. (In the fallback one such look is enough: there it asks those servers
+already.) Every look asks the network's servers before it asks Unbound for the
+last time. The other way round, a connection that comes back in between looks
+like a network that lets lookups through to its own servers only.
 While the redirect is held off nothing is blocked, so the network's servers are
 asked again every 30 s, and as soon as one answers, Unbound is looked at again.
+Where Android names none that Unbound can use (link-local ones only, say), they
+cannot tell: then lookups that fail count as a network that refuses them, at the
+first look, and lookups without an answer as a dead spot.
 
 **Servers that do not answer.** Unbound waits twice as long for a server each
 time it does not answer, by default up to two minutes, and then does not ask it

@@ -634,9 +634,9 @@ restart_unbound_wait() {
 }
 
 # apply_timeout: seconds a restart may take until the redirect is settled.
-# While Unbound cannot resolve, the supervisor asks the new one, then the
-# network's DNS servers themselves (up to 7 s), and twice the new one through
-# them: up to three probes more.
+# While Unbound cannot resolve, the supervisor asks the network's DNS servers
+# themselves (up to 7 s), then the new Unbound, and that one twice through them:
+# up to three probes more.
 apply_timeout() {
     local seconds
     seconds="${UNBOUND_APPLY_TIMEOUT:-30}"
@@ -645,12 +645,13 @@ apply_timeout() {
 }
 
 # look_timeout: seconds one health look may take at the most. The longest is in
-# the network DNS fallback, once a check points at the server's name: the test
-# Unbound's start and two probes of it, and two of Unbound itself
-# (hidename_try); the network's servers themselves (5 s) and two probes through
-# them (health_report); then all of that again, but for the two of Unbound itself.
+# the network DNS fallback, once a check points at the server's name. For that
+# check: the test Unbound's start and two probes of it, two of Unbound itself
+# (hidename_try), and two through the network's servers (health_report). Then,
+# for the look: those servers themselves (5 s), the test Unbound's start and two
+# probes of it, and two through the network's servers.
 look_timeout() {
-    echo $(( 2 * ${UNBOUND_TEST_START_TIMEOUT:-10} + 10 * ${UNBOUND_PROBE_TIMEOUT:-10} + 10 ))
+    echo $(( 2 * ${UNBOUND_TEST_START_TIMEOUT:-10} + 10 * ${UNBOUND_PROBE_TIMEOUT:-10} + 5 ))
 }
 
 # redirect_settled: with Unbound up, the redirect is as it should be: on, off
@@ -766,6 +767,17 @@ health_forget() {
 # health_probe: health_ask, once Unbound has forgotten all that.
 health_probe() { health_forget; health_ask; }
 
+# health_ask_network: in $network_answers, 1 when one of the network's own DNS
+# servers ($net_dns) answers when asked itself; 0 also when they are not to be
+# used at all. Each look asks them before it asks Unbound for the last time:
+# the other way round, a connection that comes back in between would look like
+# a network that lets lookups through to its own servers only.
+health_ask_network() {
+    network_answers=0
+    [ "$(opt NETWORK_FALLBACK)" = 1 ] || return 0
+    ! netdns_answers 5 || network_answers=1
+}
+
 # health_network: Android has a network that apps could use instead. Where
 # that cannot be told, it counts as yes. Its DNS servers are read with it
 # (netdns_read): health_report uses them if it comes right after
@@ -843,6 +855,7 @@ health_report() {
     else
         netdns_end
         rm -f "$RUN/bypass"
+        health_said=""
         message="$cause. DNS fails $until_when, as falling back to the network's DNS is off in Settings."
     fi
     if [ "$(cat "$RUN/health.error" 2>/dev/null)" != "$message" ]; then
@@ -860,8 +873,9 @@ _fall_back_to_network() {
         fallback_why_not="no DNS servers found for this network"
         return 0
     fi
-    # Asked themselves first: a switch, and back, empties Unbound's cache.
-    if ! netdns_answers 5; then
+    # Not when they did not answer themselves (health_ask_network): a switch,
+    # and back, empties Unbound's cache.
+    if [ "$network_answers" != 1 ]; then
         fallback_why_not="$NOBODY_ANSWERS"
         return 0
     fi
@@ -930,7 +944,6 @@ _health_tick_up() {
 # look, so that waits until nobody answers at UNBOUND_HEALTH_LOOKS (3) looks in a
 # row.
 _health_confirm() {
-    local network_answers
     # SERVFAIL can come from what Unbound remembers: forgotten first, though not
     # again and again while a few names go on failing.
     if [ "$health_failing" = 1 ] && [ "$uptime" -ge "$health_forget_next" ]; then
@@ -941,15 +954,18 @@ _health_confirm() {
     # No network at all: falling back would not help, and coming back would
     # wait for the next look.
     if stopping || ! health_network; then return 1; fi
-    network_answers=0
-    if [ "$(opt NETWORK_FALLBACK)" != 1 ] || netdns_answers 5; then network_answers=1; fi
+    health_ask_network
     stopping && return 1
     if health_probe; then unanswered_looks=0; return 1; fi
     # Asked again: that took a while.
     if stopping || ! health_network; then return 1; fi
-    [ "$network_answers" = 0 ] || return 0
+    # With falling back off nothing is held off, so there is nothing to wait for.
+    if [ "$network_answers" = 1 ] || [ "$(opt NETWORK_FALLBACK)" != 1 ]; then return 0; fi
+    # No server that Unbound can use is known: then lookups that fail tell a
+    # network that refuses them, as in a dead spot they get no answer.
+    if [ -z "$net_dns" ] && [ "$health_failing" = 1 ]; then return 0; fi
     unanswered_looks=$((unanswered_looks + 1))
-    [ "$unanswered_looks" != 1 ] || log "health: no DNS server answers, not the network's own either (a dead spot?)"
+    [ "$unanswered_looks" != 1 ] || log "health: no DNS server answers (a dead spot?)"
     [ "$unanswered_looks" -ge "${UNBOUND_HEALTH_LOOKS:-3}" ]
 }
 
@@ -990,6 +1006,8 @@ _health_tick_down() {
         uptime_now; health_next=$((uptime + health_wait))
         return 0
     fi
+    health_ask_network
+    stopping && return 0
     if _health_resolves_again; then
         stopping || health_over "Unbound resolves again; all DNS goes to it"
         return 0
@@ -1559,6 +1577,7 @@ _supervisor_start() {
     # look at the network, and the network it was last asked on ($health_key).
     health_next=$((uptime + ${UNBOUND_HEALTH:-60})); health_forget_next=0
     health_netlook_next=0; health_key_seen=""; health_said=""; test_start_said=""
+    network_answers=0
 }
 
 # _blocklist_held_back: a fallback cut short (the phone shut down meanwhile)

@@ -38,7 +38,7 @@ again() { everybody; printf ' /10.0.2.3,/10.0.2.4 ' > "$STUB_STATE/dns-servers";
 again
 echo none > "$STUB_STATE/probe"; counts 10 0 0
 wait_for 15 in_fallback && pass || fail "a network that swallows lookups: its own servers used"
-assert_eq "what was asked, in order" "ask network forget ask network switch forget ask" "$(seen | sed 's/ $//')"
+assert_eq "what was asked, in order" "ask network forget ask switch forget ask" "$(seen | sed 's/ $//')"
 jump_present && pass || fail "in the fallback, the redirect stays"
 
 # --- no reason to look ------------------------------------------------------------
@@ -79,7 +79,7 @@ wait_for 5 seen_is ask && pass || fail "counters zeroed meanwhile: counted from 
 # The connection comes back while the network is looked at: its servers
 # answer, and by then Unbound's do too. No lookup goes to the network's.
 again
-nobody; echo 3 > "$STUB_STATE/probe-network"; echo 3 > "$STUB_STATE/probe-next"; counts 10 0 0
+nobody; echo 1 > "$STUB_STATE/dead-spot-ends"; counts 10 0 0
 wait_for 10 seen_is "ask network forget ask" && pass || fail "back meanwhile: Unbound asked once more (seen: $(seen))"
 passes 2
 assert_eq "back meanwhile: that is all" "ask network forget ask " "$(seen)"
@@ -105,7 +105,7 @@ wait_for 10 eval '[ "$(seen_times ask)" -ge 2 ]' && pass || fail "a dead spot: l
 passes 3
 assert_eq "a dead spot: one look, nobody answers" "ask network forget ask " "$(seen)"
 quiet && pass || fail "a dead spot: nothing said or changed"
-logged "health: no DNS server answers, not the network's own either" && pass || fail "a dead spot: in the log, for whoever wonders"
+logged "health: no DNS server answers (a dead spot?)" && pass || fail "a dead spot: in the log, for whoever wonders"
 rm -f "$STUB_STATE/probe-counts"
 # lookups N: N more, all without an answer; then until the look at them is over.
 total=1000
@@ -126,6 +126,25 @@ passes 2; bypassed && pass || fail "held off while nobody answers"
 everybody
 wait_for 8 eval 'not_bypassed && jump_present' && pass || fail "the dead spot is over: the redirect is back at once"
 assert_eq "the dead spot is over: Unbound kept its cache" 0 "$(seen | grep -c 'switch\|empty')"
+
+# It ends just after Unbound was asked, and the network's servers would answer a
+# moment later. That is no network that lets lookups through to its own servers
+# only: Unbound is asked again before anything is made of it. So at the third
+# look (Unbound's second question there), and at one while it is held off.
+again
+nobody; lookups 10; lookups 10
+mark="$(calls_mark)"; echo 2 > "$STUB_STATE/dead-spot-ends"; counts 5000 0 0
+wait_for 10 eval '[ ! -e "$STUB_STATE/dead-spot-ends" ]' || fail "over at the end of the third look: looked at"
+passes 2
+wait_for 8 eval 'not_bypassed && jump_present' && pass || fail "over at the end of the third look: the redirect stays or is back"
+assert_eq "over at the end of the third look: not switched, the cache kept" 0 "$(seen | grep -c 'switch\|empty')"
+again
+nobody; lookups 10; lookups 10; lookups 10
+wait_for 10 bypassed || fail "over during a later look: held off before"
+mark="$(calls_mark)"; echo 1 > "$STUB_STATE/dead-spot-ends"; ctl redirect on >/dev/null
+wait_for 10 eval 'not_bypassed && jump_present' && pass || fail "over during a later look: the redirect is back"
+passes 2
+assert_eq "over during a later look: not switched, the cache kept" 0 "$(seen | grep -c 'switch\|empty')"
 
 # Its servers answer, but not Unbound's questions: held off for good, and no
 # reason to look at it again and again.
@@ -153,6 +172,27 @@ counts 10 10; wait_for 10 eval '[ "$(seen_times network)" -ge 1 ]' || fail "SERV
 passes 2
 quiet && pass || fail "SERVFAIL in a dead spot: nothing said or changed at first"
 
+# --- a network whose servers nobody knows ----------------------------------------------
+# Android names none that Unbound can ask (link-local ones, say), so they cannot
+# tell a dead spot from a network that lets no lookups out. That lookups fail
+# does: in a dead spot they get no answer. Held off at the first look then.
+again
+nobody; printf ' /fe80::1%%wlan0 ' > "$STUB_STATE/dns-servers"; counts 10 10
+wait_for 10 bypassed && pass || fail "no servers known, lookups refused: held off at the first look"
+logged "health: no DNS servers found for this network; redirect held off" && pass || fail "no servers known: logged"
+# No answers: it may be a dead spot, so not before the third look.
+again
+nobody; printf ' /fe80::1%%wlan0 ' > "$STUB_STATE/dns-servers"
+for look in 1 2; do
+    asked="$(seen_times ask)"; counts "${look}0" 0 0
+    wait_for 10 eval '[ "$(seen_times ask)" -ge $((asked + 2)) ]' || fail "no servers known, no answers: look $look"
+    passes 1
+done
+quiet && pass || fail "no servers known, no answers at two looks: nothing said or changed"
+counts 30 0 0
+wait_for 10 bypassed && pass || fail "no servers known, no answers at three looks in a row: held off"
+assert_eq "no servers known: nobody but Unbound is asked" 0 "$(seen_times network)"
+
 # --- falling back is off --------------------------------------------------------------
 # Then the network's servers are never asked, not even whether they answer; that
 # lookups fail is said at the first look.
@@ -162,6 +202,17 @@ nobody; counts 10 0 0
 wait_for 10 eval 'ctl status | grep -q "DNS fails until it can again"' && pass || fail "falling back off: said at once"
 ! bypassed && jump_present && pass || fail "falling back off: the redirect stays"
 assert_eq "falling back off: the network's servers are not asked" 0 "$(seen_times network)"
+ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
+
+# Turned off while the redirect is held off in a dead spot: it is back, and
+# nobody asks the network's servers any more, not even whether that is over.
+again
+nobody; lookups 10; lookups 10; lookups 10
+wait_for 10 bypassed || fail "turned off in a dead spot: held off before"
+ctl settings-apply NETWORK_FALLBACK=0 >/dev/null
+wait_for 10 eval '! bypassed && jump_present' && pass || fail "turned off in a dead spot: the redirect is back"
+mark="$(calls_mark)"; passes 4
+assert_eq "turned off in a dead spot: the network's servers are not asked" 0 "$(seen_times network)"
 ctl settings-apply NETWORK_FALLBACK=1 >/dev/null
 
 done_testing
