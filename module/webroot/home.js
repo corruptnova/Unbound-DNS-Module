@@ -41,7 +41,7 @@
     if (status.custom_refused)
       found.push(['warn', `Your custom.conf is not used: it sets ${status.custom_refused.split(' ').join(', ')}, which the module keeps to hold Unbound chrooted, unprivileged and on this phone only. Remove those lines in Settings → Advanced.`]);
     if (status.localnet_off)
-      found.push(['warn', 'Android crashed and restarted while Unbound was allowed onto your local network. In case that was the cause, it no longer is: a DNS server or a blocklist at home cannot be reached until you allow it again.',
+      found.push(['warn', 'Android crashed and restarted while Unbound was allowed onto your local network. In case that was why, this is switched off now: a DNS server or a blocklist at home cannot be reached until you allow it again.',
         ['Allow again', () => ctl('localnet-allow'), 'Allowed again']]);
     if (status.blocklist_error) found.push(['bad', status.blocklist_error]);
     if (status.blocked > 500000)
