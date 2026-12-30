@@ -15,6 +15,9 @@ printf 'id=unbound-dns\nversion=v1.26.2-r1\ndescription=%s\nupdateJson=https://e
 export STUB_STATE="$TMP/state"
 export UNBOUND_MODDIR="$MOD" UNBOUND_DATA="$TMP/data" UNBOUND_APPDATA="$TMP/appdata" UNBOUND_USERDATA="$TMP/userdata" UNBOUND_USERDE="$TMP/userde"
 export UNBOUND_NO_BUSYBOX_REEXEC=1 UNBOUND_POLL=1 UNBOUND_START_TIMEOUT=5 UNBOUND_APPLY_TIMEOUT=10
+# Where nobody answers, the redirect is held off at the first look, not the
+# third (test_ctl_silence.sh has that).
+export UNBOUND_HEALTH_LOOKS=1
 export UNBOUND_IF_INET6="$TMP/if_inet6" UNBOUND_CA_BUNDLE="$TMP/ca.pem"
 export UNBOUND_FIB_TRIE="$TMP/fib_trie"
 export UNBOUND_IP=false                 # never this machine's own routing rules
@@ -233,12 +236,13 @@ stub_counts() { echo "$1" > "$STUB_STATE/ub.queries"; echo "$2" > "$STUB_STATE/u
 # test_ub: the test Unbound (port 5336, no control or blocklist) runs.
 test_ub() { pgrep -f "unbound -d -c $DATA/test\\.conf" >/dev/null; }
 
-# The health check (UNBOUND_HEALTH=1). counts MISS SERVFAIL sets Unbound's
-# (cumulative) counts of lookups that needed the network and of SERVFAIL
-# answers, both at once; the probe's answer is in $STUB_STATE/probe ("none":
-# no answer).
+# The health check (UNBOUND_HEALTH=1). counts MISS SERVFAIL [REPLIES [RECORDS
+# [EXPIRED]]] sets Unbound's (cumulative) counts, all at once: lookups that
+# needed the network, SERVFAIL answers, those lookups that got a reply of any
+# kind (default: all), new records in the cache, and answers from expired ones
+# (0). The probe's answer is in $STUB_STATE/probe ("none": no answer).
 counts() {
-    printf '%s %s\n' "$1" "$2" > "$STUB_STATE/ub.health.new"
+    printf '%s %s %s %s %s\n' "$1" "$2" "${3:-$1}" "${4:-0}" "${5:-0}" > "$STUB_STATE/ub.health.new"
     mv -f "$STUB_STATE/ub.health.new" "$STUB_STATE/ub.health"
 }
 probes() { grep -c '^dropexec probe ' "$STUB_STATE/calls.log"; }

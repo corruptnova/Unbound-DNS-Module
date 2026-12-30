@@ -1128,9 +1128,10 @@ netdns_lookups() {
     for n in 1 2 3 4 5 6; do sh_dev "ping -c 1 -W 1 n$RANDOM$n.example.com >/dev/null 2>&1; true"; done
     in_netdns
 }
-# How long until Unbound's trouble is noticed at the latest: a look that finds
-# nothing wrong is good for 5 minutes (health_quiet_until in daemon.sh), and
-# one may have come just before.
+# How long until Unbound's trouble is noticed at the latest: the supervisor
+# looks once a minute, and the first look may come too soon to see it. Where
+# nobody answers at all, it takes three looks in a row (_health_confirm in
+# daemon.sh).
 noticed=420
 wait_until $noticed "network DNS fallback: switched" netdns_lookups
 redirect_active && ok "network DNS fallback: the redirect stays" || bad "network DNS fallback: redirect removed"
@@ -1152,6 +1153,39 @@ wait_until 60 "back to normal once Unbound resolves again" status_has '"network_
 status_has '"health_error":""' && ok "nothing reported afterwards" || bad "still reported: $(ctl status)"
 wait_until 10 "module list says running again" desc_has "[Running · "
 
+say "the same on a network that swallows lookups without a word"
+# swallow_answers -I|-D: what other DNS servers send is dropped on the way in, so
+# that nothing fails and no answer comes. (Dropped on the way out, as above,
+# sends fail at once, and the lookups with them.) The redirect's own answers
+# come from port 53 too, but through lo.
+swallow_answers() {
+    for tables in iptables ip6tables; do
+        for protocol in udp tcp; do
+            sh_dev "$tables -w $1 INPUT ! -i lo -p $protocol --sport 53 -j DROP" >/dev/null 2>&1
+        done
+    done
+    for server in $nd_servers; do
+        case "$server" in *:*) tables=ip6tables ;; *) tables=iptables ;; esac
+        for protocol in udp tcp; do
+            sh_dev "$tables -w $1 INPUT ! -i lo -p $protocol -s $server --sport 53 -j ACCEPT" >/dev/null 2>&1
+        done
+    done
+}
+# All at once: each waits for its answer in vain.
+swallowed_lookups() {
+    sh_dev 'for n in 1 2 3 4 5 6; do ping -c 1 -W 1 q$RANDOM$n.example.com >/dev/null 2>&1 & done; wait'
+    in_netdns
+}
+swallow_answers -I
+# Without a look at lookups that get no answer, this took over 10 minutes.
+wait_until 240 "answers swallowed: switched to the network's DNS" swallowed_lookups
+redirect_active && status_has '"bypassed":false' && ok "answers swallowed: the redirect stays" \
+    || bad "answers swallowed: $(ctl status)"
+wait_until 30 "answers swallowed: names resolve through the network's DNS" resolves www.ietf.org
+swallow_answers -D
+ctl redirect on >/dev/null
+wait_until 60 "answers no longer swallowed: back to normal" status_has '"network_dns":""'
+
 say "Unbound unable to resolve, and the network's DNS does not answer it either (held off)"
 cut_unbound -I
 held_off() { status_has '"bypassed":true'; }
@@ -1167,10 +1201,12 @@ ctl status | has '"health_error":"Unbound cannot resolve' && ok "status says why
 wait_until 10 "module list says Unbound cannot resolve" desc_has "[⚠ Not blocking · Unbound cannot resolve on this network, so apps use the network's DNS] "
 wait_until 30 "apps resolve through the network's DNS meanwhile" resolves www.debian.org
 cut_unbound -D
-# Right after the cut, Unbound takes about 2 s to resolve the probe (it
-# fetches the root's servers and keys again), and drops that reply
-# (discard-timeout): the probe asks again, as a DNS client does.
-wait_until 180 "redirect back once Unbound resolves again" redirect_active
+# Not at the next look, which may be minutes away: every 30 s the supervisor
+# asks the network's servers whether that is over. Right after the cut, Unbound
+# takes about 2 s to resolve the probe (it fetches the root's servers and keys
+# again), and drops that reply (discard-timeout): the probe asks again, as a
+# DNS client does.
+wait_until 90 "redirect back once Unbound resolves again" redirect_active
 status_has '"health_error":""' && ok "nothing reported once it resolves" || bad "still reported: $(ctl status)"
 wait_until 30 "resolves through Unbound again" resolves www.kernel.org
 
@@ -1268,7 +1304,7 @@ say "held off right after a restart, and Unbound itself once the cut is lifted"
 cut_unbound -I
 wait_until $noticed "redirect held off (just after a restart)" failing_lookups
 cut_unbound -D
-wait_until 180 "redirect back (just after a restart)" redirect_active
+wait_until 90 "redirect back (just after a restart)" redirect_active
 status_has '"health_error":""' && status_has '"network_dns":""' \
     && ok "Unbound itself resolves again, not the network's DNS" \
     || bad "after a restart, not back to Unbound itself: $(ctl status)"

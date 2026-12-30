@@ -5,11 +5,16 @@
 # in $STUB_STATE/probe (default 3, NXDOMAIN); "none" there: no answer. On
 # port 5336 (the test Unbound) only while the fake test Unbound runs; on
 # 5335 while it forwards to the network's servers (ub.forward "+i ..."), with
-# the code in $STUB_STATE/probe-network (default 3). $STUB_STATE/probe-delay:
-# seconds each probe takes. With $STUB_STATE/name-cut, the network cuts what
-# names its server: an Unbound asking its own servers answers only while it
-# hides the name (ub.nosni, see the fake unbound); with name-cut-main, the
-# main one does not even then. "prove" prints $STUB_STATE/prove.NAME (NAME, the
+# the code in $STUB_STATE/probe-network (default 3), as do the network's
+# servers when they are asked themselves (addresses after the seconds; a file
+# $STUB_STATE/probe-next then becomes $STUB_STATE/probe: Unbound's own servers
+# answer from now on). $STUB_STATE/probe-delay: seconds each probe takes. With
+# $STUB_STATE/probe-counts, a question Unbound does not answer counts as ten
+# lookups without a reply, as it does with the real one (ub.health). With
+# $STUB_STATE/name-cut, the network cuts what names its server: an Unbound
+# asking its own servers answers only while it hides the name (ub.nosni, see
+# the fake unbound); with name-cut-main, the main one does not even then.
+# "prove" prints $STUB_STATE/prove.NAME (NAME, the
 # 5th word after "prove") if that file exists, else "3 0"; with
 # $STUB_STATE/prove-dies, Unbound exits meanwhile and there is no answer
 # (once). "local" prints the address in $STUB_STATE/home/HOST; without that
@@ -36,6 +41,9 @@ case "$mode" in
             tp="$(cat "$STUB_STATE/unbound-test.pid" 2>/dev/null)"
             [ ! -f "$STUB_STATE/name-cut" ] || { [ -f "$STUB_STATE/ub-test.nosni" ] && r=3 || r=none; }
             [ -n "$tp" ] && kill -0 "$tp" 2>/dev/null || r=none
+        elif [ -n "${7:-}" ]; then
+            r="$(cat "$STUB_STATE/probe-network" 2>/dev/null || echo 3)"
+            [ ! -f "$STUB_STATE/probe-next" ] || mv -f "$STUB_STATE/probe-next" "$STUB_STATE/probe"
         else
             case "$(cat "$STUB_STATE/ub.forward" 2>/dev/null)" in
                 "+i "*) r="$(cat "$STUB_STATE/probe-network" 2>/dev/null || echo 3)" ;;
@@ -43,7 +51,13 @@ case "$mode" in
                         && [ ! -f "$STUB_STATE/name-cut-main" ] && r=3 || r=none; } ;;
             esac
         fi
-        [ "$r" = none ] && { echo "dropexec: no answer" >&2; exit 125; }
+        if [ "$r" = none ]; then
+            if [ -f "$STUB_STATE/probe-counts" ] && [ "$4" = 5335 ]; then
+                read -r misses rest < "$STUB_STATE/ub.health"
+                echo "$((misses + 10)) $rest" > "$STUB_STATE/ub.health.new" && mv -f "$STUB_STATE/ub.health.new" "$STUB_STATE/ub.health"
+            fi
+            echo "dropexec: no answer" >&2; exit 125
+        fi
         echo "$r" ;;
     prove)
         if [ -f "$STUB_STATE/prove-dies" ]; then

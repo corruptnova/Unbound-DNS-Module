@@ -3,8 +3,9 @@
 # Counters live in $STUB_STATE/ub.queries, ub.hits, ub.miss (cache misses)
 # and ub.servfail; like the real one, "stats" and a reload zero them (a
 # restart does too, see the fake unbound).
-# A test can set the last two at once in ub.health ("MISS SERVFAIL"), so the
-# supervisor never reads one new and one old.
+# A test can set the last two at once in ub.health ("MISS SERVFAIL REPLIES
+# RECORDS EXPIRED", see counts in ctl_lib.sh), so the supervisor never reads
+# one new and one old. RECORDS, new records in the cache, are never zeroed.
 # The cache holds $STUB_STATE/ub.cached answers until a plain "reload".
 # Like the real one, a reload answers "ok" before Unbound reads its
 # configuration; one it cannot load (see the fake unbound) then ends it, as
@@ -85,21 +86,23 @@ h="$(cat "$STUB_STATE/ub.hits" 2>/dev/null || echo 0)"
 c="$(cat "$STUB_STATE/ub.cached" 2>/dev/null || echo 0)"
 m="$(cat "$STUB_STATE/ub.miss" 2>/dev/null || echo 0)"
 f="$(cat "$STUB_STATE/ub.servfail" 2>/dev/null || echo 0)"
-[ -f "$STUB_STATE/ub.health" ] && read -r m f < "$STUB_STATE/ub.health"
+r="$m"; records=0; e=0
+[ -f "$STUB_STATE/ub.health" ] && read -r m f r records e < "$STUB_STATE/ub.health"
 zero() {
     for k in queries hits miss servfail; do echo 0 > "$STUB_STATE/ub.$k"; done
     if [ -f "$STUB_STATE/ub.health" ]; then
-        echo '0 0' > "$STUB_STATE/ub.health.new" && mv -f "$STUB_STATE/ub.health.new" "$STUB_STATE/ub.health"
+        echo "0 0 0 $records 0" > "$STUB_STATE/ub.health.new" && mv -f "$STUB_STATE/ub.health.new" "$STUB_STATE/ub.health"
     fi
 }
 counters() {
     printf 'total.num.queries=%s\ntotal.num.cachehits=%s\ntotal.num.cachemiss=%s\n' "$q" "$h" "$m"
-    printf 'total.num.expired=0\ntotal.requestlist.exceeded=0\ntime.up=12.5\n'
+    printf 'total.num.expired=%s\ntotal.num.recursivereplies=%s\n' "$e" "$r"
+    printf 'total.requestlist.exceeded=0\ntime.up=12.5\n'
     printf 'num.answer.rcode.NOERROR=%s\nnum.answer.rcode.SERVFAIL=%s\n' "$((q - f))" "$f"
 }
 # Like Unbound: an empty cache still takes 64 KiB per part, plus 1 KiB per answer.
 cache() { printf 'mem.cache.rrset=%s\nmem.cache.message=%s\nmsg.cache.count=%s\nrrset.cache.count=%s\n' \
-    $((66104 + c * 512)) $((66104 + c * 512)) "$c" "$((c * 2))"; }
+    $((66104 + c * 512)) $((66104 + c * 512)) "$c" "$((c * 2 + records))"; }
 case "$1" in
     status) up ;;
     stop) up && kill "$pid" ;;

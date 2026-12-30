@@ -60,6 +60,7 @@ const env = {
   UNBOUND_POLL: '1',
   UNBOUND_HEALTH: '1',
   UNBOUND_HEALTH_RETRY: '1',
+  UNBOUND_HEALTH_LOOKS: '1',      // held off at the first look, as in ctl_lib.sh
   UNBOUND_IF_INET6: path.join(tmp, 'if_inet6'),
   UNBOUND_APPLY_TIMEOUT: '10',
   UNBOUND_CA_BUNDLE: path.join(tmp, 'ca.pem'),

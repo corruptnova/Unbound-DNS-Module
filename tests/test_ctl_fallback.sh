@@ -176,13 +176,13 @@ wait_for 5 test_ub || fail "fallback: a check under way"
 ctl stop >/dev/null
 wait_for 10 eval '! test_ub' && pass || fail "fallback: no test Unbound left after a stop"
 
-# Entering it reads dumpsys once, not twice in a row.
+# Entering it reads dumpsys once after Unbound was last asked, not twice in a row.
 health_daemon
 mark="$(calls_mark)"
 echo none > "$STUB_STATE/probe"; counts 10 10
 wait_for 10 in_fallback || fail "into the fallback (dumpsys)"
 assert_eq "fallback: dumpsys read once on entry" 1 \
-    "$(calls_after "$mark" | awk '/^unbound-control forward_add/ { exit } /^dropexec probe/ { n = 0; next } /^dumpsys connectivity/ { n++ } END { print n + 0 }')"
+    "$(calls_after "$mark" | awk '/^unbound-control forward_add/ { exit } /^dropexec probe .* 5335 / { n = 0; next } /^dumpsys connectivity/ { n++ } END { print n + 0 }')"
 # Diagnostics show what the test Unbound wrote at the last check. The
 # supervisor is stopped first: its next check starts a test Unbound, which
 # empties that log.

@@ -13,8 +13,10 @@ works; this file is about where things stand.
   items 72 to 75 (PR #55) and 76 to 80 (PR #56). Nobody has said yet how it runs
   on a phone; the owner was still on an earlier build that day.
 - **On the working branch, not released:** item 84, DNS servers at home on
-  Android 17 again. The owner gets a test zip first, and says when there is to
-  be a PR and a release.
+  Android 17 again; item 85, lookups back within seconds after a dead spot; and
+  item 86, networks that swallow DNS noticed within some two minutes. The owner
+  has a test zip with 84 alone since 2026-12-30 (`afb4fcb`), and says when there
+  is to be a PR and a release.
 - **PR #58** (Dependabot's first, new versions of the pinned Actions) passed CI
   and was looked through; it is the owner's to merge.
 - **r7 is pulled** (2026-12-30): the owner made it a pre-release with a
@@ -830,12 +832,12 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     Android (if it does not, a note says so). Released in r8.
 82. **Tests that failed for reasons of their own** (2026-12-30, on the way to
     r8). The emulator test waited 3 to 4 minutes for the health check to see
-    that Unbound was cut off; a look just before that finds nothing wrong keeps
-    it quiet for 5 (`health_quiet_until`), so it waits 7 now. The WebUI test of
+    that Unbound was cut off; a look just before that found nothing wrong kept
+    it quiet for 5 (until 86), so it waits 7 now. The WebUI test of
     the blocklists went on before a switch's own message had come, and that
     message then covered the one it was looking for. On Android 14 one lookup
-    over DNS-over-TLS, just after the fallback, failed once; not explained,
-    and `smoke.sh` prints what Unbound knew if it happens again.
+    over DNS-over-TLS, just after the fallback, failed twice in some 70 runs:
+    that was a fault of the module's settings, see 85.
 83. **Dependabot** (`.github/dependabot.yml`; the owner's idea): one pull
     request a month for the pinned GitHub Actions, which nothing kept up to
     date. Not for the libraries: it cannot read `versions.env` nor check
@@ -878,6 +880,82 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
       permission (needs the root manager's mounts and a reboot, and a second
       line for INTERNET); Unbound as a user below 1152, whose block Android
       always has; sockets that belong to root, whom the filter lets through.
+85. **Lookups that went on failing after a dead spot** (2026-12-30; found
+    through the emulator's check in 82; in every release so far). Unbound gave up
+    on servers that did not answer meanwhile, for up to 15 minutes. Two lines in
+    `unbound.conf`; see "Servers that do not answer" in `docs/DEVELOPMENT.md`.
+    - Measured with the real Unbound 1.26.3 in network namespaces, with apps that
+      ask as Android does. Unbound alone, seconds until names resolved after the
+      network was back:
+      - A DNS server at home (one or two in `custom.conf`): 22 to 44 s after a
+        gap of one minute; none within 5 minutes after 2 minutes or more. Now 1
+        to 11 s.
+      - Recursive: sites that apps kept asking for, none within 5 minutes after
+        gaps of 4 minutes or more (with two servers a site, 3); others at once.
+        Now mostly at once, 12 s at most.
+      - DNS-over-TLS, the emulator's sequence (cut off for 140 s, the network's
+        DNS, back): 1 to 32 s, one run 42 s as in both failures on the emulator.
+        Now 0.5 to 1 s. In the stored logs of 66 emulator runs: 10.6 s in the
+        middle, 42 s at most. Where only one of IPv4 and IPv6 is dead: over a
+        minute in three of four runs, now 6 s at most.
+    - With a copy of the module's own check, which makes Unbound forget all that,
+      and the fallback off, on a busy phone: DNS-over-TLS up to 58 s, now 10; a
+      server at home up to 48 s, now 9; Recursive up to 137 s, and one site not
+      within 5 minutes, as most others worked, now 11 s. On a quiet one, with
+      some four names a minute: a server at home up to 48 s, now 11; Recursive up
+      to 46 s, now 3.
+    - Shorter gaps (20 to 146 s, DNS-over-TLS) take as long as before, about 3 s
+      on average.
+    - Tried and left: 5 or 8 s (no faster, and nothing resolves with round trips
+      of 2 or 3 s; 12 s is as good there as no limit); the limit without
+      `infra-keep-probing` (12 s: nothing within a minute after a gap of 60 s;
+      5 s: after one of 20 s); closing the stuck connections from outside, as
+      `ss -K` does (as good over DNS-over-TLS, but not where one of IPv4 and IPv6
+      is dead).
+    - What it costs: a site whose servers are all gone. With r8's settings, after
+      some minutes 27 to 81 % of the lookups for one failed at once and the rest
+      hung until the app gave up (some 20 s); now 92 to 100 % hang. Other sites
+      are answered all the same. In a dead spot Unbound asks more: with Recursive
+      and four apps that ask once a minute 130 packets a minute, not 24; a server
+      at home, or apps that ask every five minutes, much the same as before.
+    - Unbound could give a new question a connection of its own there. Nobody has
+      told its authors; that is the owner's to decide.
+86. **Networks that swallow DNS, told from dead spots** (2026-12-30; found while
+    measuring 85). The health check looked at lookups that failed. Where packets
+    to foreign DNS servers vanish, Unbound says nothing for minutes, so with
+    Recursive, the default, r8 takes over 10 minutes to fall back to the
+    network's servers, and with 85 alone, which never gives up, it hardly ever
+    would. A dead spot of over two minutes on the other hand counted as such a
+    network: Unbound was switched to servers that did not answer either, which
+    empties its cache, and the redirect was held off until the next look, so
+    lookups went unblocked just as the connection came back. See "A network that
+    swallows DNS, a slow one, and a dead spot" in `docs/DEVELOPMENT.md`.
+    - Seen with the module's own supervisor around the real Unbound 1.26.3 in
+      network namespaces, one run each:
+      - Foreign DNS swallowed: the network's servers used after 59 to 104 s (5
+        runs: Recursive, DNS-over-TLS, a server at home). r8: 113 s (at home),
+        119 s (DNS-over-TLS), 606 s (Recursive).
+      - Foreign DNS refused: after 63 and 120 s.
+      - Dead spots of 100 and 240 s: nothing done, names resolve 1 to 2 s after
+        them on a busy phone, 11 s on a quiet one. r8 after 240 s: with
+        Recursive nothing resolved for the minute it was watched; the others held
+        off after 131 and 134 s, emptied the cache on the way, and blocked again
+        12 and 15 s after the end.
+      - Dead spots of 7 minutes: held off after 245 to 265 s, names resolve 1 to
+        5 s after the end, blocking again after 5 to 31 s.
+      - Slow networks (a round trip of 0.8, 1 or 1.5 s) for 7 minutes: all 1383
+        lookups answered, nothing done. Neither where apps asked for nothing but
+        sites whose servers are gone.
+    - Why one in five, and why records count: from runs of Unbound alone, each
+      looked at from all 60 moments the look can come at. Over DNS-over-TLS the
+      silence was found after 67 to 89 s in the middle, 118 s at the latest;
+      none of 30 runs on slow networks (round trips of 0.3 to 3 s) was
+      suspected. Without the records it was wrong there up to every time; with
+      SERVFAIL taken for an answer it often saw no silence.
+    - On the way: when a check's result ("this network blocks encrypted DNS")
+      came in the same pass as other DNS servers, the module looked at the
+      network again for 20 s before it said so. The Android 14 emulator hit that
+      once. The result comes first now.
 
 ## What is left
 
@@ -1056,7 +1134,8 @@ as new:
   30 s.
 - A Wi-Fi name containing ` lp{` could set its own network's servers (no
   gain for an attacker: whoever runs the network already picks them).
-- `dumpsys` runs every 30 s while Unbound cannot resolve, and, with local
+- `dumpsys` runs every 30 s while Unbound cannot resolve (and in a dead spot,
+  held off, a question to the network's DNS servers with it), and, with local
   names on (the default), at every maintenance pass (5 min) and twice
   after each change of the phone's addresses.
 - Local names leave a VPN alone only when Android lists `VPN` among the

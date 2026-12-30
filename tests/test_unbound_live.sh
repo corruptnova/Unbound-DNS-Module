@@ -444,7 +444,20 @@ EOT
     # any more: with its own limits, lookups go on failing long after that.
     to_server $((PORT + 3)) tls.example; restart_ub
     assert_eq "live: the server answers" 192.0.2.80 "$(q +short up.tls.example A)"
+    # six NAME: six lookups at once, a second each, and what the supervisor's
+    # look makes of them (health_suspect): "fine", "silence" or "failing".
+    six() {
+        ub_counters && health_mark
+        for n in 1 2 3 4 5 6; do dig +time=1 +tries=1 @127.0.0.1 -p "$PORT" "$1$n.tls.example" A >/dev/null 2>&1 & asked="${asked:-} $!"; done
+        # shellcheck disable=SC2086  # one pid per word
+        wait $asked; asked=""
+        if ! health_suspect; then echo fine
+        elif [ "${health_failing:-0}" = 1 ]; then echo failing
+        else echo silence; fi
+    }
+    assert_eq "live: lookups answered: nothing to look into" fine "$(six fine)"
     kill -STOP "$TLSU"
+    assert_eq "live: lookups without an answer: noticed before any of them fails" silence "$(six silent)"
     tries=0; wait_ms=0
     until [ "${wait_ms:-0}" -ge 12000 ] || [ "$tries" -gt 60 ]; do
         dig +time=1 +tries=1 @127.0.0.1 -p "$PORT" "down$tries.tls.example" A >/dev/null 2>&1
@@ -458,6 +471,7 @@ EOT
         sleep 1; tries=$((tries + 1))
     done
     [ "$tries" -lt 20 ] && pass || fail "live: the server is back, and Unbound does not ask it: $(ubctl dump_infra)"
+    assert_eq "live: the server is back: nothing to look into any more" fine "$(six over)"
 
     # A network that cuts connections by the server's name (snicut.py), and
     # the name hidden there (hidename.sh): the same server, behind the filter.

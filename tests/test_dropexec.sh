@@ -152,6 +152,12 @@ for n in '' 'bad name' 'a..com' '.com' "$(printf '%064d' 0).com" 'a.com/x' 'a.co
     "$DROPEXEC" probe 9999 9999 - 53 "$n" 1 >/dev/null 2>&1
     assert_eq "probe refuses the name '$n'" 126 "$?"
 done
+for a in example.com '' '127.0.0.1 ' '1.2.3.4:53'; do
+    "$DROPEXEC" probe 9999 9999 - 53 example.com 1 "$a" >/dev/null 2>&1
+    assert_eq "probe refuses the address '$a'" 126 "$?"
+done
+"$DROPEXEC" probe 9999 9999 - 53 example.com 1 127.0.0.1 127.0.0.2 127.0.0.3 127.0.0.4 127.0.0.5 >/dev/null 2>&1
+assert_eq "probe refuses more than four addresses" 126 "$?"
 assert_fails "prove refuses uid 0" "$DROPEXEC" prove 0 9999 - 53 example.com 1
 assert_fails "prove refuses port 0" "$DROPEXEC" prove 9999 9999 - 0 example.com 1
 assert_fails "prove refuses 0 seconds" "$DROPEXEC" prove 9999 9999 - 53 example.com 0
@@ -172,18 +178,23 @@ if command -v python3 >/dev/null 2>&1; then
     # answers only when the same question comes again, as Unbound does after
     # a slow lookup: it drops the reply to a question that took it over
     # discard-timeout (1.9 s) and answers the next one from its cache.
+    # "late" answers after half a second. On 127.0.0.1, or $RESPONDER_ADDRESS.
     cat > "$TMP/responder.py" <<'EOF'
-import socket, sys
+import os, socket, sys, time
 port, mode, ready = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 # The answer's code and AD bit (default NXDOMAIN, no AD); where to write the
 # question's type, AD and RD bits as it arrived (default nowhere).
 rc = int(sys.argv[4]) if len(sys.argv) > 4 else 3
 ad = int(sys.argv[5]) if len(sys.argv) > 5 else 0
 seen = sys.argv[6] if len(sys.argv) > 6 else ''
-s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-s.bind(('127.0.0.1', port))
+address = os.environ.get('RESPONDER_ADDRESS', '127.0.0.1')
+v6 = ':' in address
+s = socket.socket(socket.AF_INET6 if v6 else socket.AF_INET, socket.SOCK_DGRAM)
+s.bind((address, port))
 open(ready, 'w').close()
 q, peer = s.recvfrom(512)
+if mode == 'late':
+    time.sleep(0.5)
 if mode == 'silent':
     while True:
         s.recvfrom(512)
@@ -193,7 +204,7 @@ if mode == 'repeat':
         if again == q:
             break
 uid = None
-for line in open('/proc/net/udp').read().splitlines()[1:]:
+for line in open('/proc/net/udp6' if v6 else '/proc/net/udp').read().splitlines()[1:]:
     f = line.split()
     if int(f[1].split(':')[1], 16) == peer[1]:
         uid = int(f[7])
@@ -232,6 +243,46 @@ EOF
     assert_eq "probe: no answer within the time" 125 "$?"
     [ $(( $(date +%s) - _t0 )) -le 4 ] && pass || fail "probe waited longer than asked"
     kill "$responder_pid" 2>/dev/null; wait "$responder_pid" 2>/dev/null
+    # probe with addresses: these servers are asked, all at once, not 127.0.0.1.
+    # at ADDRESS MODE [CODE]: a responder there, one more to end with "gone".
+    others=""
+    at() {
+        RESPONDER_ADDRESS="$1" responder "$2" "${3:-3}"
+        others="$others $responder_pid"
+    }
+    gone() { kill $others 2>/dev/null; wait $others 2>/dev/null; others=""; }
+    ask() { "$DROPEXEC" probe 9999 9999 3003 "$PORT" www.example.com "$@" 2>/dev/null || echo "none $?"; }
+    at 127.0.0.1 answer 5; at 127.0.0.2 answer 3
+    assert_eq "probe: asks the server given, as the user" 3 "$(ask 5 127.0.0.2)"
+    gone
+    at 127.0.0.2 silent; at 127.0.0.3 answer 0
+    _t0="$(date +%s)"
+    assert_eq "probe: one server silent, the other answers" 0 "$(ask 5 127.0.0.2 127.0.0.3)"
+    [ $(( $(date +%s) - _t0 )) -le 2 ] && pass || fail "probe: waited for the silent server"
+    gone
+    at 127.0.0.3 late 3
+    assert_eq "probe: nothing listens at one server, the other answers" 3 "$(ask 5 127.0.0.2 127.0.0.3)"
+    gone
+    # Refused (5) or failed (2) by one server: another may know better.
+    at 127.0.0.2 answer 5; at 127.0.0.3 late 3
+    assert_eq "probe: refused by one server, answered by the other" 3 "$(ask 5 127.0.0.2 127.0.0.3)"
+    gone
+    at 127.0.0.2 answer 5; at 127.0.0.3 silent
+    assert_eq "probe: refused by one server, the other silent" 5 "$(ask 2 127.0.0.2 127.0.0.3)"
+    gone
+    at 127.0.0.2 answer 2
+    _t0="$(date +%s)"
+    assert_eq "probe: its only server fails: said at once" 2 "$(ask 5 127.0.0.2)"
+    [ $(( $(date +%s) - _t0 )) -le 2 ] && pass || fail "probe: waited although every server had answered"
+    gone
+    assert_eq "probe: nothing listens at any of them" "none 125" "$(ask 5 127.0.0.2 127.0.0.3)"
+    if [ -e /proc/net/udp6 ] && grep -q '^0\{31\}1 ' /proc/net/if_inet6 2>/dev/null; then
+        at ::1 answer 3
+        assert_eq "probe: a server with an IPv6 address" 3 "$(ask 5 ::1)"
+        gone
+    else
+        echo "note: no IPv6 here; probe is not checked with an IPv6 address"
+    fi
     # prove: SOA with the AD bit set; prints "RCODE AD".
     rm -f "$TMP/seen"
     responder answer 3 1 "$TMP/seen"

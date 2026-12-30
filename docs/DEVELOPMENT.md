@@ -576,17 +576,67 @@ the switch off, for `private-address` lines in `custom.conf`), empties the
 cache.
 
 **Health check and network DNS fallback.** While the redirect is on, the
-supervisor reads Unbound's counters every minute. When most lookups fail,
-it asks Unbound for a random `.com` name it cannot have cached
-(`dropexec probe`). If Unbound cannot answer and Android has a network,
-Unbound is switched to the network's own DNS servers (`unbound-control
-forward_add`, DNSSEC failures let through) and keeps blocking. A second,
-short-lived "test" Unbound on port 5336 checks from time to time whether
-the main one could resolve on its own again. If the network's servers fail
-too, the redirect is held off, so apps use the network's DNS without
+supervisor reads Unbound's counters every minute. When most lookups fail, or
+hardly any gets an answer (`health_suspect`), it asks Unbound for a random
+`.com` name it cannot have cached (`dropexec probe`). If Unbound cannot answer
+and Android has a network, Unbound is switched to the network's own DNS servers
+(`unbound-control forward_add`, DNSSEC failures let through) and keeps blocking.
+A second, short-lived "test" Unbound on port 5336 checks from time to time
+whether the main one could resolve on its own again. If the network's servers
+fail too, the redirect is held off, so apps use the network's DNS without
 blocking. With the fallback setting off, DNS fails on such a network until
 Unbound can resolve. The reason shown (`health_why`) depends on the
 resolver: with DNS-over-TLS it says the network may block encrypted DNS.
+
+**A network that swallows DNS, a slow one, and a dead spot.** Where a network
+drops foreign DNS without a word, lookups do not fail, they get no answer:
+Unbound goes on asking for minutes. So `health_suspect` also compares the
+lookups with the replies to them (`total.num.recursivereplies`, less the
+SERVFAILs, which are counted there too): one in five or less is trouble. On a
+slow network few replies are counted as well, because Unbound does not send one
+that took it longer than `discard-timeout` (1.9 s); the app asks again and gets
+it from the cache. But the records arrive, and `rrset.cache.count` grows: then
+it is no trouble. Without that second look every slow network would be
+suspected.
+
+A dead spot looks the same as a network that swallows DNS, and falling back is
+no use there. `_health_confirm` tells them apart: it asks the network's own
+servers itself (`netdns_answers`; as Unbound's user, whom the redirect leaves
+alone). If they answer and Unbound does not, it falls back at the first look. If
+nobody answers, the redirect is held off only after three looks in a row, and
+Unbound is not switched to those servers: that, and back, empties its cache.
+While the redirect is held off nothing is blocked, so the network's servers are
+asked again every 30 s, and as soon as one answers, Unbound is looked at again.
+
+**Servers that do not answer.** Unbound waits twice as long for a server each
+time it does not answer, by default up to two minutes, and then does not ask it
+at all until what it knows of the server runs out (`infra-host-ttl`, 15
+minutes). In a dead spot, where packets vanish without an error, that happens to
+every server it tries: the only ones there are where it forwards (encrypted DNS,
+a DNS server at home), those of the sites that apps keep asking for with
+Recursive. Lookups then went on failing long after the network was back. Over
+DNS-over-TLS a connection keeps the limit it was started with, too:
+`flush_infra` does not close it, and new questions for that server join it while
+it is still being set up. The health check makes Unbound forget all that, but
+only once it has found trouble, and it looks once a minute.
+
+So `unbound.conf` says `infra-cache-max-rtt: 12000` (it waits 12 s at most) and
+`infra-keep-probing: yes` (a server that seems down is tried again and again,
+one question at a time). A server that answers is always preferred, so one that
+is down for good costs nothing while another of the same site answers. A site
+whose servers are all gone does cost something: lookups for it always wait until
+the app gives up (some 20 s), while Unbound with its own limits says SERVFAIL at
+once after some minutes. Never the limit alone: servers would be given up
+after less than a minute in a dead spot instead of some minutes. Why 12 s: from
+there on Unbound asks a server only one question at a time anyway, versions
+before 1.23 do not try again with a lower limit, and with 8 s nothing resolves
+over DNS-over-TLS on a network that needs 3 s for a round trip (it takes three
+of them until the first answer). `tests/test_unbound_live.sh` pauses a
+DNS-over-TLS server until Unbound counts it as down, and lets it go on. To try
+this by hand, packets must vanish on their way in (`iptables` in `INPUT`): what
+is dropped on the way out, UDP reports at once, and Unbound does not count what
+it could not even send. So no network at all (airplane mode) does no harm, and
+the emulator's `cut_unbound_except` is no dead spot for Recursive.
 
 **Fail closed.** With the fallback setting off (`NETWORK_FALLBACK=0`), DNS
 also fails while Unbound is not running. The supervisor then keeps the

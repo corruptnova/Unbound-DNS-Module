@@ -842,8 +842,11 @@ grep '^dropexec probe ' "$STUB_STATE/calls.log" | tail -n 1 | grep -Eq ' [0-9a-f
 grep -q '^unbound-control flush_infra all$' "$STUB_STATE/calls.log" && pass || fail "servers that stopped answering forgotten before asking"
 sleep 2; passes 1
 jump_present && not_bypassed && pass || fail "Unbound answers the probe: nothing changes"
-p1="$(probes)"; counts 130 34; sleep 2
-assert_eq "asked again only after a while when it answered" "$p1" "$(probes)"
+# They go on failing (a few names whose servers are gone, say): asked again, but
+# Unbound does not lose what it knows of its servers each time.
+p1="$(probes)"; forgotten="$(grep -c '^unbound-control flush_infra all$' "$STUB_STATE/calls.log")"; counts 130 34
+wait_for 5 eval '[ "$(probes)" -gt "$p1" ]' && pass || fail "still failing: asked again"
+assert_eq "still failing: its servers forgotten again only after a while" "$forgotten" "$(grep -c '^unbound-control flush_infra all$' "$STUB_STATE/calls.log")"
 
 health_daemon
 echo none > "$STUB_STATE/probe"; counts 10 10

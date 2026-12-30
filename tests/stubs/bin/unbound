@@ -65,7 +65,7 @@ echo $$ > "$STUB_STATE/unbound.pid"
 echo "unbound started" >> "$STUB_STATE/calls.log"
 for k in queries hits miss servfail cached; do echo 0 > "$STUB_STATE/ub.$k"; done   # a fresh start: counters and cache empty
 if [ -f "$STUB_STATE/ub.health" ]; then
-    echo '0 0' > "$STUB_STATE/ub.health.new" && mv -f "$STUB_STATE/ub.health.new" "$STUB_STATE/ub.health"
+    echo '0 0 0 0 0' > "$STUB_STATE/ub.health.new" && mv -f "$STUB_STATE/ub.health.new" "$STUB_STATE/ub.health"
 fi
 trap 'rm -f "$STUB_STATE/unbound.pid"; exit 0' TERM INT
 while :; do sleep 1; done
