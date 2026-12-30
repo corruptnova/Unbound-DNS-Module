@@ -12,8 +12,9 @@
 # Android has a table of exceptions, too: this user may reach this address.
 # bin/localnet makes one for each server there that Unbound's configuration
 # names, and one for a hotspot's interface while hotspot.sh has rules for it:
-# for Unbound's user alone. Downloads run as "nobody", who gets one for the
-# list's server while that list downloads.
+# for Unbound's user alone (a hotspot's for root, too, whom Android lets go
+# there anyway; src/localnet.c says why). Downloads run as "nobody", who gets
+# one for the list's server while that list downloads.
 #
 # Android takes away what is there for a network that ends, and everything
 # when its system process starts. So the supervisor looks on each pass, and

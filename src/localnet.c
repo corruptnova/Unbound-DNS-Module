@@ -22,6 +22,12 @@
  * (BpfNetMaps.removeLocalNetHostAllowlistForInterface), and all as it starts:
  * they are put back while they are wanted.
  *
+ * With a whole interface, a hotspot's, root gets the same exception, though
+ * the filter lets it pass anyway. A connection from a device there is root's,
+ * who opened the port, until Unbound accepts it; and the filter remembers for
+ * each connection what it found first, not for whom. If the device's question
+ * came before that, Unbound could not answer it.
+ *
  * Nothing is ever written into the table of permissions. Up to r7 this made
  * an entry there: Android's system process died of it whenever an app was
  * removed (it looks up in a copy of its own whatever it finds in that table),
@@ -102,6 +108,7 @@ struct what {
  * Where all of that is so, the table is the one meant here. */
 static const uint32_t holders[] = { 0, 1000, 1051, 1052 };
 #define NOBODY 9999
+#define ROOT 0
 
 static const char *tables = "/sys/fs/bpf/netd_shared";
 static int networks, exceptions, permissions;
@@ -265,6 +272,12 @@ static int is_among(const struct exception *key, const struct exception *list, i
     return 0;
 }
 
+static void want(const struct exception *key)
+{
+    if (wanted_count < MOST && !is_among(key, wanted, wanted_count))
+        wanted[wanted_count++] = *key;
+}
+
 /* What of "whats" is off limits, on the interfaces there are, into "wanted". 0,
  * or the exit status. */
 static int find_wanted(uint32_t uid, const struct what *whats, int count)
@@ -284,25 +297,32 @@ static int find_wanted(uint32_t uid, const struct what *whats, int count)
             answer = what->is_interface ? is_guarded(each->if_index) : is_off_limits(each->if_index, &what->address);
             if (answer < 0)
                 return failed("read the table of networks");
+            if (!answer)
+                continue;
             memset(&key, 0, sizeof key);
             key.bits = what->is_interface ? WHOLE_INTERFACE : ONE_ADDRESS;
             key.uid = uid;
             key.interface = each->if_index;
             key.address = what->address;
-            if (answer && wanted_count < MOST && !is_among(&key, wanted, wanted_count))
-                wanted[wanted_count++] = key;
+            want(&key);
+            if (what->is_interface) {
+                key.uid = ROOT;
+                want(&key);
+            }
         }
     }
     if_freenameindex(interfaces);
     return 0;
 }
 
-/* uid's exceptions as they are, into "present". 0, or the exit status. */
+/* uid's exceptions as they are, into "present", and after them root's that
+ * came with them. 0, or the exit status. */
 static int find_present(uint32_t uid)
 {
     struct exception key, next;
     const struct exception *from = NULL;
-    int steps;
+    uint8_t is_open;
+    int steps, i;
 
     for (steps = 0; steps < 4 * MOST && !entry(BPF_MAP_GET_NEXT_KEY, exceptions, from, &next, 0); steps++) {
         key = next;
@@ -310,7 +330,16 @@ static int find_present(uint32_t uid)
         if (key.uid == uid && present_count < MOST && !is_among(&key, present, present_count))
             present[present_count++] = key;
     }
-    return steps == 4 * MOST || errno == ENOENT ? 0 : failed("read the table of exceptions");
+    if (steps < 4 * MOST && errno != ENOENT)
+        return failed("read the table of exceptions");
+    for (i = present_count; i--;) {
+        key = present[i];
+        key.uid = ROOT;
+        if (key.bits == WHOLE_INTERFACE && present_count < MOST
+                && !entry(BPF_MAP_LOOKUP_ELEM, exceptions, &key, &is_open, 0))
+            present[present_count++] = key;
+    }
+    return 0;
 }
 
 static int is_in_force(const struct exception *key)
@@ -320,10 +349,13 @@ static int is_in_force(const struct exception *key)
     return !entry(BPF_MAP_LOOKUP_ELEM, exceptions, key, &is_open, 0) && is_open;
 }
 
+/* A line for one of them. None for root's, who only has what comes with uid's. */
 static void print(const char *mark, const struct exception *key)
 {
     char address[INET6_ADDRSTRLEN] = "", interface[IF_NAMESIZE];
 
+    if (key->uid == ROOT)
+        return;
     if (key->bits != ONE_ADDRESS)
         ;
     else if (IN6_IS_ADDR_V4MAPPED(&key->address))
@@ -347,7 +379,8 @@ static int open_only(uint32_t uid, const struct what *whats, int count)
         status = find_present(uid);
     if (status)
         return status;
-    for (i = 0; i < present_count; i++)
+    /* Root's first: they are found by the ones that they came with. */
+    for (i = present_count; i--;)
         if (!is_among(&present[i], wanted, wanted_count)
                 && entry(BPF_MAP_DELETE_ELEM, exceptions, &present[i], NULL, 0) && errno != ENOENT)
             return failed("take an exception away");

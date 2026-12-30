@@ -403,6 +403,13 @@ downloaded from a server at home: downloads run as `nobody`.
   told to use that address for that host). Not covered: a server that
   `custom.conf` names by host name, and a list's server at home known only by
   a public IPv6 address.
+- **A hotspot's interface is opened for root, too,** though the filter lets
+  root pass anyway. A device's connection belongs to root, who opened the port,
+  until Unbound accepts it. The filter looks only once whether there is an
+  exception for a connection, for whoever owns it at that moment, and goes by
+  that from then on (`is_local_net_access_allowed_cached`). If the device's
+  question came in before Unbound had accepted, it found none, and held back
+  Unbound's answer: on the emulator more than half of these lookups hung.
 - **When.** Android deletes what is there for a network that ends, and all of
   it as its system process starts. So the supervisor runs `localnet open` on
   each pass while something is open. Away from home, where nothing it wants is
@@ -424,22 +431,24 @@ downloaded from a server at home: downloads run as `nobody`.
   back.
 - **Why exceptions don't crash Android.** It goes through that table only when
   a network ends (`removeLocalNetHostAllowlistForInterface`), looks at each
-  key's interface, and deletes by key; it keeps no copy, and only `dumpsys`
-  reads what an entry says. This was read in the branches `android17-release`
-  and `android17-qpr2-release`, and in the code of the owner's phone: phones
-  get newer versions through Google Play
+  key's interface, and deletes by key. The keys come from the kernel; what an
+  entry says comes from a copy of Android's own, which has none of ours. Only
+  `dumpsys connectivity trafficcontroller` looks at that, and is ready for
+  it: it prints "Entry is deleted while dumping" for each of ours. This was
+  read in the branches `android17-release` and `android17-qpr2-release`, and in
+  the code of the owner's phone: phones get newer versions through Google Play
   (`/apex/com.android.tethering/javalib/service-connectivity.jar`).
 - **Never make a block in the table of permissions,**
   `map_netd_uid_permission_chunk_map` (who holds what: blocks of 1152 users, 7
-  bits each, 9 users in a 64-bit word). Android opens it as a
-  `SingleWriterBpfMap`: it reads values from a copy of its own, but asks the
-  kernel which blocks there are. For a block it did not make, its copy has
-  nothing, and `BpfNetMaps.forEachUidPermission` dies of the null on every
-  removal of an app; `system_server` goes with it. 3003 is in block 2 (2304 to
-  3455), which Android doesn't have, so r7 made one: the phone restarted its
-  interface whenever an app was removed. `localnet clear`, at the supervisor's
-  start, takes that block away: after an update without a reboot it could
-  still be there.
+  bits each, 9 users in a 64-bit word). Android has a copy of this one, too
+  (both are a `SingleWriterBpfMap`), but here it needs what is in it: for a
+  block that it did not make it gets null, and
+  `BpfNetMaps.forEachUidPermission` dies of that on every removal of an app;
+  `system_server` goes with it. 3003 is in block 2 (2304 to 3455), which
+  Android doesn't have, so r7 made one: the phone restarted its interface
+  whenever an app was removed. `localnet clear`, at the supervisor's start,
+  takes that block away: after an update without a reboot it could still be
+  there.
 
 `test_localnet_kernel.sh` (real tables, and the filter's own rules),
 `test_ctl_localnet.sh` (the supervisor) and the emulator on Android 17 test it.

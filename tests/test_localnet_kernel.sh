@@ -82,6 +82,7 @@ reaches yes 3003 wlan0 192.168.1.10 "a server at home: Unbound's user reaches it
 reaches no 3003 wlan0 192.168.1.11 "no other device there"
 reaches no 9999 wlan0 192.168.1.10 "no other user"
 reaches no 3003 ap0 192.168.43.7 "nor the hotspot's devices"
+reaches no 0 wlan0 192.168.1.10 "nothing for root, who needs none: it is Unbound that connects"
 assert_eq "one entry, beside the app's own" "$app
 3003 wlan0 192.168.1.10 1" "$(hosts)"
 run open 3003 192.168.1.10;     says 0 "192.168.1.10%wlan0" "asked again: there already"
@@ -104,6 +105,19 @@ reaches yes 3003 ap0 192.168.43.7 "all of a hotspot: any device"
 reaches yes 3003 ap0 fe80::7 "all of a hotspot: over IPv6"
 reaches no 3003 wlan0 192.168.1.10 "all of a hotspot: not the Wi-Fi"
 reaches no 9999 ap0 192.168.43.7 "all of a hotspot: no other user"
+# But root: a device's connection is root's, who opened the port, until Unbound
+# accepts it, and the filter keeps what it found first for that connection.
+reaches yes 0 ap0 192.168.43.7 "all of a hotspot: root has an exception there, too"
+assert_eq "all of a hotspot: these two" "0 ap0 all 1
+$app
+3003 ap0 all 1" "$(hosts)"
+run open 9999 192.168.1.30; run open 9999
+assert_eq "all of a hotspot: what another user has or not is nothing to them" "0 ap0 all 1
+$app
+3003 ap0 all 1" "$(hosts)"
+"$BPFTABLE" host "$HOSTS" 0 ap0 all 0
+run open 3003 %ap0;             says 0 "%ap0" "all of a hotspot: there already"
+reaches yes 0 ap0 192.168.43.7 "all of a hotspot: root's is put right again"
 run open 3003 192.168.1.10 %ap0 192.168.1.10; says 0 "%ap0 +192.168.1.10%wlan0" "both; the same twice is one"
 run list 3003;                  says 0 "%ap0 192.168.1.10%wlan0" "both: list"
 run open 3003 %lo %nosuch;      says 0 "" "an interface Android does not guard, or that is not there"
@@ -112,7 +126,8 @@ assert_eq "nothing asked for is there: none left" "$app" "$(hosts)"
 # The network ends: Android takes away what is there for it. It comes back.
 run open 3003 192.168.1.10 %ap0
 "$BPFTABLE" gone "$HOSTS" wlan0
-assert_eq "Android clears an interface: ours go with the app's" "3003 ap0 all 1" "$(hosts)"
+assert_eq "Android clears an interface: ours go with the app's" "0 ap0 all 1
+3003 ap0 all 1" "$(hosts)"
 run open 3003 192.168.1.10 %ap0; says 0 "%ap0 +192.168.1.10%wlan0" "and it is put back"
 "$BPFTABLE" host "$HOSTS" 3003 wlan0 192.168.1.10 0
 run list 3003;                  says 0 "%ap0" "one switched off by something else: not listed"
@@ -124,7 +139,7 @@ run open 9999 192.168.1.30;     says 0 "+192.168.1.30%wlan0" "downloads' own use
 run open 3003;                  says 0 "" "nothing wanted: all of a user's go"
 assert_eq "the others' stay" "$app
 9999 wlan0 192.168.1.30 1" "$(hosts)"
-run open 3003 192.168.1.10
+run open 3003 192.168.1.10 %ap0
 run clear 3003;                 says 0 "" "clear"
 run clear 9999;                 says 0 "" "clear: downloads' own user"
 assert_eq "clear: only the app's is left" "$app" "$(hosts)"
