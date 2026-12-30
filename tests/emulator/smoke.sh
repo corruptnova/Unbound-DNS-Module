@@ -232,12 +232,14 @@ home_gets_all() {
     case "${hs_out:11:1}" in 0 | 3) grep -qx "$name" "$home_asked" ;; *) return 1 ;; esac
 }
 # The exceptions there are: for Unbound's user and that server on the Wi-Fi, and
-# no other; or none.
+# no other; or none. The emulator's mobile data, eth0, has the same addresses as
+# its Wi-Fi: Android keeps users off them there, too, and there is one more.
 home_open() {
     lnp_open | awk -v home="$home" '$1 " " $3 " " $4 != "3003 " home " 1" { other = 1 } $2 == "wlan0" { found = 1 }
         END { exit !found || other }'
 }
 home_closed() { [ -z "$(lnp_open)" ]; }
+home_off_wifi() { lnp_open | awk -v mobile="3003 eth0 $home 1" '$0 != mobile { found = 1 } END { exit found }'; }
 # home_exceptions WHEN: on Android 17, they are as they should be.
 home_exceptions() {
     lnp_has local_net_access || return 0
@@ -262,13 +264,15 @@ dns_at_home() {
     home_exceptions "a DNS server at home"
     kept_off 9999 $home && ok "another user is kept off it as ever" || bad "another user, to $home: $ln_out"
     kept_off 3003 10.0.2.9 && ok "and Unbound's off others there" || bad "Unbound's user, to 10.0.2.9: $ln_out"
-    home_logged() { [ "$(sh_dev "grep -c 'local networks: Unbound may reach $home on wlan0 ' /data/adb/unbound/log/module.log")" = 1 ]; }
+    home_logged() { [ "$(sh_dev "grep -cE 'local networks: Unbound may reach ($home on eth0, )?$home on wlan0[, ]' /data/adb/unbound/log/module.log")" = 1 ]; }
     wait_until 10 "the log says so, once" home_logged || sh_dev "grep 'local networks' /data/adb/unbound/log/module.log"
-    ctl diag | has "^Unbound on local networks: may reach $home on wlan0\$" && ok "and the diagnostics" || bad "diagnostics: $(ctl diag | grep 'local networks')"
-    # Android reads the table itself for a bug report.
+    ctl diag | has -E "^Unbound on local networks: may reach ($home on eth0, )?$home on wlan0(, $home on eth0)?\$" \
+        && ok "and the diagnostics" || bad "diagnostics: $(ctl diag | grep 'local networks')"
+    # Android reads the table itself for a bug report. It gets what an entry
+    # says from a copy of its own, which has none of ours, and says that.
     server="$(server_pid)"
     dump="$(sh_dev "dumpsys connectivity trafficcontroller" | grep -A 3 sLocalNetUidHostAllowlistMap)"
-    case "$dump" in *"$home"*true*) ok "Android's own dump has it" ;; *) bad "Android's own dump: $dump" ;; esac
+    case "$dump" in *"$home"*true* | *"deleted while dumping"*) ok "Android's own dump goes over it" ;; *) bad "Android's own dump: $dump" ;; esac
     [ "$(server_pid)" = "$server" ] && ok "and its system process lives on" || bad "Android's system process died of reading it"
 }
 
@@ -560,7 +564,7 @@ elif wait_until 60 "local names: asking the Wi-Fi's DNS server" ln_asking; then
     ln_line
     status_has '"running":true' && ok "Unbound still running with Wi-Fi off" || bad "Unbound not running with Wi-Fi off: $(ctl status)"
     [ "$mobile" = 0 ] || wait_until 30 "ordinary lookups still resolve with Wi-Fi off" resolves www.google.com
-    ! lnp_has local_net_access || wait_until 20 "no exception with that Wi-Fi off" home_closed || lnp_diag
+    ! lnp_has local_net_access || wait_until 20 "no exception on that Wi-Fi once it is off" home_off_wifi || lnp_diag
     sh_dev "svc wifi enable"
     wait_until 60 "local names: asking again once Wi-Fi is back" ln_asking
     ln_line
@@ -726,13 +730,19 @@ if hs_apart && [ "$out" = made ]; then
     wait_until 20 "over TCP, the phone itself, asking Unbound: answered" tcp_gets answered 127.0.0.1 5335 www.example.com phone
     wait_until 20 "over TCP, the phone itself, asking 8.8.8.8: blocked" tcp_gets blocked 8.8.8.8 53 hotspot.example.com phone
     # A TCP connection belongs to Unbound's user, whom Android 17 keeps off the
-    # hotspot's network but for the module's exception (UDP's socket is root's).
-    hs_open() { lnp_open | has -x "3003 hs0 all 1"; }
+    # hotspot's network but for the module's exception (UDP's socket is root's);
+    # and to root until Unbound accepts it (src/localnet.c).
+    hs_open() { [ "$(lnp_open | grep ' hs0 ' | sort | tr '\n' ';')" = "0 hs0 all 1;3003 hs0 all 1;" ]; }
     ! lnp_has local_net_access || wait_until 15 "Unbound's user may reach the hotspot's devices" hs_open || lnp_diag
     for hs_s in 8.8.8.8 192.168.77.1; do
         wait_until 20 "over TCP, its device, asking $hs_s: a blocked name is blocked" tcp_gets blocked "$hs_s" 53 hotspot.example.com || tcp_trace "$hs_s" hotspot.example.com
         wait_until 20 "over TCP, its device, asking $hs_s: another name resolves" tcp_gets answered "$hs_s" 53 www.example.com
     done
+    # Each at the first try. On Android 17 it was a race between the question
+    # and Unbound, who had to accept the connection first: most of them hung.
+    hs_count=0
+    for _ in 1 2 3 4 5; do ! tcp_gets blocked 8.8.8.8 53 hotspot.example.com || hs_count=$((hs_count + 1)); done
+    [ "$hs_count" = 5 ] && ok "over TCP, its device: five in a row, all answered" || bad "over TCP, its device: $hs_count of five in a row answered"
     [ "$FAILS" = 0 ] || { echo "$hs_out"; ctl diag | sed -n '/hotspot/,/networks and/p'; sh_dev "ip rule; iptables -w -t nat -vnL PREROUTING; iptables -w -t mangle -vnL PREROUTING"; }
     ctl settings-apply HOTSPOT=0 >/dev/null
     wait_until 15 "turned off: no rule left" hs_norules
