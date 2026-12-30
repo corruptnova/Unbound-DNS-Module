@@ -1043,7 +1043,11 @@ netdns_lookups() {
     for n in 1 2 3 4 5 6; do sh_dev "ping -c 1 -W 1 n$RANDOM$n.example.com >/dev/null 2>&1; true"; done
     in_netdns
 }
-wait_until 180 "network DNS fallback: switched" netdns_lookups
+# How long until Unbound's trouble is noticed at the latest: a look that finds
+# nothing wrong is good for 5 minutes (health_quiet_until in daemon.sh), and
+# one may have come just before.
+noticed=420
+wait_until $noticed "network DNS fallback: switched" netdns_lookups
 redirect_active && ok "network DNS fallback: the redirect stays" || bad "network DNS fallback: redirect removed"
 status_has '"bypassed":false' && ok "network DNS fallback: not held off" || bad "held off: $(ctl status)"
 wait_until 10 "module list says network DNS fallback" desc_has "[⚠ Network DNS fallback · Unbound cannot resolve here · "
@@ -1071,7 +1075,7 @@ failing_lookups() {
     for n in 1 2 3 4 5 6; do sh_dev "ping -c 1 -W 1 h$RANDOM$n.example.com >/dev/null 2>&1; true"; done
     held_off
 }
-wait_until 180 "redirect held off while Unbound cannot resolve" failing_lookups
+wait_until $noticed "redirect held off while Unbound cannot resolve" failing_lookups
 # The status says so a moment before the rules go.
 wait_until 10 "redirect rules removed meanwhile" redirect_inactive
 ctl status | has '"health_error":"Unbound cannot resolve' && ok "status says why" || bad "status: $(ctl status)"
@@ -1093,7 +1097,7 @@ wait_until 30 "resolves over DNS-over-TLS" resolves www.gnu.org
 ub_pid() { ctl status | sed -n 's/.*"pid":\([0-9]*\).*/\1/p'; }
 pid_dot="$(ub_pid)"
 cut_unbound_except -I
-wait_until 180 "network DNS fallback from DNS-over-TLS: switched" netdns_lookups
+wait_until $noticed "network DNS fallback from DNS-over-TLS: switched" netdns_lookups
 cut_unbound_except -D
 ctl redirect on >/dev/null
 wait_until 60 "back to DNS-over-TLS once Unbound resolves again" status_has '"network_dns":""'
@@ -1105,7 +1109,7 @@ ubdev list_forwards | has '9\.9\.9\.9' && ok "forwarding to Quad9 again" \
 [ "$(sh_dev "grep -c 'did not switch back from the network' /data/adb/unbound/log/module.log")" = 0 ] \
     && [ "$(ub_pid)" = "$pid_dot" ] && ok "switched back without a restart" \
     || bad "Unbound did not take forward_add +t and was restarted (pid $pid_dot -> $(ub_pid))"
-wait_until 30 "resolves over DNS-over-TLS after the fallback" resolves www.fsf.org
+wait_until 30 "resolves over DNS-over-TLS after the fallback" resolves www.fsf.org || why_unresolved www.fsf.org
 out="$(ctl settings-apply RESOLVER=recursive)"
 echo "$out" | has '"applied":true' && ok "back to recursive" || bad "back to recursive: $out"
 wait_until 30 "resolves recursively again" resolves www.kernel.org
@@ -1147,7 +1151,7 @@ esac
 out="$(ctl settings-apply RESOLVER=quad9)"
 echo "$out" | has '"applied":true' && ok "Quad9 set" || bad "Quad9: $out"
 said0="$(said_blocked)"
-wait_until 240 "cut by name: the name is hidden by itself" name_hidden
+wait_until $noticed "cut by name: the name is hidden by itself" name_hidden
 wait_until 30 "cut by name: resolves over DNS-over-TLS" resolves www.gnu.org
 status_has '"network_dns":""' && status_has '"health_error":""' && ok "cut by name: Unbound itself answers, nothing reported" \
     || bad "cut by name: $(ctl status)"
@@ -1155,7 +1159,7 @@ wait_until 10 "cut by name: module list says running" desc_has "[Running · Quad
 said1="$(said_blocked)"
 [ "${said1:-0}" -le "${said0:-0}" ] && ok "cut by name: no warning" || bad "cut by name: a warning, though hiding helped ($said0 -> $said1 in the log)"
 cut_dot -I
-wait_until 240 "port 853 blocked too: said to block encrypted DNS" dot_blocked
+wait_until $noticed "port 853 blocked too: said to block encrypted DNS" dot_blocked
 wait_until 10 "port 853 blocked: module list says so" desc_has "[⚠ Network DNS fallback · This network blocks encrypted DNS · "
 status_has "hiding the server's name did not help, so the network's DNS servers answer" && ok "port 853 blocked: status says why" \
     || bad "port 853 blocked: status: $(ctl status)"
@@ -1177,7 +1181,7 @@ ctl restart >/dev/null
 wait_until 30 "redirect back after a restart" redirect_active
 say "held off right after a restart, and Unbound itself once the cut is lifted"
 cut_unbound -I
-wait_until 180 "redirect held off (just after a restart)" failing_lookups
+wait_until $noticed "redirect held off (just after a restart)" failing_lookups
 cut_unbound -D
 wait_until 180 "redirect back (just after a restart)" redirect_active
 status_has '"health_error":""' && status_has '"network_dns":""' \
