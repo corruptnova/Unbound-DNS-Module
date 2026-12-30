@@ -21,8 +21,9 @@ What goes into the zip:
   and sends the health check's DNS probe;
 - **approute** (`src/approute.c`), a small helper that sets the routing
   rules for "Apps without blocking" and the Wi-Fi login app;
-- **localnet** (`src/localnet.c`), a small helper that gives Unbound's user
-  Android 17's permission for local networks, where that is possible.
+- **localnet** (`src/localnet.c`), a small helper that lets Unbound's user
+  reach a server at home on Android 17, which keeps programs off local
+  networks.
 
 Every source tarball must carry a good release signature from its project's
 key in `keys/` (see `keys/README.md`) and match the sha256 pinned in
@@ -374,56 +375,79 @@ supervisor) test it.
 **Local networks on Android 17** (`lib/localnet.sh`, `src/localnet.c`). Its
 packet filter (`bpf/progs/netd.c`, `is_local_network_access_blocked`) lets a
 socket exchange packets with a local network, the Wi-Fi's or a hotspot's,
-only if its user is root or `system` or holds ACCESS_LOCAL_NETWORK. Android
-16 let every user below 10000 through. The DNS servers a network announces
-stay open to everyone, on ports 53 and 853 (`addLocalDnsesToBpfMap` in
-ConnectivityService), so local names and the fallback work without it. But
-Unbound's user, 3003, holds nothing: without more, it can't ask a custom DNS
-server at home that the network doesn't announce, and hotspot devices'
-lookups over TCP hang. UDP ones work, as root opened that socket; a TCP
-connection belongs to whoever accepted it.
+only if its user is root or `system`, holds ACCESS_LOCAL_NETWORK, or has an
+exception for that address. Android 16 let every user below 10000 through.
+The DNS servers a network announces stay open to everyone, on ports 53 and
+853 (`addLocalDnsesToBpfMap` in ConnectivityService), so local names and the
+fallback need nothing more. But Unbound's user, 3003, holds nothing: it can't
+ask a DNS server at home that the network doesn't announce, and hotspot
+devices' lookups over TCP hang. (UDP ones work, as root opened that socket; a
+TCP connection belongs to whoever accepted it.) Nor can a blocklist be
+downloaded from a server at home: downloads run as `nobody`.
 
-- Who holds what is in a BPF table,
-  `/sys/fs/bpf/netd_shared/map_netd_uid_permission_chunk_map`: blocks of 1152
-  users, 7 bits each, 9 users in a 64-bit word.
-- **Never make a block in that table.** Android opens it as a
+- **Exceptions** are in a BPF table of Android's,
+  `/sys/fs/bpf/netd_shared/map_netd_local_net_uid_host_allowlist_map`: this
+  user may reach this address, or everything, on this interface. Android makes
+  them for an app whose owner picked a device for it, and lets nobody else ask
+  for one (`allowLocalNetAccess` refuses all but `system_server`). So
+  `localnet open UID WHAT...` writes them: it looks up where each address is
+  off limits (`map_netd_local_net_access_map`), makes those exceptions, and
+  takes any other of that user's away. Without these tables, on Android 16 and
+  before, nothing is ever done.
+- **What is open.** For 3003: each server that may be on a local network and
+  that the configuration names by address (`localnet_servers`, whenever
+  `unbound.conf` is written: your own servers in the settings, and
+  `forward-addr`, `stub-addr`, `primary` and `master` in `custom.conf`), and a
+  hotspot's interface while `hotspot.sh` has rules for it. For `nobody`: a
+  list's server while that list downloads (`home_server_open`; its curl is
+  told to use that address for that host). Not covered: a server that
+  `custom.conf` names by host name, and a list's server at home known only by
+  a public IPv6 address.
+- **When.** Android deletes what is there for a network that ends, and all of
+  it as its system process starts. So the supervisor runs `localnet open` on
+  each pass while there is anything to open. netd rewrites
+  `/data/misc/net/rt_tables` as a network comes up: `inotifyd` watches it if
+  Unbound has a server at home, and the supervisor then looks every 2 seconds
+  for a while, as Android fills its list of what is off limits a moment later.
+  Unbound is told to forget who did not answer (`flush_infra all`) when
+  something was opened.
+- **The safety net.** While an exception is there, the supervisor keeps an eye
+  on Android's system process. Once that has ended, the exceptions go, and
+  Android's log tells whether it crashed (a fatal exception, a fatal signal or
+  the watchdog, with its pid). If it did, or the log can't be read,
+  `/data/adb/unbound/localnet.off` says when and why, and there are no
+  exceptions from then on, reboots and updates included, until the owner
+  presses "Allow again" on Home (`ctl.sh localnet-allow`). A restart on purpose
+  logs nothing of the kind, and they come back.
+- **Why exceptions don't crash Android.** It goes through that table only when
+  a network ends (`removeLocalNetHostAllowlistForInterface`), looks at each
+  key's interface, and deletes by key; it keeps no copy, and only `dumpsys`
+  reads what an entry says. This was read in the branches `android17-release`
+  and `android17-qpr2-release`, and in the code of the owner's phone: phones
+  get newer versions through Google Play
+  (`/apex/com.android.tethering/javalib/service-connectivity.jar`).
+- **Never make a block in the table of permissions,**
+  `map_netd_uid_permission_chunk_map` (who holds what: blocks of 1152 users, 7
+  bits each, 9 users in a 64-bit word). Android opens it as a
   `SingleWriterBpfMap`: it reads values from a copy of its own, but asks the
   kernel which blocks there are. For a block it did not make, its copy has
-  nothing, and `BpfNetMaps.forEachUidPermission` dies of the null, on every
+  nothing, and `BpfNetMaps.forEachUidPermission` dies of the null on every
   removal of an app; `system_server` goes with it. 3003 is in block 2 (2304 to
-  3455), and the Android seen so far has none, so up to r7 `localnet` made
-  one: the phone restarted its interface whenever an app was removed.
-- So `localnet allow 3003` sets the one bit only in a block that is there
-  (`BPF_EXIST`; Android doesn't notice such a bit, and drops it when it next
-  writes the block), and only in a table it knows: the sizes fit, and root,
-  `system`, `dns` and `dns_tether` hold the permission there while `nobody`
-  doesn't, as in Android's own list. Else it leaves the table alone, and the
-  log says so. **On a Pixel 10 and on the emulator Unbound therefore goes
-  without**, and everything above that needs the permission does not work.
-- r7's block goes at the supervisor's start (`localnet_leftover`): after an
-  update without a reboot it could still be there.
-- Android fills the table as it starts, after the supervisor does, and empties
-  and fills it again should its system process restart. So the supervisor asks
-  on every pass until Android is up, then at maintenance. An Android without
-  the table is asked once.
-- Taken back when the supervisor stops; a reboot forgets it anyway.
-- Only 3003 gets it. List downloads run as `nobody`, which other programs may
-  use too, so Android keeps them off a server at home. Where the URL's own
-  host is on a local network (`dropexec local`: the lookup runs as `nobody`,
-  and only the private ranges count), that one download runs as 3003 instead
-  (`home_server_address`), and its curl is pinned to that address with
-  `--connect-to ::ADDR:`, so not even a redirect makes it connect anywhere
-  else. Every other list still runs as `nobody`. Not covered: a server at
-  home known only by a public IPv6 address, a download while the module
-  is off, and any phone where 3003 goes without (above).
+  3455), which Android doesn't have, so r7 made one: the phone restarted its
+  interface whenever an app was removed. `localnet clear`, at the supervisor's
+  start, takes that block away: after an update without a reboot it could
+  still be there.
 
-`test_localnet_kernel.sh` (a real table, with a Pixel 10's content),
+`test_localnet_kernel.sh` (real tables, and the filter's own rules),
 `test_ctl_localnet.sh` (the supervisor) and the emulator on Android 17 test it.
-The emulator also installs and removes an app while the module runs, and again
-after a hot install over r7's block, and checks that `system_server` lives.
-As its very last step it puts r7's block back and removes the app once more:
-Android crashes, so the checks before would have seen it. Should an Android
-live through that one day, the test says so in a note.
+There, the runner is the server at home: a DNS server and a list server at
+10.0.2.2, which the Wi-Fi does not announce. It turns Wi-Fi off and on, runs
+a hotspot, and installs and removes an app, also after a hot install over r7's
+block, and checks that `system_server` lives. Its last steps restart Android's
+system process on purpose, and then crash it the way r7 did, by putting r7's
+block back and removing the app: the exceptions have to come back after the
+first, and to stay away after the second. (Should an Android live through
+r7's block one day, the test says so in a note.)
 
 **Wi-Fi login pages** (`lib/login.sh`, `src/approute.c`). Often only the
 Wi-Fi's own DNS server knows the page to sign in on, so the login app's
