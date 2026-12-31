@@ -679,7 +679,8 @@ ctl list-remove "$hagezi_id" >/dev/null
 say "a certificate authority turned off in Android settings"
 # The root of the chain raw.githubusercontent.com sends: its store file, as
 # Android keeps it when a user turns the certificate off (DER, in
-# /data/misc/user/<n>/cacerts-removed/). Downloads must then fail.
+# /data/misc/user/<n>/cacerts-removed/). Downloads must then fail: of a list that has
+# no mirror, as StevenBlack's then comes from another server.
 root_pem="$(mktemp)"
 echo | openssl s_client -connect raw.githubusercontent.com:443 -servername raw.githubusercontent.com -showcerts 2>/dev/null \
     | awk '/BEGIN CERTIFICATE/ { c = "" } { c = c $0 "\n" } /END CERTIFICATE/ { last = c } END { printf "%s", last }' > "$root_pem"
@@ -689,13 +690,18 @@ for d in /apex/com.android.conscrypt/cacerts /system/etc/security/cacerts; do
     if [ -n "$root_hash" ] && [ -n "$(sh_dev "ls $d/$root_hash.0 2>/dev/null")" ]; then store_file="$d/$root_hash.0"; break; fi
 done
 if [ -n "$store_file" ]; then
+    adaway_id="$(ctl list-add https://raw.githubusercontent.com/AdAway/adaway.github.io/master/hosts.txt AdAway)"
+    ctl update-lists >/dev/null 2>&1 && ok "a list without a mirror downloads" || bad "AdAway's list: $(ctl lists)"
     sh_dev "cat $store_file" | openssl x509 -outform DER > "$root_pem.der"
     sh_dev "mkdir -p /data/misc/user/0/cacerts-removed"
     adb push "$root_pem.der" "/data/misc/user/0/cacerts-removed/$root_hash.0" >/dev/null
     ctl update-lists --force >/dev/null 2>&1 && bad "list download still works with its root turned off" || ok "list download fails with its root turned off"
     ctl lists | has -i certificate && ok "the lists page names the certificate" || bad "no message about the certificate in: $(ctl lists)"
+    ctl lists | has '"status":"ok".*"from":"cdn.jsdelivr.net"' && ok "StevenBlack's list comes from its mirror meanwhile" \
+        || echo "note: StevenBlack's mirror does not have it now, or has the same root: $(ctl lists)"
     sh_dev "rm -f /data/misc/user/0/cacerts-removed/$root_hash.0"
     ctl update-lists --force >/dev/null 2>&1 && ok "list download works again once it is turned on" || bad "update-lists still fails after turning it on"
+    ctl list-remove "$adaway_id" >/dev/null
 else
     bad "the store file for the root ($root_hash) was not found on the device"
 fi
@@ -1283,10 +1289,13 @@ wait_until 30 "resolves recursively again" resolves www.kernel.org
 
 say "the server's name hidden by itself where the network cuts connections by it, and a warning where that does not help"
 # cut_name -I|-D: Unbound's connections to port 853 with Quad9's name in the
-# TLS hello are reset, as some firewalls do.
+# TLS hello are reset, as some firewalls do. On the Wi-Fi alone, if the phone is on
+# it: mobile data is another network, which Android goes on using until it has
+# checked the Wi-Fi, with lookups that Unbound answers.
+cut_on=""; ! android_wifi || cut_on="-o wlan0"
 cut_name() {
     for tables in iptables ip6tables; do
-        sh_dev "$tables -w $1 OUTPUT -m owner --uid-owner 3003 -p tcp --dport 853 -m string --string quad9.net --algo kmp \
+        sh_dev "$tables -w $1 OUTPUT $cut_on -m owner --uid-owner 3003 -p tcp --dport 853 -m string --string quad9.net --algo kmp \
             -j REJECT --reject-with tcp-reset 2>&1 && echo done"
     done
 }

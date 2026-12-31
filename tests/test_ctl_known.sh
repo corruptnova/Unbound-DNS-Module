@@ -34,7 +34,7 @@ on 100 "Work"; cut_here; fails
 hides 100 && pass || fail "found out as ever"
 wait_for 5 knows "wifi Work" && pass || fail "and remembered by its name: $(names)"
 assert_eq "for root alone" 600 "$(stat -c %a "$KNOWN")"
-passes 3; assert_eq "no check so soon after it was found out" 0 "$(calls_after "$(calls_mark)" | grep -c '^curl --no-alpn')"
+since; passes 4; assert_eq "no check so soon after it was found out" 0 "$(checks)"
 
 since; on 101 "Home"; open_here
 wait_for 10 sent && pass || fail "elsewhere: the name is sent again"
@@ -42,12 +42,12 @@ knows "wifi Work" && ! knows "wifi Home" && pass || fail "elsewhere: Work stays 
 
 since; on 102 "Work"; cut_here
 wait_for 6 hidden 102 && pass || fail "back there: hidden from the start"
+wait_for 5 new_log_has "health: this network blocked encrypted DNS by the server's name before, so the name is hidden from the start" && pass || fail "logged"
 assert_eq "without a look by the health check first" 0 "$(calls_after "$mark" | grep -c '^dropexec probe')"
 assert_eq "nor the test Unbound" 0 "$(calls_after "$mark" | grep -c 'test.conf')"
 assert_eq "by one reload that keeps the cache" "unbound-control reload_keep_cache" "$(calls_after "$mark" | grep '^unbound-control reload')"
 calls_after "$mark" | grep -qx 'unbound-control flush_infra all' && calls_after "$mark" | grep -qx 'unbound-control flush_requestlist' && pass \
     || fail "what it tried with the name before is forgotten"
-wait_for 5 new_log_has "health: this network blocked encrypted DNS by the server's name before, so the name is hidden from the start" && pass || fail "logged"
 new_log_has "health: Unbound cannot resolve" && fail "no lookup had to fail for it" || pass
 # Is it still so? Asked once.
 wait_for 10 eval '[ "$(checks)" -gt 0 ]' && pass || fail "then the network is checked"
