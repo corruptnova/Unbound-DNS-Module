@@ -14,9 +14,15 @@ works; this file is about where things stand.
   on a phone; the owner was still on an earlier build that day.
 - **On the working branch, not released:** item 84, DNS servers at home on
   Android 17 again; item 85, lookups back within seconds after a dead spot; and
-  item 86, networks that swallow DNS noticed within some two minutes. The owner
-  has a test zip with 84 alone since 2026-12-30 (`afb4fcb`), and says when there
-  is to be a PR and a release.
+  item 86, networks that swallow DNS noticed within some two minutes (87 fixes
+  what 84 brought along). The owner has test zips with 84 alone (`afb4fcb`) and
+  with all of it (`40adf6c`) since 2026-12-30, and says when there is to be a PR
+  and a release.
+- **Item 84 on the owner's phone** (2026-12-31, one of those zips, Pixel 10 with
+  Android 17), with the hotspot on: Diagnostics says "may reach every device
+  on" its interface, a PC there that asks 8.8.8.8 over TCP for a blocked name
+  gets NXDOMAIN, and removing an app, which crashed Android with r7, does no
+  harm. Not tried on a phone yet: a DNS server at home.
 - **PR #58** (Dependabot's first, new versions of the pinned Actions) passed CI
   and was looked through; it is the owner's to merge.
 - **r7 is pulled** (2026-12-30): the owner made it a pre-release with a
@@ -874,7 +880,10 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
       downloads; a hotspot's device gets all its answers over TCP. With r7's
       entry put there on purpose, removing an app crashes Android as it did on
       the owner's phone: the exceptions go at once and stay away until allowed
-      again. Not tried on a phone yet.
+      again.
+    - On the owner's phone, the hotspot's exceptions work, and removing an app
+      with them there does no harm (2026-12-31). A server at home has not been
+      tried on a phone yet.
     - Other ways thought of, none tried: a file of the module's beside
       `/system/etc/permissions/platform.xml` that gives user 3003 the
       permission (needs the root manager's mounts and a reboot, and a second
