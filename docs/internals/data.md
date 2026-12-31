@@ -17,12 +17,27 @@ into `blocklist.conf`, which Unbound reloads, keeping its cache.
   lists, drops subdomains of blocked names, and applies the allowlist and the
   lists' own exceptions.
 - **Mirrors.** `list_addresses` in `lib/lists.sh` gives the addresses a list can be had
-  at; the first that has it is used. HaGeZi's lists on GitHub, and on jsDelivr, which
-  has them from there, have two more by the same path: the build mirror and the GitLab
-  copy that he names himself. A mirror is asked once only, and an empty answer from one
-  does not count. What is shown of a failure is why the list's own address failed. The
-  list keeps that address; the mirror's host is `from=` in its `.meta`, and in the
-  WebUI.
+  at: its own, the user's mirrors for it (`lists/mirrors.list`, up to five a list, in
+  their order), then the ones built in. The first that has it is used.
+  - Built in (`builtin_mirrors`), by the same path: for HaGeZi's lists on GitHub, and on
+    jsDelivr, which has them from there, the build mirror and the GitLab copy that he
+    names himself; for StevenBlack's, jsDelivr.
+  - A mirror is asked once only, and an empty answer from one does not count. What is
+    shown of a failure is why the list's own address failed. The list keeps that
+    address; the mirror's host is `from=` in its `.meta`, and in the WebUI.
+- **Only what has changed.** What a server says to tell versions apart (`ETag`, else
+  `Last-Modified`) is kept in the list's `.meta` and sent along the next time
+  (`_condition`). It answers "not modified" (304), and the list stays as it is.
+  - Only to the address that said it, and only while the parsed list is there and was
+    parsed by the same `blocklist.awk` (`parser=`).
+  - Once a week a list is fetched whole all the same (`whole=`), in case a server says
+    "not modified" forever.
+  - `blocklist.made` holds what `blocklist.conf` was made from. If nothing of that has
+    changed, it is not made again, and Unbound is not reloaded (`blocklist_current`).
+- **Compressed.** curl asks for gzip and unpacks it, with Android's own `libz.so`. That
+  takes 24 to 38 % of the size with every server the WebUI's lists are on but GitLab.
+  The limit on a list's size (`RLIMIT_FSIZE`) counts what is written, so it holds for
+  the unpacked list, too.
 - The last blocklist Unbound loaded is kept. A new one it cannot load is replaced
   by it, and after three failed starts in a row the supervisor tries that one, then
   none, until the next list update.
@@ -131,6 +146,8 @@ access can write there, so it is data from outside.
 - **The restore itself** is a settings change like the rest (`apply_with_rollback`),
   with the lists among the files that go back when Unbound does not come up. Locks:
   `apply`, then `update` while the files change, then `apps` for that list.
+- **Mirrors** are in a section of their own (`[mirrors]`), each with its list's address,
+  not with the id that `mirrors.list` has.
 - **A new setting** is in the backup by being in `SETTING_KEYS`. Something else that
   is the owner's choice needs a section in `backup_write`, `backup_read` and
   `_restore_install` (an older module leaves an unknown section out, so the version

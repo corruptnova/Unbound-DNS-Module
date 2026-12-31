@@ -80,7 +80,7 @@ while something is open.
 - Away from home, where nothing it wants is off limits, it runs it only when the
   network has changed, and at maintenance.
 - netd rewrites `/data/misc/net/rt_tables` as a network comes up or goes.
-  `inotifyd` watches it if Unbound has a server at home, and the supervisor then
+  `inotifyd` watches it, and if Unbound has a server at home the supervisor then
   looks every 2 seconds for a while, as Android fills its list of what is off
   limits a moment later.
 - Unbound is told to forget who did not answer (`flush_infra all`) when something
