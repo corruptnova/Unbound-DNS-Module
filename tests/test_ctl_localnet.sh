@@ -62,13 +62,32 @@ assert_eq "servers: not those of a custom.conf that is refused" "192.168.1.11 fd
 ctl settings-apply RESOLVER=recursive >/dev/null; printf '%s\n' "$HOME_ZONE" > "$DATA/custom.conf"; ctl setup
 assert_eq "servers: one at home" "192.168.1.10" "$(servers)"
 
-# --- an older Android keeps nobody off ---------------------------------------------------
-start "older Android"; passes 2
-assert_eq "older Android: asked once, as the supervisor starts" "localnet clear 3003" "$(calls_after "$mark" | grep '^localnet')"
-new_log_has 'local networks:' && fail "older Android: logged" || pass
-diag_says "older Android: diag" "this Android keeps nobody off them"
+# --- before Android 17 nobody is kept off --------------------------------------------------
+# Whatever tables there are: Android 16 has one of them from the start (localnet
+# says that this is not what it knows), and all once Google Play has updated that
+# part of it.
+keeps_nobody_off() {
+    diag_says "$1: diag" "this Android keeps nobody off them"
+    new_log_has 'local networks:' && fail "$1: logged" || pass
+}
+older() {
+    echo "$1" > "$STUB_STATE/sdk"; start "$2"; passes 2
+    assert_eq "$2: nothing is run for it" "" "$(calls_after "$mark" | grep '^localnet')"
+    keeps_nobody_off "$2"
+    [ ! -s "$OPEN.3003" ] && pass || fail "$2: an exception that nobody needs: $(cat "$OPEN.3003")"
+    mark="$(calls_mark)"; stop
+    assert_eq "$2: nothing to take away" "" "$(calls_after "$mark" | grep '^localnet')"
+}
+android_starts
+older 34 "Android 14"
+: > "$STUB_STATE/localnet.odd"; older 36 "Android 16"; rm -f "$STUB_STATE/localnet.odd"
+home; older 36 "Android 16, updated by Play"; rm -f "$GUARDED"
+# From Android 17 on they say it, if they are there.
+echo 37 > "$STUB_STATE/sdk"; start "Android 17 without tables"; passes 2
+assert_eq "Android 17 without tables: asked once, as the supervisor starts" "localnet clear 3003" "$(calls_after "$mark" | grep '^localnet')"
+keeps_nobody_off "Android 17 without tables"
 mark="$(calls_mark)"; stop
-assert_eq "older Android: nothing to take away" "" "$(calls_after "$mark" | grep '^localnet')"
+assert_eq "Android 17 without tables: nothing to take away" "" "$(calls_after "$mark" | grep '^localnet')"
 
 # --- a server at home ----------------------------------------------------------------------
 # What an earlier run left, or r7, goes first; and Unbound may reach its server
@@ -261,8 +280,10 @@ wait_for 10 [ ! -s "$OPEN.9999" ] && pass || fail "a killed update: what it left
 mark="$(calls_mark)"; sleep 3
 assert_eq "a killed update: once" "" "$(calls_after "$mark" | grep '^localnet clear 9999')"
 stop
-# An older Android lets "nobody" there too.
-rm -f "$GUARDED"; mark="$(calls_mark)"; ctl update-lists --force >/dev/null 2>&1
-assert_eq "lists at home: older Android: as ever, not looked up" "9999 9999 0" "$(ran near.txt) $(looked)"
+# An older Android lets "nobody" there too, whatever tables it has.
+echo 36 > "$STUB_STATE/sdk"; mark="$(calls_mark)"; ctl update-lists --force >/dev/null 2>&1
+assert_eq "lists at home: Android 16: as ever, not looked up" "9999 9999 0" "$(ran near.txt) $(looked)"
+rm -f "$GUARDED"; echo 37 > "$STUB_STATE/sdk"; mark="$(calls_mark)"; ctl update-lists --force >/dev/null 2>&1
+assert_eq "lists at home: Android 17 without tables: as ever, not looked up" "9999 9999 0" "$(ran near.txt) $(looked)"
 
 done_testing

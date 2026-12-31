@@ -61,8 +61,8 @@ node tests/webui/part-home.cjs light         # one part of it, light or dark
   host's real Unbound (CI's is older than the bundled one).
 - `tests/test_cacheage.sh` checks the cache ageing on Unbound's dump format.
 - `tests/emulator/smoke.sh` runs the built zip with the bundled Unbound on
-  Android emulators in CI: Android 14, and Android 17 for its packet filter
-  ("Local networks on Android 17", below).
+  Android emulators in CI: Android 14; 17, for its packet filter ("Local
+  networks on Android 17", below); and 16, which has some of that already.
 - CI also runs shellcheck; see `.github/workflows/build.yml` for the exact
   command. It runs the tests in two jobs at once: part 1 the files in
   `PART1` (with shellcheck and the WebUI test), part 2 every other file,
@@ -392,8 +392,12 @@ downloaded from a server at home: downloads run as `nobody`.
   for one (`allowLocalNetAccess` refuses all but `system_server`). So
   `localnet open UID WHAT...` writes them: it looks up where each address is
   off limits (`map_netd_local_net_access_map`), makes those exceptions, and
-  takes any other of that user's away. Without these tables, on Android 16 and
-  before, nothing is ever done.
+  takes any other of that user's away.
+- **Before Android 17 nothing of this is done**, whatever tables there are
+  (`keeps_users_off` asks for the version). Android 16 has the list of local
+  networks from the start, and every one of these tables once Google Play has
+  updated that part of Android. But its filter keeps no user below 10000 off,
+  and the updated one asks these tables on Android 17 alone.
 - **What is open.** For 3003: each server that may be on a local network and
   that the configuration names by address (`localnet_servers`, whenever
   `unbound.conf` is written: your own servers in the settings, and

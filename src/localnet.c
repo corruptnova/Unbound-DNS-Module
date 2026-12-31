@@ -15,6 +15,9 @@
  *                                 on this interface all the same
  *   uid_permission_chunk          who holds the permission
  *
+ * Android 16 can have the same tables, but keeps no such user off: whoever runs
+ * this has to know (keeps_users_off in lib/localnet.sh).
+ *
  * An exception is what is made here, one for each address, and only where the
  * first table has it off limits. Android makes exceptions itself, for an app
  * whose owner picked a device for it. Of others in that table it looks at the
@@ -43,8 +46,7 @@
  *       What is open to UID, as "open" prints it.
  *
  *   localnet [-d DIR] clear UID
- *       Nothing is, nor does UID hold the permission by an entry of r7's. Its
- *       exit status says whether this Android keeps anyone off at all.
+ *       Nothing is, nor does UID hold the permission by an entry of r7's.
  *
  * UID: one of the phone's own users, never an app (10000 and up): who may go
  * where is the phone's owner's to say, app by app. DIR: another place for the

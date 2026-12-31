@@ -9,6 +9,10 @@
 # hotspot's device over TCP; and a blocklist on a server at home does not
 # download.
 #
+# Before 17 no user below 10000 was kept off, though Android 16 can have the same
+# tables: all of them, once Google Play has updated that part of it. So its
+# version tells, not they (keeps_users_off).
+#
 # Android has a table of exceptions, too: this user may reach this address.
 # bin/localnet makes one for each server there that Unbound's configuration
 # names, and one for a hotspot's interface while hotspot.sh has rules for it:
@@ -29,6 +33,9 @@
 
 LOCALNET_OFF="$DATA/localnet.off"       # when it crashed, and what Android logged
 RT_TABLES="${UNBOUND_RT_TABLES:-/data/misc/net/rt_tables}"  # netd writes it as a network comes up
+
+# keeps_users_off: whether this Android does.
+keeps_users_off() { [ "$(getprop ro.build.version.sdk 2>/dev/null)" -ge 37 ] 2>/dev/null; }
 
 # localnet_servers: the DNS servers that may be on a local network, by address,
 # all on one line in run/localnet.servers: your own ones from the settings, and
@@ -53,8 +60,8 @@ localnet_servers() {
         && mv -f "$RUN/localnet.servers.tmp" "$RUN/localnet.servers"
 }
 
-# localnet_start: at the supervisor's start: $localnet_limited, whether this
-# Android keeps anyone off. What an earlier run left goes: exceptions, and
+# localnet_start: at the supervisor's start: $localnet_limited, whether there is
+# anything to do here at all. What an earlier run left goes: exceptions, and
 # what r7 wrote (after an update without a reboot it can still be there).
 localnet_start() {
     localnet_open=""; localnet_asked=""; localnet_said=""; localnet_ifaces=""
@@ -62,9 +69,11 @@ localnet_start() {
     localnet_ended=""           # the pid of one that ended, not judged yet
     localnet_looks_left=0       # so many passes more, soon after each other
     rm -f "$RUN/localnet" "$RUN/localnet.look" "$RUN/localnet.failed"
-    localnet_limited=1
+    localnet_limited=0
+    keeps_users_off || return 0
     "$BIN/localnet" clear "$UB_UID" >/dev/null 2>&1
-    if [ $? = 2 ]; then localnet_limited=0; return 0; fi
+    [ $? != 2 ] || return 0             # it has no such tables
+    localnet_limited=1
     true > "$RUN/localnet.download"; _localnet_download_left
 }
 
@@ -246,7 +255,7 @@ localnet_allow() {
 # Android that keeps nobody off.
 home_server_open() {
     local host address
-    [ ! -e "$LOCALNET_OFF" ] && "$BIN/localnet" list "$DL_UID" >/dev/null 2>&1 || return 1
+    [ ! -e "$LOCALNET_OFF" ] && keeps_users_off && "$BIN/localnet" list "$DL_UID" >/dev/null 2>&1 || return 1
     host="${1#https://}"; host="${host%%/*}"; host="${host%%:*}"
     address="$("$BIN/dropexec" local "$DL_UID" "$DL_UID" "$UB_UID" "$host" 2>/dev/null)"
     [ -n "$address" ] && _android_runs || return 1
@@ -275,7 +284,8 @@ home_server_close() {
 
 localnet_info() {
     local output status servers words
-    output="$("$BIN/localnet" list "$UB_UID" 2>&1)"; status=$?
+    output=""; status=2
+    if keeps_users_off; then output="$("$BIN/localnet" list "$UB_UID" 2>&1)"; status=$?; fi
     servers=""; read -r servers 2>/dev/null < "$RUN/localnet.servers"
     if [ "$status" = 2 ]; then words="this Android keeps nobody off them"
     elif [ -e "$LOCALNET_OFF" ]; then words="off since $(head -n 1 "$LOCALNET_OFF")"

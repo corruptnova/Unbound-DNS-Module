@@ -8,7 +8,7 @@ works; this file is about where things stand.
 ## Where things stand
 
 - **v1.26.3-r9** is prepared, not released: the owner asked for its PR on
-  2026-12-31, after their test of item 84. It holds items 84 to 87: DNS servers
+  2026-12-31, after their test of item 84. It holds items 84 to 88: DNS servers
   at home on Android 17 again; lookups back within seconds after a dead spot;
   and networks that swallow DNS noticed within some two minutes. The version
   bump is left out of the PR on purpose: once `versions.env` on `main` names a
@@ -986,6 +986,18 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     for the hidden server name (70), which would have stayed hidden on the next
     network as long. Hardly seen in r8, whose passes are 30 s apart unless
     something wakes the supervisor.
+88. **Android 16 was not left alone** (2026-12-31; found by reading all of r9's
+    changes once more, never released). Since 84 the module took the tables for
+    the rule: with Android's list of local networks there, users are kept off
+    them. But Android 16 has that list from the start, and all of 17's tables
+    once Google Play has updated that part of Android, and keeps no user below
+    10000 off (read in the branches `android16-release`, `-qpr1`, `-qpr2`,
+    `android17-release` and `-qpr2`). So with a DNS server at home or a hotspot,
+    the log and the diagnostics said for nothing that Unbound cannot be let past
+    Android's filter; and after such an update there were exceptions that nobody
+    needs, and with them the warning on Home should Android crash. The version
+    of Android decides now (`keeps_users_off`), and CI has an emulator with
+    Android 16.
 
 ## What is left
 

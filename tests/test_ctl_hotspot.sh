@@ -210,7 +210,11 @@ rm -f "$STUB_STATE/ip6tables.noconntrack"; ctl stop >/dev/null; wait_for 10 daem
 
 # --- Android 17 keeps Unbound off the hotspot's network: let past to its devices while there are rules -----
 let_past() { [ "$(cat "$STUB_STATE/localnet.open.3003")" = "$1" ]; }
-echo %wlan2 > "$STUB_STATE/localnet.guarded"; android_starts; log_mark="$(wc -l < "$DATA/log/module.log")"; start
+echo %wlan2 > "$STUB_STATE/localnet.guarded"; android_starts
+echo 36 > "$STUB_STATE/sdk"; mark="$(calls_mark)"; start; passes 2
+v4_whole wlan2 && ! calls_after "$mark" | grep -q '^localnet' && pass || fail "hotspot: Android 16 keeps nobody off: nothing run for it: $(calls_after "$mark" | grep '^localnet')"
+ctl stop >/dev/null; wait_for 10 daemon_gone
+echo 37 > "$STUB_STATE/sdk"; log_mark="$(wc -l < "$DATA/log/module.log")"; start
 wait_for 10 let_past %wlan2 && pass || fail "hotspot: Android 17: Unbound may answer over TCP: $(cat "$STUB_STATE/localnet.open.3003")"
 logged "local networks: Unbound may reach every device on wlan2" && pass || fail "hotspot: Android 17: logged"
 assert_contains "hotspot: Android 17: diag" "Unbound on local networks: may reach every device on wlan2" "$(ctl diag)"
@@ -219,7 +223,7 @@ ctl settings-apply HOTSPOT=1 >/dev/null; wait_for 10 let_past %wlan2 && pass || 
 hotspot; wait_for 10 let_past "" && pass || fail "hotspot: Android 17: it ends: closed"
 mark="$(calls_mark)"; passes 2
 calls_after "$mark" | grep -q '^localnet' && fail "hotspot: Android 17: none running: nothing run for it" || pass
-rm -f "$STUB_STATE/localnet.guarded"; ctl stop >/dev/null; wait_for 10 daemon_gone
+rm -f "$STUB_STATE/localnet.guarded" "$STUB_STATE/sdk"; ctl stop >/dev/null; wait_for 10 daemon_gone
 
 # --- an inotifyd that cannot watch ip_forward still watches for "disable" ---------------------------------
 if command -v toybox >/dev/null 2>&1; then
