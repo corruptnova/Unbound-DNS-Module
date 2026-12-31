@@ -658,6 +658,17 @@ ctl allow-add doubleclick.net >/dev/null
 wait_until 15 "allowlisted domain resolves again" resolves doubleclick.net
 wait_until 15 "unlisted domain still resolves" resolves www.wikipedia.org
 
+# HaGeZi's lists: from GitHub, or from the mirrors he names while GitHub does not
+# have them. Where none of them has it, that is not the module: a note.
+hagezi_id="$(ctl list-add https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/light.txt HaGeZi)"
+ctl update-lists >/dev/null 2>&1 || true
+hagezi="$(ctl lists | tr '{' '\n' | grep '"name":"HaGeZi"')"
+hagezi_count="$(printf '%s' "$hagezi" | sed -n 's/.*"count":\([0-9]*\).*/\1/p')"
+hagezi_from="$(printf '%s' "$hagezi" | sed -n 's/.*"from":"\([^"]*\)".*/\1/p')"
+if [ "${hagezi_count:-0}" -gt 10000 ]; then ok "HaGeZi's list downloads ($hagezi_count domains, from ${hagezi_from:-GitHub})"
+else echo "note: HaGeZi's list does not download from anywhere now: $hagezi"; fi
+ctl list-remove "$hagezi_id" >/dev/null
+
 say "a certificate authority turned off in Android settings"
 # The root of the chain raw.githubusercontent.com sends: its store file, as
 # Android keeps it when a user turns the certificate off (DER, in
