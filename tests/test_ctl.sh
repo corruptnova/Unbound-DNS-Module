@@ -246,6 +246,73 @@ ctl list-remove "$idg" >/dev/null
 assert_eq "none left of a removed list" "" "$(grep "^$idg" "$DATA/lists/mirrors.list")"
 assert_eq "and the other list's stay" "$second" "$(sed -n "s/^$id1	//p" "$DATA/lists/mirrors.list")"
 rm -f "$DATA/lists/mirrors.list"
+
+# Only what has changed is fetched, and only then is there a new blocklist.
+# asked_with: the conditions sent, each with the server it went to.
+asked_with() {
+    tail -n "+$((mark + 1))" "$STUB_STATE/calls.log" \
+        | awk '/^curl -H /{ sent = substr($0, 9) } /^curl https/ { if (sent != "") { split($2, part, "/"); printf "%s: %s|", part[3], sent }; sent = "" }'
+}
+reloads() { tail -n "+$((mark + 1))" "$STUB_STATE/calls.log" | grep -c '^unbound-control reload'; }
+meta1() { sed -n "s/^$1=//p" "$DATA/lists/cache/$id1.meta"; }
+echo '"v1"' > "$STUB_STATE/www/hosts.txt.etag"; echo 'Thu, 31 Dec 2026 08:09:35 GMT' > "$STUB_STATE/www/abp.txt.modified"
+assert_ok "fetched whole at first" update_all
+assert_eq "with no condition" "" "$(asked_with)"
+assert_eq "compressed, each" 2 "$(tail -n "+$((mark + 1))" "$STUB_STATE/calls.log" | grep -c '^curl --compressed')"
+made="$(stat -c '%i %Y' "$DATA/blocklist.conf")"
+sed -i 's/^updated=.*/updated=1000/' "$DATA/lists/cache/$id1.meta"
+assert_ok "again, nothing has changed" update_all
+by_date='lists.example: If-Modified-Since: Thu, 31 Dec 2026 08:09:35 GMT|'
+assert_eq "each asked for only if it has: by its ETag, or by its date" "lists.example: If-None-Match: \"v1\"|$by_date" "$(asked_with)"
+assert_contains "the log says so" "lists: https://lists.example/hosts.txt has not changed" "$(tail -n 8 "$DATA/log/module.log")"
+assert_contains "their copies stay" '"ads.example.com." always_nxdomain' "$(cat "$DATA/blocklist.conf")"
+assert_eq "no new blocklist" "$made" "$(stat -c '%i %Y' "$DATA/blocklist.conf")"
+assert_eq "and Unbound left alone" 0 "$(reloads)"
+assert_eq "it counts as an update all the same" "ok 3" "$(meta1 status) $(meta1 count)"
+[ "$(meta1 updated)" -gt 1000 ] && pass || fail "up to date as of now: $(meta1 updated)"
+# One of them changes.
+printf '0.0.0.0 ads.example.com\n0.0.0.0 newcomer.example.com\n' > "$STUB_STATE/www/hosts.txt"; echo '"v2"' > "$STUB_STATE/www/hosts.txt.etag"
+assert_ok "one has changed" update_all
+assert_contains "it is in the new blocklist" '"newcomer.example.com." always_nxdomain' "$(cat "$DATA/blocklist.conf")"
+assert_eq "its new ETag is kept" '"v2"' "$(meta1 etag)"
+# What makes the copy unfit: another parser, a week gone by, another address, no
+# copy, a download that failed is none.
+echo '# a new version' >> "$MOD/lib/blocklist.awk"
+update_all >/dev/null; assert_eq "a new version of the parser: whole" "" "$(asked_with)"
+update_all >/dev/null; assert_contains "and with it, by the ETag again" 'If-None-Match: "v2"' "$(asked_with)"
+sed -i "s/^whole=.*/whole=$(( $(date +%s) - 604801 ))/" "$DATA/lists/cache/$id1.meta"
+update_all >/dev/null; assert_not_contains "a week gone by: whole" 'If-None-Match' "$(asked_with)"
+touch "$STUB_STATE/curl.fail"; update_all >/dev/null 2>&1; rm -f "$STUB_STATE/curl.fail"
+update_all >/dev/null; assert_contains "after one that failed: still by the ETag" 'If-None-Match: "v2"' "$(asked_with)"
+assert_eq "and it is not failing any more" "ok " "$(meta1 status) $(meta1 failing)"
+rm -f "$DATA/lists/cache/$id1.parsed"
+update_all >/dev/null; assert_not_contains "no copy: whole" 'If-None-Match' "$(asked_with)"
+assert_contains "and it is in use" '"newcomer.example.com." always_nxdomain' "$(cat "$DATA/blocklist.conf")"
+ctl list-mirror-add "$id1" "$first" >/dev/null; echo "https://lists.example/hosts.txt" > "$STUB_STATE/curl.gone"
+update_all >/dev/null; assert_eq "from a mirror: its own address's ETag is not for that" "lists.example: If-None-Match: \"v2\"|$by_date" "$(asked_with)"
+update_all >/dev/null; assert_eq "the mirror's own is" "one.example: If-None-Match: \"v2\"|$by_date" "$(asked_with)"
+assert_contains "and it is still said to be from there" '"from":"one.example"' "$(list1)"
+rm -f "$STUB_STATE/curl.gone"; ctl list-mirror-remove "$id1" "$first" >/dev/null
+# What a server says is not taken for what it is not.
+printf '"odd\001 \\n"\n' > "$STUB_STATE/www/hosts.txt.etag"
+update_all >/dev/null; assert_eq "an odd ETag is not kept" "" "$(meta1 etag)"
+awk 'BEGIN { for (i = 0; i < 300; i++) printf "x" }' > "$STUB_STATE/www/hosts.txt.etag"
+update_all >/dev/null; assert_eq "nor a very long one" "" "$(meta1 etag)"
+# Something else that goes into the blocklist has changed: a new one, though no
+# list has.
+echo '"v3"' > "$STUB_STATE/www/hosts.txt.etag"; update_all >/dev/null
+mkdir -p "$DATA/lists/local"; echo by-hand.example > "$DATA/lists/local/by-hand"
+assert_ok "a local list put there by hand" update_all
+assert_contains "is in it after the next update" '"by-hand.example." always_nxdomain' "$(cat "$DATA/blocklist.conf")"
+rm -f "$DATA/lists/local/by-hand"; update_all >/dev/null
+assert_not_contains "and gone with it" 'by-hand.example' "$(cat "$DATA/blocklist.conf")"
+printf 'server:\n' > "$DATA/blocklist.conf"
+update_all >/dev/null; assert_contains "a blocklist.conf that is not the one made: made again" '"ads.example.com."' "$(cat "$DATA/blocklist.conf")"
+mark="$(wc -l < "$STUB_STATE/calls.log")"; made="$(stat -c '%i' "$DATA/blocklist.conf")"
+ctl rebuild >/dev/null; [ "$(stat -c '%i' "$DATA/blocklist.conf")" != "$made" ] && pass || fail "rebuild makes it anew whatever has changed"
+# As it was, for what follows.
+rm -f "$STUB_STATE"/www/*.etag "$STUB_STATE"/www/*.modified
+printf '0.0.0.0 ads.example.com\n0.0.0.0 track.example.com\n0.0.0.0 cdn.ok.example.org\n' > "$STUB_STATE/www/hosts.txt"; update_all >/dev/null
 # What follows starts from an update that failed, as before this.
 touch "$STUB_STATE/curl.fail"; update_all >/dev/null 2>&1; rm -f "$STUB_STATE/curl.fail"
 
@@ -694,6 +761,11 @@ assert_contains "new blocklist kept across that restart" '"restarted.example."' 
 assert_contains "no report for that restart" '"blocklist_error":""' "$(ctl status)"
 wait_for 10 jump_present && pass || fail "redirect back after that restart"
 ctl block-remove restarted.example >/dev/null
+# The same lists again: Unbound, which runs here, is left alone.
+ctl rebuild >/dev/null; last_ok="$(sed -n 's/^LAST_UPDATE_OK=//p' "$DATA/settings.conf")"
+assert_ok "an update that brings nothing new" update_all
+assert_eq "no reload for it" 0 "$(reloads)"
+sed -i "s/^LAST_UPDATE_OK=.*/LAST_UPDATE_OK=$last_ok/" "$DATA/settings.conf"      # as it was
 # The same from a list update: the update fails, but its downloads were
 # fine, so it is not tried again within the hour with the very blocklist
 # Unbound could not load.

@@ -20,6 +20,7 @@ LOCAL_LISTS="$LISTS/local"
 SOURCES="$LISTS/sources.list"
 MIRRORS="$LISTS/mirrors.list"           # ID<TAB>ADDRESS: where else a list can be had
 MIRRORS_MAX=5                           # of the user's own, for one list
+BLOCK_MADE="$DATA/blocklist.made"       # what blocklist.conf was made from (blocklist_current)
 ALLOW="$LISTS/allow.list"
 OWN_BLOCK="$LISTS/block.list"
 APPS="$LISTS/apps.list"    # apps left out of the blocking, a package a line

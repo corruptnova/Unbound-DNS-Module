@@ -5,11 +5,16 @@
 # (the clock check): a Date header, $STUB_STATE/http-date or now. An empty
 # --cacert file fails as the real one does: once connected, with 77. The
 # last --cacert file it was given is copied to $STUB_STATE/curl.cacert.
-out=""; url=""; wout=""; dump=""; noca=0
+# A download is known by a -w that goes to stderr: it says the HTTP status there,
+# and the ETag and date in www/<basename>.etag and .modified. Asked with one of
+# these (-H), the file has not changed: 304.
+out=""; url=""; wout=""; dump=""; noca=0; report=0; header=""
 while [ $# -gt 0 ]; do
     case "$1" in
         -o) out="$2"; shift 2 ;;
-        -w) wout="$2"; shift 2 ;;
+        -w) case "$2" in '%{stderr}'*) report=1 ;; *) wout="$2" ;; esac; shift 2 ;;
+        -H) header="$2"; echo "curl -H $2" >> "$STUB_STATE/calls.log"; shift 2 ;;
+        --compressed) echo "curl --compressed" >> "$STUB_STATE/calls.log"; shift ;;
         -D) dump="$2"; shift 2 ;;
         --connect-to) echo "curl --connect-to $2" >> "$STUB_STATE/calls.log"; shift 2 ;;
         --no-alpn) echo "curl --no-alpn" >> "$STUB_STATE/calls.log"; shift ;;
@@ -67,4 +72,11 @@ i=0; while [ -e "$STUB_STATE/curl.hold" ] && [ "$i" -lt 300 ]; do
     sleep 0.2; i=$((i + 1))
 done
 [ -f "$src" ] || { echo "curl: (6) Could not resolve host" >&2; exit 6; }
+if [ "$report" = 1 ]; then
+    etag="$(cat "$src.etag" 2>/dev/null)"; modified="$(cat "$src.modified" 2>/dev/null)"; http=200
+    if [ -n "$etag" ] && [ "$header" = "If-None-Match: $etag" ]; then http=304; fi
+    if [ -n "$modified" ] && [ "$header" = "If-Modified-Since: $modified" ]; then http=304; fi
+    printf '\nunbound-dns http=%s\nunbound-dns etag=%s\nunbound-dns modified=%s\n' "$http" "$etag" "$modified" >&2
+    [ "$http" = 200 ] || exit 0
+fi
 if [ -n "$out" ]; then cp "$src" "$out"; else cat "$src"; fi

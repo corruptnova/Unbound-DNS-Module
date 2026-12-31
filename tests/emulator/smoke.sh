@@ -658,6 +658,13 @@ ctl allow-add doubleclick.net >/dev/null
 wait_until 15 "allowlisted domain resolves again" resolves doubleclick.net
 wait_until 15 "unlisted domain still resolves" resolves www.wikipedia.org
 
+# Compressed, with Android's own zlib; and only what has changed.
+sh_dev "$MOD/bin/curl -V" | has '^Features:.* libz' && ok "curl can take compressed downloads" \
+    || bad "curl without zlib: $(sh_dev "$MOD/bin/curl -V 2>&1")"
+ctl update-lists --force >/dev/null 2>&1
+sh_dev "tail -n 3 /data/adb/unbound/log/module.log" | has 'StevenBlack/hosts/master/hosts has not changed' \
+    && ok "a second update fetches nothing that is the same" || bad "a second update: $(sh_dev "tail -n 5 /data/adb/unbound/log/module.log")"
+
 # HaGeZi's lists: from GitHub, or from the mirrors he names while GitHub does not
 # have them. Where none of them has it, that is not the module: a note.
 hagezi_id="$(ctl list-add https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/light.txt HaGeZi)"

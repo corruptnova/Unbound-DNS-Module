@@ -20,7 +20,7 @@
 # $STUB_STATE/prove-dies, Unbound exits meanwhile and there is no answer
 # (once). "local" prints the address in $STUB_STATE/home/HOST; without that
 # file, HOST is on the internet.
-echo "dropexec $*" >> "$STUB_STATE/calls.log"
+printf '%s\n' "dropexec $*" >> "$STUB_STATE/calls.log"
 mode="$1"; shift
 case "$mode" in
     run) shift 3; exec "$@" ;;
