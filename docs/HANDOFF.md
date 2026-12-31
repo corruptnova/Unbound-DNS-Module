@@ -24,18 +24,13 @@ next item.
   until then `main` stays at r8. Then `main` moves up to the last commit on that branch
   that belongs to r9: nothing but item 90 and documentation came after `b4eb16d` so
   far.
-- **Started, nothing built yet:** ideas the owner picked on 2026-12-31. Known so far:
-  - *Skip blocklists that have not changed.* Every list server tried answers "not
-    modified" to an `ETag` (OISD, StevenBlack, HaGeZi's mirrors, adaway,
-    someonewhocares). But OISD and HaGeZi change several times a day, so a daily update
-    finds a new one each time; StevenBlack changes about every four days. Compressed
-    downloads would save more, 62 to 76 %: the module's curl is built without zlib.
-  - *Remember networks that block encrypted DNS by the server's name* (item 70 has
-    how that is found out today). In `dumpsys connectivity`, the default network's
-    line names the Wi-Fi (`SSID: "..."` after `nc{`, seen on Android 14 and 17), and
-    for mobile data the access point (`extra:`).
-  - *Mirrors for any blocklist, set in the WebUI.* `list_addresses` (90) is where they
-    would come in.
+- **Proposed, nothing built yet:** three ideas the owner picked or raised on
+  2026-12-31, waiting for their yes, in two designs under `docs/superpowers/specs/`:
+  - `2026-12-31-blocklist-updates-design.md`: mirrors for any list, set in the WebUI;
+    lists that have not changed are not fetched again; compressed downloads, which
+    save the most.
+  - `2026-12-31-remember-networks-design.md`: networks that block encrypted DNS by the
+    server's name are remembered, and the name is hidden there from the start.
 - **Branches:** `main`, and the working branch
   `claude/unbound-dns-kernelsu-module-0d5kfl`. No scheduled tasks are running.
 
