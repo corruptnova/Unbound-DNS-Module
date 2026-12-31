@@ -203,11 +203,11 @@ build_curl() {
         # HTTPS-only client for blocklist downloads. The CA bundle is passed
         # at runtime (built from Android's system store). zlib, for compressed
         # downloads, is Android's own libz.so, one of the libraries the NDK has for
-        # programs to use.
+        # programs to use: by its path there, so that no zlib of this computer is found.
         ./configure --host="$(abi_host "$ABI")" --prefix=/ \
             --with-openssl="$DEPS" --disable-shared --enable-static \
             --without-ca-bundle --without-ca-path --without-ca-fallback \
-            --without-libpsl --with-zlib --without-brotli --without-zstd \
+            --without-libpsl --with-zlib="$TOOLCHAIN/sysroot/usr" --without-brotli --without-zstd \
             --without-libidn2 --without-nghttp2 --without-nghttp3 --without-ngtcp2 \
             --without-libssh2 --without-librtmp \
             --disable-ldap --disable-ldaps --disable-rtsp --disable-dict --disable-telnet \
@@ -216,9 +216,13 @@ build_curl() {
             --disable-websockets --disable-ntlm --disable-docs --disable-manual \
             >"$BUILD/curl-configure.log" 2>&1 \
             || { tail -40 "$BUILD/curl-configure.log"; die "curl configure failed"; }
-        grep -q '^#define HAVE_LIBZ 1' lib/curl_config.h || die "curl was configured without zlib"
         make -j"$JOBS" >"$BUILD/curl-build.log" 2>&1 \
             || { tail -40 "$BUILD/curl-build.log"; die "curl build failed"; }
+        # Without it configure only leaves it out.
+        case "$("$TOOLCHAIN/bin/llvm-readelf" -d src/curl)" in
+            *'[libz.so]'*) ;;
+            *) die "curl was built without zlib" ;;
+        esac
         install -m 0755 src/curl "$OUT/curl"
     )
 }
