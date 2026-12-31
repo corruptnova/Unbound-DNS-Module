@@ -1049,6 +1049,11 @@ and [older notes](#older-notes).
     which NextDNS answers nowhere). See "Networks remembered" in
     `docs/internals/networks.md`; design in
     `docs/superpowers/specs/2026-12-31-remember-networks-design.md`.
+    - The emulators leave such a Wi-Fi and come back (Android 14, 16 and 17, run
+      52990666713): the name is hidden 2 to 3 seconds after Android uses it again, and no
+      lookup has to fail first. Connections must be cut on the Wi-Fi alone for that. In
+      the first run they were cut on mobile data too, and as Android's own check of a
+      Wi-Fi asks Unbound, it took Android over a minute to use the Wi-Fi again.
     - Found while testing: with a DNS server at home, watching `rt_tables` on every
       Android left a `run/localnet.look` behind that only Android 17 picks up, and woke
       the supervisor each time.

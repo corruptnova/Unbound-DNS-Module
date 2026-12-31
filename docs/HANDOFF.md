@@ -22,7 +22,9 @@ next item.
   encrypted DNS by the server's name remembered; blocklists no longer lost when the
   storage is full; and two needless lines out of the log view. On the working branch,
   `CHANGELOG.md` under "Unreleased". The owner approved the designs, but neither a pull
-  request nor the release yet; `MODULE_REVISION` is still 9.
+  request nor the release yet; `MODULE_REVISION` is still 9. They have a test zip of it
+  (2026-12-31, `056e1eb`, all of CI green), which calls itself r9, so the manager will
+  offer them the real r10.
 - **r7 is pulled** (it crashed Android 17 whenever an app was removed, item 81): a
   pre-release with a warning and no zip. It may be deleted.
 - **Branches:** `main`, and the working branch
