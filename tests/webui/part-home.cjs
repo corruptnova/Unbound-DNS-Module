@@ -119,12 +119,20 @@ require('./harness.cjs')(async (t) => {
   check('held off shown in the status card', (await t.text('#status-sub')).includes('cannot resolve names on this network'));
   check('held off: red dot', await page.isVisible('#status-dot.bad'));
   await t.shot('cannot-resolve');
+  // The switch to the network's servers is tried while nothing is blocked yet.
+  t.statusPatch = { network_dns: '10.0.2.3' };
+  const reads = () => t.executed.filter((command) => /ctl\.sh '?status'?$/.test(command)).length;
+  const readBefore = reads();   // the second one from here on starts once the first is drawn
+  for (let i = 0; i < 100 && reads() < readBefore + 3; i++) await page.waitForTimeout(100);
+  check('held off: until the switch has worked', (await t.text('#status-text')) === 'Not blocking', await t.text('#status-text'));
+  t.statusPatch = null;
   // The network's DNS servers appear (the supervisor looks within a pass):
   // Unbound forwards to them and keeps blocking.
   t.setState('dns-servers', ' /10.0.2.3 ');
   check('network DNS fallback: status', await status('Network DNS fallback'), await t.text('#status-text'));
   check('network DNS fallback: amber dot', await page.isVisible('#status-dot.warn'));
-  check('network DNS fallback: says blocking still works', (await t.text('#status-sub')).includes('Blocking still works'));
+  // Its text follows a moment after it.
+  check('network DNS fallback: says blocking still works', await t.until(() => document.getElementById('status-sub').textContent.includes('Blocking still works')), await t.text('#status-sub'));
   check('network: the fallback in its line', await t.until(() => document.getElementById('net-line').textContent.startsWith("Wi-Fi · network's DNS"), null, 25000)
     && await page.isVisible('#net-dot.warn'), await t.text('#net-line'));
   await t.shot('network-dns-fallback');

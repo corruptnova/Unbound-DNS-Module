@@ -18,7 +18,8 @@
     // Still blocking through the network's DNS servers (amber), or not
     // blocking at all (red): held off, or DNS failing with falling back off.
     if (status.health_error && status.redirect_enabled) {
-      if (status.network_dns) return ['warn', 'Network DNS fallback', status.health_error];
+      // Both while the switch to the network's servers is only being tried.
+      if (status.network_dns && !status.bypassed) return ['warn', 'Network DNS fallback', status.health_error];
       return ['bad', status.bypassed ? 'Not blocking' : 'Cannot resolve on this network', status.health_error];
     }
     if (status.redirect_active) return ['ok', 'Protecting all DNS', status.resolver_label || 'Recursive'];
