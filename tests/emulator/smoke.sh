@@ -239,6 +239,8 @@ forward-zone:
     case "$out" in *'"applied":true'*) ;; *) bad "custom.conf with a DNS server at home for $*: $out" ;; esac
 }
 home_answers() { tcp_gets answered 127.0.0.1 5335 "r$RANDOM$RANDOM.at-home.example" phone; }
+# Is it set up (dns_at_home)? Not where the emulator did not get on its Wi-Fi.
+home_set() { [ -n "${home_dns_pid:-}" ]; }
 # A name that only the internet's servers know about: did that server pass it on?
 home_gets_all() {
     local name="r$RANDOM$RANDOM.wikipedia.org"
@@ -350,6 +352,7 @@ why_unresolved() {
 # A function, as wait_until cannot run `ctl` inside `sh -c`.
 blocked_has() { ctl blocked | has "\"name\":\"$1\""; }
 status_has() { ctl status | has "$1"; }
+nothing_reported() { status_has '"network_dns":""' && status_has '"health_error":""'; }
 redirect_active() { sh_dev "iptables -w -t nat -C OUTPUT -j UNBOUND_DNS && echo yes" | has yes; }
 redirect_inactive() { ! redirect_active; }
 # What the root manager's module list shows: the supervisor puts the status
@@ -549,13 +552,20 @@ need_mobile() {
     return 1
 }
 # Some boots come up on the emulated mobile network with Wi-Fi not yet
-# connected; that is the runner, not the module. Turn Wi-Fi on and give it a
-# minute. Still not on Wi-Fi by Android's own account then: skip this stage
+# connected, or with one that Android found no internet on; that is the runner,
+# not the module. Turn Wi-Fi on and give it a minute, then off and on, and
+# another. Still not on Wi-Fi by Android's own account then: skip this stage
 # with a note. Android on Wi-Fi but the module not asking its server (also
 # when the module calls it mobile data): a failure.
+on_wifi() { wait_quietly 60 ln_asking || android_wifi; }
 sh_dev "svc wifi enable" || true
-if ! wait_quietly 60 ln_asking && ! android_wifi; then
-    echo "note: Android's default network stayed mobile data, not Wi-Fi; skipped the local names checks"
+if ! on_wifi; then
+    echo "note: Android's default network is mobile data, not Wi-Fi; turning Wi-Fi off and on"
+    net_diag
+    sh_dev "svc wifi disable; sleep 5; svc wifi enable" || true
+fi
+if ! on_wifi; then
+    echo "note: it stayed mobile data; skipped the local names checks, and all with a DNS server at home"
     ln_line
     net_diag
 elif wait_until 60 "local names: asking the Wi-Fi's DNS server" ln_asking; then
@@ -1168,7 +1178,7 @@ cut_unbound_except -D
 # Checks wait longer each time (up to 5 minutes); "redirect on" asks at once.
 ctl redirect on >/dev/null
 wait_until 60 "back to normal once Unbound resolves again" status_has '"network_dns":""'
-status_has '"health_error":""' && ok "nothing reported afterwards" || bad "still reported: $(ctl status)"
+wait_until 10 "nothing reported afterwards" nothing_reported || ctl status
 wait_until 10 "module list says running again" desc_has "[Running · "
 
 say "the same on a network that swallows lookups without a word"
@@ -1292,8 +1302,8 @@ echo "$out" | has '"applied":true' && ok "Quad9 set" || bad "Quad9: $out"
 said0="$(said_blocked)"
 wait_until $noticed "cut by name: the name is hidden by itself" name_hidden
 wait_until 30 "cut by name: resolves over DNS-over-TLS" resolves www.gnu.org
-status_has '"network_dns":""' && status_has '"health_error":""' && ok "cut by name: Unbound itself answers, nothing reported" \
-    || bad "cut by name: $(ctl status)"
+# The name is hidden a moment before the rest is cleared.
+wait_until 10 "cut by name: Unbound itself answers, nothing reported" nothing_reported || ctl status
 wait_until 10 "cut by name: module list says running" desc_has "[Running · Quad9"
 said1="$(said_blocked)"
 [ "${said1:-0}" -le "${said0:-0}" ] && ok "cut by name: no warning" || bad "cut by name: a warning, though hiding helped ($said0 -> $said1 in the log)"
@@ -1308,8 +1318,7 @@ cut_dot -D
 cut_name -D >/dev/null
 ctl redirect on >/dev/null
 wait_until 60 "nothing cut: back to DNS-over-TLS" status_has '"network_dns":""'
-network_has '"name_hidden":false,"dot_blocked":false' && ok "nothing cut: the name is sent again, nothing said" \
-    || bad "nothing cut: $(ctl network)"
+wait_until 10 "nothing cut: the name is sent again, nothing said" network_has '"name_hidden":false,"dot_blocked":false' || ctl network
 sh_dev "grep -E 'health:|network check:|notify:' /data/adb/unbound/log/module.log | tail -n 14" || true
 out="$(ctl settings-apply RESOLVER=recursive)"
 echo "$out" | has '"applied":true' && ok "back to recursive" || bad "back to recursive: $out"
@@ -1369,10 +1378,12 @@ restore_logged() { sh_dev "grep -c 'put back our rules that were removed: iptabl
 wait_until 10 "restore logged" restore_logged
 
 say "an app removed while the module runs, with a DNS server at home"
-wait_until 20 "the DNS server at home answers" home_answers
+! home_set || wait_until 20 "the DNS server at home answers" home_answers
 app_removed "the module running"
-wait_until 20 "it still does" home_answers
-home_exceptions "an app removed"
+if home_set; then
+    wait_until 20 "it still does" home_answers
+    home_exceptions "an app removed"
+fi
 
 say "hot install (hotinstall.sh run as KernelSU runs it)"
 # KernelSU runs hotinstall.sh like a boot script, through its busybox, with
@@ -1432,8 +1443,10 @@ if lnp_on; then
     out="$(lnp_block2)"
     [ "$out" = none ] && ok "r7's entry in Android's table is gone" || bad "r7's entry is still in Android's table: $out"
 fi
-wait_until 40 "the DNS server at home answers (after the takeover)" home_answers || { echo "     answer: $hs_out"; lnp_diag; }
-home_exceptions "after the takeover"
+if home_set; then
+    wait_until 40 "the DNS server at home answers (after the takeover)" home_answers || { echo "     answer: $hs_out"; lnp_diag; }
+    home_exceptions "after the takeover"
+fi
 app_removed "after a hot install"
 sh_dev "svc wifi enable" || true
 ho_t1="$(sh_dev "date '+%Y-%m-%d %H:%M:%S'")"    # the old supervisor logged its own stop
@@ -1553,7 +1566,7 @@ dump_failed
 # until the owner allows it. The crash is r7's: an app removed while the table of
 # permissions has an entry that Android did not make. (So this shows, too, that
 # app_removed above would see one.)
-if lnp_on; then
+if lnp_on && home_set; then
     say "Android's system process restarted, with a DNS server at home"
     sh_dev "settings delete global captive_portal_http_url; settings delete global captive_portal_https_url; svc wifi disable; sleep 3; svc wifi enable" >/dev/null
     wait_until 90 "the DNS server at home answers" home_answers || { echo "     answer: $hs_out"; lnp_diag; }

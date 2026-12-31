@@ -237,6 +237,10 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     stage turns Wi-Fi on and waits up to 60 s. It is skipped only when
     Android itself says the default network is not Wi-Fi (tightened in
     PR #23); Android on Wi-Fi with the module saying otherwise fails.
+    Since 2026-12-31 it turns Wi-Fi off and on before it gives up, and if it
+    does, the later checks with a DNS server at home are skipped too: on an
+    Android 14 whose Wi-Fi Android found no internet on (2 of some 100 stored
+    runs), they failed for want of that server.
 34. **Hide server name** (PR #21, `bb2f648`): setting `HIDE_SNI` (default
     0) writes `tls-use-sni: no` for an encrypted resolver; the certificate
     is still checked. `health_why` in `daemon.sh` says the network may block
