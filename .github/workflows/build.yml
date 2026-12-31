@@ -21,7 +21,7 @@ jobs:
   versions:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ inputs.ref }}
       - name: Pin any missing source checksums
@@ -31,7 +31,7 @@ jobs:
             echo "::warning title=Unpinned sources::versions.env had empty sha256 pins; they were filled from this download. Commit them:"
             git diff versions.env
           fi
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: versions
           path: versions.env
@@ -48,7 +48,7 @@ jobs:
       PART: ${{ matrix.part }}
       PART1: test_ctl.sh test_ctl_fallback.sh test_ctl_localnames.sh
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ inputs.ref }}
       - name: Install test tools
@@ -73,7 +73,7 @@ jobs:
           # $PART1 unquoted: split into its file names.
           if [ "$PART" = 1 ]; then set -- $PART1; else set -- --except $PART1; fi
           sudo CI="$CI" sh tests/run.sh "$@"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         if: matrix.part == 1
         with:
           node-version: 22
@@ -83,7 +83,7 @@ jobs:
           npm install --no-save --prefix tests/webui playwright@1.63.0
           npx --prefix tests/webui playwright install --with-deps chromium
           node tests/webui/webui.test.cjs --screenshots webui-screenshots
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always() && matrix.part == 1
         with:
           name: webui-screenshots
@@ -98,10 +98,10 @@ jobs:
       matrix:
         abi: [arm64-v8a, armeabi-v7a, x86_64]
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ inputs.ref }}
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: versions
       # Binaries built before from the same inputs (scripts/build-inputs.sh:
@@ -114,11 +114,11 @@ jobs:
       - name: Reuse binaries built from the same inputs
         id: reuse
         if: ${{ !inputs.fresh }}
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: out/${{ matrix.abi }}
           key: ${{ steps.inputs.outputs.key }}
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         if: steps.reuse.outputs.cache-hit != 'true'
         with:
           path: .cache/src
@@ -128,7 +128,7 @@ jobs:
         run: scripts/build.sh ${{ matrix.abi }}
       - name: Keep the binaries for runs with the same inputs
         if: steps.reuse.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: out/${{ matrix.abi }}
           key: ${{ steps.inputs.outputs.key }}
@@ -136,11 +136,11 @@ jobs:
         run: |
           file out/${{ matrix.abi }}/unbound out/${{ matrix.abi }}/unbound-control out/${{ matrix.abi }}/unbound-anchor out/${{ matrix.abi }}/curl
           cat out/${{ matrix.abi }}/BUILDINFO
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: bin-${{ matrix.abi }}
           path: out/${{ matrix.abi }}/
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: failure()
         with:
           name: build-logs-${{ matrix.abi }}
@@ -152,13 +152,13 @@ jobs:
     needs: [versions, build]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ inputs.ref }}
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: versions
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           pattern: bin-*
           path: out/
@@ -169,7 +169,7 @@ jobs:
           for d in out/bin-*; do mv "$d" "out/${d#out/bin-}"; done
           scripts/package.sh
           ls -la dist/
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: module
           path: dist/
@@ -191,10 +191,10 @@ jobs:
             api: '37.2'
             ram: 4096M
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ inputs.ref }}
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: module
           path: dist/
