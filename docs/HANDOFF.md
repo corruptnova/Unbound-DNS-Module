@@ -19,9 +19,10 @@ next item.
   mirrors while GitHub does not have them.
 - **Built, not released** (items 91 to 95, for r10): mirrors for any blocklist, set in
   the WebUI; updates that fetch only what has changed, compressed; networks that block
-  encrypted DNS by the server's name remembered; no lists lost with the storage full; and two
-  needless lines out of the log view. On the working branch, `CHANGELOG.md` under "Unreleased". The owner approved the
-  designs, but neither a pull request nor the release yet; `MODULE_REVISION` is still 9.
+  encrypted DNS by the server's name remembered; blocklists no longer lost when the
+  storage is full; and two needless lines out of the log view. On the working branch,
+  `CHANGELOG.md` under "Unreleased". The owner approved the designs, but neither a pull
+  request nor the release yet; `MODULE_REVISION` is still 9.
 - **r7 is pulled** (it crashed Android 17 whenever an app was removed, item 81): a
   pre-release with a warning and no zip. It may be deleted.
 - **Branches:** `main`, and the working branch
