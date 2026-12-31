@@ -144,7 +144,7 @@ rm -f "$STUB_STATE/curl.exit"
 github=https://raw.githubusercontent.com/hagezi/dns-blocklists/main
 mirror=https://hagezi-mirror.dnsbunker.org
 gitlab=https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists
-asked() { tail -n "+$((mark + 1))" "$STUB_STATE/calls.log" | sed -n 's/^curl //p' | grep hagezi | tr '\n' ' '; }
+asked() { tail -n "+$((mark + 1))" "$STUB_STATE/calls.log" | sed -n 's/^curl //p' | grep "${1:-hagezi}" | tr '\n' ' '; }
 update_all() { mark="$(wc -l < "$STUB_STATE/calls.log")"; ctl update-lists --force; }
 printf '*.on-github.example\n' > "$STUB_STATE/www/pro.txt"
 idh="$(ctl list-add "$github/wildcard/pro.txt" "HaGeZi Pro")"
@@ -182,16 +182,72 @@ assert_eq "no mirror asked for it" "$github/wildcard/pro.txt " "$(asked)"
 rm -f "$STUB_STATE/curl.exit"
 ctl list-remove "$idh" >/dev/null; rm -f "$STUB_STATE/www/pro.txt"
 # Which addresses are his.
-addresses() { ( LIB_DIR="$MOD/lib"; . "$MOD/lib/common.sh"; . "$MOD/lib/lists.sh"; list_addresses "$1" | tr '\n' ' ' ); }
+addresses() { ( LIB_DIR="$MOD/lib"; . "$MOD/lib/common.sh"; . "$MOD/lib/lists.sh"; list_addresses "${2:-0123456789ab}" "$1" | tr '\n' ' ' ); }
 for form in "$github" https://raw.githubusercontent.com/hagezi/dns-blocklists/refs/heads/main \
     https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@main; do
     assert_eq "his: $form" "$form/adblock/pro.plus.txt $mirror/adblock/pro.plus.txt $gitlab/adblock/pro.plus.txt " \
         "$(addresses "$form/adblock/pro.plus.txt")"
 done
-for other in https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts https://raw.githubusercontent.com/hagezi/nrd/main/x.txt \
+stevenblack=https://raw.githubusercontent.com/StevenBlack/hosts
+assert_eq "StevenBlack's: on jsDelivr, too" "$stevenblack/master/alternates/fakenews/hosts https://cdn.jsdelivr.net/gh/StevenBlack/hosts@master/alternates/fakenews/hosts " \
+    "$(addresses "$stevenblack/master/alternates/fakenews/hosts")"
+for other in https://raw.githubusercontent.com/StevenBlack/other/master/hosts https://raw.githubusercontent.com/hagezi/nrd/main/x.txt \
     https://small.oisd.nl/ "$mirror/wildcard/pro.txt" "$github/" "$github/../../x/main/y.txt" "$github/wildcard/pro.txt?x=1"; do
     assert_eq "no mirror for $other" "$other " "$(addresses "$other")"
 done
+
+# Mirrors of the user's own: asked in turn when the list's own address fails,
+# before the built-in ones.
+list1() { ctl lists | tr '{' '\n' | grep '"name":"Test hosts"'; }
+first=https://one.example/hosts.txt; second=https://two.example/copy/hosts.txt
+assert_contains "no mirrors at first" '"mirrors":[],"built_in":[]' "$(list1)"
+assert_ok "a mirror for a list" ctl list-mirror-add "$id1" "$first"
+assert_ok "a second one" ctl list-mirror-add "$id1" "$second"
+assert_contains "lists json: in the order they were added" "\"mirrors\":[\"$first\",\"$second\"],\"built_in\":[]" "$(list1)"
+assert_json "lists json with mirrors of one's own" "$(ctl lists)"
+assert_fails "none twice" ctl list-mirror-add "$id1" "$first"
+assert_fails "not the list's own address" ctl list-mirror-add "$id1" https://lists.example/hosts.txt
+assert_fails "not for a list that is not there" ctl list-mirror-add 0123456789ab "$first"
+for bad in "http://one.example/x" 'https://x.example/$(id)' "https://x.example/a b" "one.example/x" ""; do
+    assert_fails "refused as a mirror: $bad" ctl list-mirror-add "$id1" "$bad"
+done
+assert_ok "lists without a problem: the mirrors are not asked" update_all
+assert_eq "its own address alone" "https://lists.example/hosts.txt " "$(asked /hosts.txt)"
+echo "https://lists.example/hosts.txt" > "$STUB_STATE/curl.gone"
+assert_ok "its own address fails" update_all
+assert_eq "the first mirror is asked" "https://lists.example/hosts.txt $first " "$(asked /hosts.txt)"
+assert_contains "and named" '"from":"one.example"' "$(list1)"
+echo "$first" >> "$STUB_STATE/curl.gone"
+assert_ok "the first mirror fails, too" update_all
+assert_eq "the second is asked" "https://lists.example/hosts.txt $first $second " "$(asked /hosts.txt)"
+assert_ok "a mirror removed" ctl list-mirror-remove "$id1" "$first"
+assert_contains "the other stays" "\"mirrors\":[\"$second\"]" "$(list1)"
+assert_fails "one that is not there" ctl list-mirror-remove "$id1" "$first"
+for n in 3 4 5 6; do ctl list-mirror-add "$id1" "https://m$n.example/hosts.txt" >/dev/null; done
+assert_contains "five at most: says so" "5 mirrors" "$(ctl list-mirror-add "$id1" https://m7.example/hosts.txt 2>&1)"
+assert_eq "and no more are kept" 5 "$(grep -c "^$id1" "$DATA/lists/mirrors.list")"
+# One of the user's own goes before the built-in ones, and one that is both is
+# asked once.
+printf '%s\t%s\n' aaaaaaaaaaaa https://mine.example/pro.txt aaaaaaaaaaaa "$gitlab/wildcard/pro.txt" >> "$DATA/lists/mirrors.list"
+assert_eq "own mirrors first, none twice" "$github/wildcard/pro.txt https://mine.example/pro.txt $gitlab/wildcard/pro.txt $mirror/wildcard/pro.txt " \
+    "$(UNBOUND_DATA="$DATA" addresses "$github/wildcard/pro.txt" aaaaaaaaaaaa)"
+# A list that fails gets its update as soon as it has another address.
+for n in 3 4 5 6; do ctl list-mirror-remove "$id1" "https://m$n.example/hosts.txt" >/dev/null; done
+ctl list-mirror-remove "$id1" "$second" >/dev/null
+assert_fails "no address left that works" update_all
+assert_contains "it fails" '"status":"error"' "$(list1)"
+assert_ok "another address for it" ctl list-mirror-add "$id1" "$second"
+wait_for 15 eval 'list1 | grep -q "\"from\":\"two.example\""' && pass || fail "fetched from there at once: $(list1)"
+rm -f "$STUB_STATE/curl.gone"
+wait_for 10 eval '! [ -d "$DATA/run/update.lock" ]'
+# A list that goes takes its mirrors along.
+idg="$(ctl list-add https://gone.example/abp.txt)"; ctl list-mirror-add "$idg" https://one.example/abp.txt >/dev/null
+ctl list-remove "$idg" >/dev/null
+assert_eq "none left of a removed list" "" "$(grep "^$idg" "$DATA/lists/mirrors.list")"
+assert_eq "and the other list's stay" "$second" "$(sed -n "s/^$id1	//p" "$DATA/lists/mirrors.list")"
+rm -f "$DATA/lists/mirrors.list"
+# What follows starts from an update that failed, as before this.
+touch "$STUB_STATE/curl.fail"; update_all >/dev/null 2>&1; rm -f "$STUB_STATE/curl.fail"
 
 assert_ok "allow-add" ctl allow-add Track.Example.com
 assert_not_contains "allowlisted name unblocked" '"track.example.com."' "$(cat "$DATA/blocklist.conf")"

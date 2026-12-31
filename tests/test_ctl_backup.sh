@@ -29,7 +29,8 @@ rm -f "$DOWNLOADS"; mkdir "$DOWNLOADS"
 ctl settings-apply RESOLVER=custom "FORWARDERS=$F1,9.9.9.11@853#dns11.quad9.net" CACHE_MIN_TTL=300 HIDE_SNI=1 HOTSPOT=0 REBIND_ALLOW=nas.example.com,plex.direct >/dev/null
 ctl set refresh_hours 48
 : > "$LISTS/sources.list"; rm -f "$LISTS/local"/*
-ctl list-add https://lists.example.org/one.txt "List one" >/dev/null
+_one="$(ctl list-add https://lists.example.org/one.txt "List one")"
+ctl list-mirror-add "$_one" https://mirror.example.org/one.txt; ctl list-mirror-add "$_one" https://again.example.org/one.txt
 _two="$(ctl list-add https://lists.example.org/two.txt "List (two)")"; ctl list-enable "$_two" 0
 ctl update-lists >/dev/null 2>&1
 ctl allow-add good.example.com >/dev/null; ctl block-add bad.example.com >/dev/null; ctl block-add worse.example.com >/dev/null
@@ -37,7 +38,7 @@ printf 'com.bank.app\ncom.game.fun\n' > "$LISTS/apps.list"
 printf 'server:\n    # my own "option", 100%% mine \\n\n    num-queries-per-thread: 512\n' > "$DATA/custom.conf"
 printf '0.0.0.0 local.example.org\n' > "$LISTS/local/my list.txt"
 printf 'x\n' > "$LISTS/local/.hidden"; printf 'odd.example.org\n' > "$LISTS/local/odd;name"
-cp -R "$LISTS/local" "$TMP/local.keep"; cp "$DATA/custom.conf" "$TMP/custom.keep"; cp "$LISTS/sources.list" "$TMP/sources.keep"
+cp -R "$LISTS/local" "$TMP/local.keep"; cp "$DATA/custom.conf" "$TMP/custom.keep"; cp "$LISTS/sources.list" "$TMP/sources.keep"; cp "$LISTS/mirrors.list" "$TMP/mirrors.keep"
 ctl redirect off >/dev/null
 : > "$STUB_STATE/device_config.fail"      # else the supervisor sees to LOGIN_TAB_OFF
 printf 'PRIVATE_DNS_SAVED=hostname\nLOGIN_TAB_OFF=1\n' >> "$DATA/settings.conf"
@@ -61,6 +62,8 @@ assert_eq "save: servers" "$F1
 9.9.9.11@853#dns11.quad9.net" "$(section servers "$BACKUP")"
 assert_eq "save: lists" "1${TAB:=$(printf '\t')}List one${TAB}https://lists.example.org/one.txt
 0${TAB}List (two)${TAB}https://lists.example.org/two.txt" "$(section lists "$BACKUP")"
+assert_eq "save: the lists' mirrors, by the lists' addresses" "https://lists.example.org/one.txt${TAB}https://mirror.example.org/one.txt
+https://lists.example.org/one.txt${TAB}https://again.example.org/one.txt" "$(section mirrors "$BACKUP")"
 assert_eq "save: allowlist" good.example.com "$(section allow "$BACKUP")"
 assert_eq "save: own blocklist" "bad.example.com worse.example.com" "$(section block "$BACKUP" | tr '\n' ' ' | sed 's/ $//')"
 assert_eq "save: apps" "com.bank.app com.game.fun" "$(section apps "$BACKUP" | tr '\n' ' ' | sed 's/ $//')"
@@ -130,6 +133,7 @@ other_choices() {
     ctl settings-apply RESOLVER=quad9 "FORWARDERS=1.1.1.1#one.one.one.one" CACHE_MIN_TTL=0 HIDE_SNI=0 THREADS=2 BLOCK_ANSWER=null REBIND_ALLOW= >/dev/null
     ctl set refresh_hours 6
     printf 'aaaaaaaaaaaa\t1\tOld\thttps://old.example.org/old.txt\n' > "$LISTS/sources.list"
+    printf 'aaaaaaaaaaaa\thttps://else.example.org/old.txt\n' > "$LISTS/mirrors.list"
     printf 'B old.example.org\n' > "$LISTS/cache/aaaaaaaaaaaa.parsed"; echo status=ok > "$LISTS/cache/aaaaaaaaaaaa.meta"
     rm -f "$LISTS/cache/$(printf %s https://lists.example.org/one.txt | md5sum | cut -c1-12)".*
     echo other.example.com > "$LISTS/allow.list"; echo mine.example.com > "$LISTS/block.list"; echo com.other.app > "$LISTS/apps.list"
@@ -141,7 +145,7 @@ other_choices
 # state: everything a restore changes, for comparing.
 state() {
     grep -vE '^(LAST_|REDIRECT|PRIVATE|LOGIN_TAB)' "$DATA/settings.conf" | LC_ALL=C sort
-    cat "$DATA/forwarders.list" "$LISTS/sources.list" "$LISTS/allow.list" "$LISTS/block.list" "$LISTS/apps.list" "$DATA/custom.conf"
+    cat "$DATA/forwarders.list" "$LISTS/sources.list" "$LISTS/mirrors.list" "$LISTS/allow.list" "$LISTS/block.list" "$LISTS/apps.list" "$DATA/custom.conf"
     for _f in "$LISTS/local"/*; do echo "== ${_f##*/}"; cat "$_f"; done
     cat "$DATA/blocklist.conf"
 }
@@ -167,6 +171,7 @@ assert_eq "restore: servers" "$F1
 9.9.9.11@853#dns11.quad9.net" "$(cat "$DATA/forwarders.list")"
 assert_contains "restore: options.conf follows" "abc123.dns.nextdns.io" "$(cat "$DATA/options.conf")"
 cmp -s "$LISTS/sources.list" "$TMP/sources.keep" && pass || fail "restore: lists: $(cat "$LISTS/sources.list")"
+cmp -s "$LISTS/mirrors.list" "$TMP/mirrors.keep" && pass || fail "restore: their mirrors: $(cat "$LISTS/mirrors.list")"
 assert_eq "restore: allowlist" good.example.com "$(cat "$LISTS/allow.list")"
 assert_eq "restore: own blocklist" "bad.example.com worse.example.com " "$(tr '\n' ' ' < "$LISTS/block.list")"
 assert_eq "restore: apps" "com.bank.app com.game.fun " "$(tr '\n' ' ' < "$LISTS/apps.list")"
@@ -203,6 +208,8 @@ ctl stop >/dev/null; wait_for 10 daemon_gone
     printf '[settings]\r\nRESOLVER=quad9\r\nCACHE_SIZE=huge\r\nNEW_THING=1\r\nREDIRECT=0\r\nLAST_UPDATE=5\r\nTHREADS=2\r\nREFRESH_HOURS=999\r\nCACHE_MIN_TTL=3000\r\nCACHE_MAX_TTL=600\r\nREBIND_ALLOW=a".example.com\r\n$(reboot)\r\n'
     printf '[servers]\r\n9.9.9.9#dns.quad9.net\r\nnot a server\r\n1.1.1.1"\\n#x\r\n'
     printf '[lists]\r\n1\tFine\thttps://lists.example.org/one.txt\r\n1\tFine again\thttps://lists.example.org/one.txt\r\n1\tPlain\thttp://lists.example.org/x.txt\r\n5\tBad\thttps://lists.example.org/y.txt\r\n1\tQuo"te\thttps://lists.example.org/z.txt\r\n'
+    printf '[mirrors]\r\nhttps://lists.example.org/one.txt\thttps://m.example.org/one.txt\r\nhttps://lists.example.org/one.txt\thttps://m.example.org/one.txt\r\n'
+    printf 'https://lists.example.org/one.txt\thttp://m.example.org/one.txt\r\nhttps://no.example.org/x.txt\thttps://m.example.org/x.txt\r\nodd\r\n'
     printf '[allow]\r\nGood.Example.com\r\n*.sub.example.org\r\nno good\r\n||abp.example.com^\r\n[block]\r\n"; reboot\r\nbad.example.com\r\nbad.example.com\r\n'
     printf '[apps]\r\ncom.bank.app\r\n../../etc\r\n[from the future]\r\nx\r\n'
     printf '[custom.conf]\r\n%s\r\n' "$(printf 'server:\n  chroot: ""\n' | base64)"
@@ -212,7 +219,7 @@ out="$(ctl backup-show unbound-dns-backup-edited.txt)"
 assert_json "edited: json" "$out"
 for expected in '"resolver_label":"Quad9 (encrypted)"' '"servers":["9.9.9.9#dns.quad9.net"]' '"lists":["Fine"]' '"allow":2' '"block":1' '"apps":1' \
         '"custom":false' '"local":["fine"]' '"saved":1798040000' '"module":""' \
-        'CACHE_SIZE' 'NEW_THING' 'REFRESH_HOURS' '2 servers' '3 lists' '2 entries of the allowlist' '1 entry of your blocklist' '1 app' \
+        'CACHE_SIZE' 'NEW_THING' 'REFRESH_HOURS' '2 servers' '3 lists' '3 mirrors of lists' '2 entries of the allowlist' '1 entry of your blocklist' '1 app' \
         'chroot' 'local list' 'from the future' 'CACHE_MIN_TTL' 'REBIND_ALLOW'; do
     assert_contains "edited: $expected" "$expected" "$out"
 done
@@ -220,6 +227,8 @@ assert_eq "edited: restored; used at the next start" '{"ok":true,"applied":false
 assert_eq "edited: settings" "RESOLVER=quad9
 THREADS=2" "$(grep -vE '^(LAST_|REDIRECT|PRIVATE|LOGIN_TAB)' "$DATA/settings.conf" | LC_ALL=C sort)"
 grep -qx LAST_UPDATE=5 "$DATA/settings.conf" && fail "edited: LAST_UPDATE from the file" || pass
+assert_eq "edited: mirrors: once, and only of a list that is there" "$(printf %s https://lists.example.org/one.txt | md5sum | cut -c1-12)${TAB}https://m.example.org/one.txt" \
+    "$(cat "$LISTS/mirrors.list")"
 assert_eq "edited: allowlist" "good.example.com sub.example.org " "$(tr '\n' ' ' < "$LISTS/allow.list")"
 assert_eq "edited: apps" com.bank.app "$(cat "$LISTS/apps.list")"
 assert_eq "edited: local lists" fine "$(ls -A "$LISTS/local")"

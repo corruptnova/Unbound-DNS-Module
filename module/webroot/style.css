@@ -261,6 +261,11 @@ body.busy .top-bar::after {
 .items li.wrap { flex-wrap: wrap; }
 .item-more { flex-basis: 100%; min-width: 0; display: flex; flex-direction: column; gap: 12px; align-items: flex-start; }
 .item-more .field { align-self: stretch; }
+/* A list's mirrors, below its address. */
+.mirrors { align-self: stretch; display: flex; flex-direction: column; gap: 8px; }
+.mirrors ul { list-style: none; margin: 0; padding: 0; }
+.items .mirrors li { min-height: 48px; padding: 0; gap: 8px; border: 0; }
+.mirrors li .grow, .mirrors input { flex: 1; min-width: 0; }
 .item-open { border: 0; background: none; padding: 0; text-align: left; cursor: pointer; }
 .item-main { flex: 1; min-width: 0; }
 .item-title { font: 400 16px/24px var(--md-font); letter-spacing: 0.5px; overflow-wrap: anywhere; }

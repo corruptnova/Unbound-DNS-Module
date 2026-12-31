@@ -18,6 +18,8 @@ LISTS="$DATA/lists"
 CACHE="$LISTS/cache"
 LOCAL_LISTS="$LISTS/local"
 SOURCES="$LISTS/sources.list"
+MIRRORS="$LISTS/mirrors.list"           # ID<TAB>ADDRESS: where else a list can be had
+MIRRORS_MAX=5                           # of the user's own, for one list
 ALLOW="$LISTS/allow.list"
 OWN_BLOCK="$LISTS/block.list"
 APPS="$LISTS/apps.list"    # apps left out of the blocking, a package a line
@@ -128,19 +130,21 @@ normalise_domain() {
 
 json_esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\000-\037'; }
 
-# json_lines FILE: the file's non-empty lines as a JSON array of strings.
-json_lines() {
+# json_items: the non-empty lines of what is piped in, as a JSON array of
+# strings. json_lines FILE: a file's.
+json_items() {
     local first line
     printf '['
     first=1
-    [ -f "$1" ] && while read -r line; do
+    while read -r line; do
         [ -n "$line" ] || continue
         [ $first = 1 ] || printf ','
         first=0
         printf '"%s"' "$(json_esc "$line")"
-    done < "$1"
+    done
     printf ']'
 }
+json_lines() { if [ -f "$1" ]; then json_items < "$1"; else printf '[]'; fi; }
 
 json_bool() { if [ "$1" = 1 ] || [ "$1" = true ]; then printf true; else printf false; fi; }
 

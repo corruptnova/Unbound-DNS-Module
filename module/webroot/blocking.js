@@ -20,6 +20,42 @@
   // --- the lists ------------------------------------------------------------------
 
   const open = new Set(); // ids of the lists whose address is shown
+  const typedMirrors = new Map(); // what was typed into a list's mirror field, by its id
+
+  // mirrorsOf: the addresses asked in turn when the list's own fails: one's
+  // own, which can be removed, those the module knows, and a field for another.
+  function mirrorsOf(list) {
+    const rows = [
+      ...list.mirrors.map((address) => el('li', {},
+        el('div', { class: 'item-sub grow' }, address),
+        el('button', {
+          type: 'button', class: 'icon-btn', 'aria-label': `Remove the mirror ${address}`, title: 'Remove',
+          onclick: () => act(() => ctl('list-mirror-remove', list.id, address), 'Mirror removed'),
+        }, icon('close')))),
+      ...list.built_in.map((address) => el('li', {},
+        el('div', { class: 'item-sub grow' }, address), el('span', { class: 'muted small' }, 'Built in'))),
+    ];
+    const input = el('input', {
+      type: 'url', inputmode: 'url', placeholder: 'https://…', autocapitalize: 'off', spellcheck: 'false',
+      'aria-label': `Another address for ${list.name}`,
+    });
+    input.value = typedMirrors.get(list.id) || '';
+    input.addEventListener('input', () => typedMirrors.set(list.id, input.value));
+    const add = async (event) => {
+      event.preventDefault();
+      const address = input.value.trim();
+      if (!address) return;
+      if (!/^https:\/\//i.test(address)) { toast('Only https:// addresses are supported.', true); return; }
+      input.blur();       // the list may be drawn anew
+      const ok = await act(() => ctl('list-mirror-add', list.id, address),
+        list.status === 'error' ? 'Mirror added; downloading…' : 'Mirror added');
+      if (ok) { typedMirrors.delete(list.id); live.lists.refresh(); }
+    };
+    return el('div', { class: 'mirrors' },
+      el('div', { class: 'item-sub' }, rows.length ? 'If that fails, these are asked in this order:' : 'Another address to ask if that one fails:'),
+      rows.length ? el('ul', {}, ...rows) : null,
+      el('form', { class: 'row gap', autocomplete: 'off', onsubmit: add }, input, el('button', { type: 'submit', class: 'btn' }, 'Add mirror')));
+  }
 
   function sourceItem(list) {
     const toggle = el('input', { type: 'checkbox', 'aria-label': `Enable ${list.name}` });
@@ -39,8 +75,9 @@
     }
     const more = el('div', { class: 'item-more' },
       el('div', { class: 'item-sub' }, list.url),
+      mirrorsOf(list),
       confirmButton(`Remove ${list.name}`, () => act(() => ctl('list-remove', list.id), `${list.name} removed`),
-        { class: 'btn', text: 'Remove', armedText: 'Tap again to remove' }));
+        { class: 'btn', text: 'Remove list', armedText: 'Tap again to remove' }));
     const head = el('button', { type: 'button', class: 'item-main item-open' },
       el('span', { class: 'item-title block' }, list.name), details);
     const show = () => {
@@ -115,9 +152,9 @@
   let drawn = ''; // what the rows show now
   live.lists.draw((lists) => {
     // They stay as they are until it changes: a Remove waiting for its second
-    // tap would be a new one.
+    // tap would be a new one. Nor while a mirror's address is being typed.
     const toDraw = JSON.stringify([lists.sources, lists.local, lists.sources.map((list) => ago(list.updated))]);
-    if (toDraw !== drawn) {
+    if (toDraw !== drawn && !document.activeElement.matches('.mirrors input')) {
       drawn = toDraw;
       $('sources').replaceChildren(
         ...lists.sources.map(sourceItem),

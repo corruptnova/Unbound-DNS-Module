@@ -43,6 +43,7 @@ backup_write() {
         echo "REFRESH_HOURS=$(setting_get REFRESH_HOURS 24)"
         echo "[servers]"; grep -v '^[[:space:]]*$' "$FORWARDERS" 2>/dev/null
         echo "[lists]"; cut -f2- "$SOURCES" 2>/dev/null
+        echo "[mirrors]"; _backup_mirror_lines
         # Lists a person may have edited: each line ended, and none that
         # reads as a section.
         for file in "allow $ALLOW" "block $OWN_BLOCK" "apps $APPS"; do
@@ -62,6 +63,16 @@ backup_write() {
         done
         echo "[end]"
     } > "$1" && [ "$(tail -n 1 "$1")" = "[end]" ]
+}
+
+# _backup_mirror_lines: LIST-ADDRESS<TAB>MIRROR for each of the user's own mirrors.
+_backup_mirror_lines() {
+    local id enabled name url mirror
+    [ -f "$SOURCES" ] || return 0
+    # shellcheck disable=SC2034  # only skipped
+    while IFS="$TAB" read -r id enabled name url; do
+        list_mirrors "$id" | while IFS= read -r mirror; do printf '%s\t%s\n' "$url" "$mirror"; done
+    done < "$SOURCES"
 }
 
 # cmd_backup_save: a new file in Download. Apps can write there, so it is
@@ -151,11 +162,12 @@ backup_read() {
     local file
     valid_backup "$1" || die "not the name of a backup"
     _backup_split "$1"
-    for file in notes settings forwarders sources apps; do true > "$restore_dir/$file"; done
+    for file in notes settings forwarders sources mirrors apps; do true > "$restore_dir/$file"; done
     _backup_head
     _backup_settings
     _backup_servers "$1"
     _backup_lists
+    _backup_mirrors
     _backup_note_count "$(_backup_domains "$restore_dir/raw/allow" "$restore_dir/allow")" "entry of the allowlist" "entries of the allowlist"
     _backup_note_count "$(_backup_domains "$restore_dir/raw/block" "$restore_dir/block")" "entry of your blocklist" "entries of your blocklist"
     _backup_apps
@@ -181,7 +193,7 @@ _backup_split() {
     backup_id="$(sha256sum < "$file" | cut -d' ' -f1)"
     # awk takes a line whole into memory, and no backup has one this long.
     [ "$(fold -b -w 8192 < "$file" | wc -l)" = "$(wc -l < "$file")" ] || die "$1 is not a backup of this module"
-    for section in settings servers lists allow block apps custom.conf names head other; do
+    for section in settings servers lists mirrors allow block apps custom.conf names head other; do
         true > "$restore_dir/raw/$section"
     done
     LC_ALL=C awk -v folder="$restore_dir/raw/" -v locals="$BACKUP_LOCAL_N" -v bom="$(printf '\357\273\277')" \
@@ -281,6 +293,22 @@ _backup_lists() {
     _backup_note_count "$invalid" "list" "lists"
 }
 
+# _backup_mirrors: the user's own mirrors of the lists the backup holds.
+_backup_mirrors() {
+    local url mirror id invalid
+    invalid=0
+    while IFS="$TAB" read -r url mirror; do
+        id="$(url_id "$url")"
+        if ! valid_url "$mirror" || ! grep -q "^$id$TAB" "$restore_dir/sources" \
+            || [ "$(grep -c "^$id$TAB" "$restore_dir/mirrors")" -ge "$MIRRORS_MAX" ]; then
+            invalid=$((invalid + 1)); continue
+        fi
+        grep -qxF -- "$id$TAB$mirror" "$restore_dir/mirrors" \
+            || printf '%s\t%s\n' "$id" "$mirror" >> "$restore_dir/mirrors"
+    done < "$restore_dir/raw/mirrors"
+    _backup_note_count "$invalid" "mirror of a list" "mirrors of lists"
+}
+
 _backup_apps() {
     local package invalid
     invalid=0
@@ -367,6 +395,7 @@ _restore_install() {
     chown 0:"$UB_UID" "$restore_dir/custom.conf" 2>/dev/null
     chmod 0640 "$restore_dir/custom.conf"
     mv -f "$restore_dir/custom.conf" "$DATA/custom.conf" && mv -f "$restore_dir/sources" "$SOURCES" \
+        && mv -f "$restore_dir/mirrors" "$MIRRORS" \
         && mv -f "$restore_dir/allow" "$ALLOW" && mv -f "$restore_dir/block" "$OWN_BLOCK" || return 1
     rm -f "$LOCAL_LISTS"/* 2>/dev/null
     for file in "$restore_dir/local"/*; do
@@ -392,7 +421,7 @@ _do_restore() {
         || { _restore_failed "a blocklist update is running; try again once it is done"; return 1; }
     # What was logged of blocked lookups so far is counted first.
     was_recording="$(opt LOG_BLOCKED)"; [ "$was_recording" = 1 ] && blocked_fold
-    APPLY_FILES="$APPLY_FILES $SOURCES $ALLOW $OWN_BLOCK $APPS"
+    APPLY_FILES="$APPLY_FILES $SOURCES $MIRRORS $ALLOW $OWN_BLOCK $APPS"
     if ! backup_files || ! cp -a "$LOCAL_LISTS" "$RUN/backup/local" 2>/dev/null; then
         rm -rf "$RUN/backup"; unlock update
         _restore_failed "the phone's storage is full"; return 1

@@ -37,6 +37,34 @@ require('./harness.cjs')(async (t) => {
   await page.click('#update-btn');
   check('list: from a mirror when its own address fails', await t.has('#sources', 'just now from hagezi-mirror.dnsbunker.org', 30000), await t.text('#sources'));
   t.dropState('curl.gone');
+  // Its mirrors: those the module knows, and one's own before them.
+  const mirrorField = page.getByLabel('Another address for HaGeZi Pro');
+  const shownMirrors = () => page.locator('#sources .mirrors li .grow').allTextContents();
+  check('mirrors: the built-in ones are shown', (await shownMirrors()).join(' ') === 'https://hagezi-mirror.dnsbunker.org/wildcard/pro.txt https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/pro.txt'
+    && (await t.text('#sources .mirrors')).includes('Built in'), (await shownMirrors()).join(' '));
+  await mirrorField.fill('http://mine.example.org/pro.txt');
+  await mirrorField.press('Enter');
+  check('mirrors: https only', await t.toast('Only https:// addresses are supported.'), await t.text('#toast'));
+  // What is being typed stays, whatever changes meanwhile.
+  await mirrorField.fill('https://mine.example.org/pr');
+  const drawnAnew = t.executed.filter((c) => c.includes("'lists'")).length;
+  const id = t.file('lists/sources.list').split('\t')[0];
+  await t.ctl('list-enable', id, '0'); await t.ctl('list-enable', id, '1');
+  for (let i = 0; i < 200 && t.executed.filter((c) => c.includes("'lists'")).length < drawnAnew + 3; i++) await page.waitForTimeout(100);
+  check('mirrors: a field being typed in stays', (await mirrorField.inputValue()) === 'https://mine.example.org/pr' && await mirrorField.evaluate((field) => field === document.activeElement));
+  await mirrorField.pressSequentially('o.txt');
+  await mirrorField.press('Enter');
+  check('mirrors: one added', await t.toast('Mirror added') && await t.has('#sources .mirrors', 'https://mine.example.org/pro.txt'), await t.text('#toast'));
+  check('mirrors: asked before the built-in ones', (await shownMirrors())[0] === 'https://mine.example.org/pro.txt' && (await shownMirrors()).length === 3, (await shownMirrors()).join(' '));
+  check('mirrors: kept', t.file('lists/mirrors.list') === `${id}\thttps://mine.example.org/pro.txt\n`, t.file('lists/mirrors.list'));
+  check('mirrors: the field is empty again', (await mirrorField.inputValue()) === '');
+  await t.shot('list-mirrors', '#sources .mirrors');
+  await mirrorField.fill('https://mine.example.org/pro.txt'); await mirrorField.press('Enter');
+  check('mirrors: none twice', await t.toast('that mirror is already added'), await t.text('#toast'));
+  check('mirrors: a refused one can be corrected', (await mirrorField.inputValue()) === 'https://mine.example.org/pro.txt');
+  await mirrorField.fill('');
+  await page.getByLabel('Remove the mirror https://mine.example.org/pro.txt').click();
+  check('mirrors: removed', await t.toast('Mirror removed') && await t.hasNot('#sources .mirrors', 'mine.example.org') && t.file('lists/mirrors.list') === '', t.file('lists/mirrors.list'));
   // One by its address.
   await row('add');
   await page.fill('#custom-url', 'http://lists.example.org/x.txt');

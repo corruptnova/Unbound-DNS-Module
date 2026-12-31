@@ -51,6 +51,7 @@ source_add() {
 source_remove() {
     source_exists "$1" || die "no such list"
     grep -v "^$1$TAB" "$SOURCES" > "$SOURCES.tmp"; mv -f "$SOURCES.tmp" "$SOURCES"
+    if [ -f "$MIRRORS" ]; then grep -v "^$1$TAB" "$MIRRORS" > "$MIRRORS.tmp"; mv -f "$MIRRORS.tmp" "$MIRRORS"; fi
     rm -f "$CACHE/$1.parsed" "$CACHE/$1.meta"
     log "lists: removed $1"
 }
@@ -84,23 +85,52 @@ limit_words() {
     return 0
 }
 
-# list_addresses URL: where that list can be had, the first to ask first: URL
-# itself, and for HaGeZi's lists on GitHub (and on jsDelivr, which has them from
-# there) the mirrors he names himself, by the same path. GitHub has suspended his
-# account more than once, the last time on 2026-12-31.
-list_addresses() {
-    local path
-    echo "$1"
+# list_addresses ID URL: where that list can be had, the first to ask first: its
+# own address, the user's mirrors for it, and those the module knows of.
+list_addresses() { { echo "$2"; list_mirrors "$1"; builtin_mirrors "$2"; } | awk '!seen[$0]++'; }
+
+# list_mirrors ID: the user's own mirrors of that list, in the order they were
+# added.
+list_mirrors() { [ ! -f "$MIRRORS" ] || sed -n "s/^$1$TAB//p" "$MIRRORS"; }
+
+# builtin_mirrors URL: the mirrors of a list at that address that the module knows
+# of, by the same path.
+# - HaGeZi's lists on GitHub (and on jsDelivr, which has them from there): those he
+#   names himself. GitHub has suspended his account more than once, the last time
+#   on 2026-12-31.
+# - StevenBlack's: jsDelivr has the same files.
+builtin_mirrors() {
+    local path hosts
+    path=""; hosts=""
     case "$1" in
         https://raw.githubusercontent.com/hagezi/dns-blocklists/refs/heads/main/*) path="${1#*/refs/heads/main/}" ;;
         https://raw.githubusercontent.com/hagezi/dns-blocklists/main/*) path="${1#*/dns-blocklists/main/}" ;;
         https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/*) path="${1#*@latest/}" ;;
         https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@main/*) path="${1#*@main/}" ;;
-        *) return 0 ;;
+        https://raw.githubusercontent.com/StevenBlack/hosts/refs/heads/master/*) hosts="${1#*/refs/heads/master/}" ;;
+        https://raw.githubusercontent.com/StevenBlack/hosts/master/*) hosts="${1#*/hosts/master/}" ;;
     esac
-    case "$path" in ''|*..*|*[!A-Za-z0-9._/-]*) return 0 ;; esac
+    case "$path$hosts" in ''|*..*|*[!A-Za-z0-9._/-]*) return 0 ;; esac
+    if [ -n "$hosts" ]; then echo "https://cdn.jsdelivr.net/gh/StevenBlack/hosts@master/$hosts"; return 0; fi
     echo "https://hagezi-mirror.dnsbunker.org/$path"
     echo "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/$path"
+}
+
+# mirror_add ID ADDRESS, mirror_remove ID ADDRESS: with the storage full they fail,
+# and the mirrors are as they were.
+mirror_add() {
+    { cat "$MIRRORS" 2>/dev/null; printf '%s\t%s\n' "$1" "$2"; } > "$MIRRORS.tmp" 2>/dev/null
+    _mirrors_put && log "lists: $2 added as a mirror of $1"
+}
+mirror_remove() {
+    grep -vxF -- "$1$TAB$2" "$MIRRORS" > "$MIRRORS.tmp" 2>/dev/null
+    _mirrors_put && log "lists: $2 is no longer a mirror of $1"
+}
+_mirrors_put() {
+    if has_room "$LISTS" && mv -f "$MIRRORS.tmp" "$MIRRORS"; then return 0; fi
+    rm -f "$MIRRORS.tmp"
+    echo "error: the phone's storage is full; nothing has changed" >&2
+    return 1
 }
 
 # download_source ID URL: fetch + parse into the cache, from the first of its
@@ -117,7 +147,7 @@ download_source() {
         [ "$result" = 0 ] || [ -n "$why_not" ] || why_not="$download_error"
         [ "$result" = 1 ] || break
     done <<EOF
-$(list_addresses "$url")
+$(list_addresses "$id" "$url")
 EOF
     if [ "$result" = 0 ]; then
         count="$(grep -c '^B ' "$CACHE/$id.parsed")"

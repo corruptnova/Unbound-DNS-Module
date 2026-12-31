@@ -71,6 +71,8 @@ usage: ctl.sh <command> [args]
   list-add URL [NAME]        add an https blocklist URL
   list-remove ID             remove a blocklist
   list-enable ID 0|1         disable / enable a blocklist
+  list-mirror-add ID URL     another address of that list, for when its own fails
+  list-mirror-remove ID URL
   allow-add DOMAIN           never block DOMAIN (and its subdomains)
   allow-remove DOMAIN
   block-add DOMAIN           always block DOMAIN and its subdomains (*.DOMAIN works too)
@@ -212,10 +214,13 @@ lists_json() {
             printf '{"id":"%s","enabled":%s,"name":"%s","url":"%s",' \
                 "$(json_esc "$id")" "$(json_bool "$enabled")" "$(json_esc "$name")" "$(json_esc "$url")"
             # "from": the host of the mirror the copy in use came from, if one did.
-            printf '"updated":%s,"status":"%s","message":"%s","count":%s,"from":"%s"}' \
+            printf '"updated":%s,"status":"%s","message":"%s","count":%s,"from":"%s",' \
                 "$(json_num "$(meta_get "$id" updated)")" "$(json_esc "$(meta_get "$id" status)")" \
                 "$(json_esc "$(meta_get "$id" message)")" "$(json_num "$(meta_get "$id" count)")" \
                 "$(json_esc "$(meta_get "$id" from)")"
+            printf '"mirrors":'; list_mirrors "$id" | json_items
+            printf ',"built_in":'; builtin_mirrors "$url" | json_items
+            printf '}'
         done < "$SOURCES"
     fi
     printf '],"local":['
@@ -1004,6 +1009,25 @@ cmd_list_enable() {
     fi
 }
 
+# cmd_list_mirror_add ID URL: another address of a list, asked when those before it
+# fail. A list that does fail now is fetched at once.
+cmd_list_mirror_add() {
+    valid_id "$1" || die "invalid list id"
+    source_exists "$1" || die "no such list"
+    valid_url "$2" || die "invalid URL (https only, no spaces or quotes)"
+    [ "$(url_id "$2")" != "$1" ] || die "that is the list's own address"
+    ! list_mirrors "$1" | grep -qxF -- "$2" || die "that mirror is already added"
+    [ "$(list_mirrors "$1" | grep -c .)" -lt "$MIRRORS_MAX" ] || die "that list has $MIRRORS_MAX mirrors already; remove one first"
+    run_locked update 300 mirror_add "$1" "$2" || return 1
+    [ "$(meta_get "$1" status)" != error ] || nohup sh "$MODDIR/ctl.sh" update-lists --force >/dev/null 2>&1 &
+}
+
+cmd_list_mirror_remove() {
+    valid_id "$1" || die "invalid list id"
+    list_mirrors "$1" | grep -qxF -- "$2" || die "no such mirror"
+    run_locked update 300 mirror_remove "$1" "$2"
+}
+
 # cmd_allow_edit add|remove DOMAIN, cmd_block_edit add|remove DOMAIN: the user's
 # own lists.
 cmd_allow_edit() {
@@ -1119,6 +1143,8 @@ case "$cmd" in
     list-add) cmd_list_add "${1:-}" "${2:-}" ;;
     list-remove) cmd_list_remove "${1:-}" ;;
     list-enable) cmd_list_enable "${1:-}" "${2:-}" ;;
+    list-mirror-add) cmd_list_mirror_add "${1:-}" "${2:-}" ;;
+    list-mirror-remove) cmd_list_mirror_remove "${1:-}" "${2:-}" ;;
     allow-add|allow-remove) cmd_allow_edit "${cmd#allow-}" "${1:-}" ;;
     block-add|block-remove) cmd_block_edit "${cmd#block-}" "${1:-}" ;;
     apps) apps_json ;;
