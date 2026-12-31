@@ -4,7 +4,7 @@ Notes for module revisions. Releases list the bundled versions on top of
 these notes. Keep each entry to a line or two about what changed for the
 user; the how and why belong in the commit message.
 
-## Unreleased
+## v1.26.3-r9
 
 - On Android 17, Unbound can again use any DNS server on your home network, hotspot devices get answers over TCP, and blocklists on a server at home download. This uses exceptions that Android has for the purpose; other apps get none.
 - Should Android crash while such an exception is there, the module takes them out and leaves them out, until you press "Allow again" on Home.

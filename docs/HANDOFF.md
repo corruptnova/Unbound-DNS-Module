@@ -7,20 +7,18 @@ works; this file is about where things stand.
 
 ## Where things stand
 
-- **v1.26.3-r9** is prepared, not released: PR #59, asked for by the owner on
-  2026-12-31, after their test of item 84. It holds items 84 to 89: DNS servers
-  at home on Android 17 again; lookups back within seconds after a dead spot;
-  networks that swallow DNS noticed within some two minutes; and Recursive on
-  networks without working IPv6. The version bump is left out of the PR on
-  purpose: once `versions.env` on `main` names a version without a release, the
-  daily job publishes it, so merging would release r9 without the owner's word.
-  When they give it, see "To release by hand" below.
-- **main** (`8822392`) is **v1.26.3-r8**, PR #57 (Dependabot, this file) and
-  PR #58 (Dependabot's first, new versions of the pinned Actions).
-  r8, released 2026-12-30, was the urgent release for item 81, asked for by the
-  owner, as r7 crashes Android 17 whenever an app is removed. It also holds
-  items 72 to 75 (PR #55) and 76 to 80 (PR #56). Nobody has said yet how it runs
-  on a phone; the owner was still on an earlier build that day.
+- **v1.26.3-r9** holds items 84 to 89 (PR #59, asked for by the owner after
+  their test of item 84, and merged by them on 2026-12-31): DNS servers at home
+  on Android 17 again; lookups back within seconds after a dead spot; networks
+  that swallow DNS noticed within some two minutes; and Recursive on networks
+  without working IPv6. Whether it is out: see the releases; the `release`
+  workflow publishes it once all tests pass.
+- **v1.26.3-r8**, released 2026-12-30, was the urgent release for item 81, asked
+  for by the owner, as r7 crashes Android 17 whenever an app is removed. It also
+  holds items 72 to 75 (PR #55) and 76 to 80 (PR #56). Nobody has said yet how
+  it runs on a phone; the owner was still on an earlier build that day. After it
+  came PR #57 (Dependabot) and PR #58 (Dependabot's first, new versions of the
+  pinned Actions).
 - **Item 84 on the owner's phone** (2026-12-31, a test zip of the branch:
   `afb4fcb`, with 84 alone, or `40adf6c`, with all of it; Pixel 10 with Android
   17), with the hotspot on: Diagnostics says "may reach every device on" its
@@ -32,8 +30,8 @@ works; this file is about where things stand.
 - **r7 is pulled** (2026-12-30): the owner made it a pre-release with a
   warning on top, so "latest" was r6 until r8 came out. While `main` named r7
   in `versions.env`, its release had to stay: the daily job publishes the
-  version named there if it has no release. That holds for r8 now, and r7 may
-  be deleted.
+  version named there if it has no release. That holds for the newest release
+  now, and r7 may be deleted.
 - **The release pages** (2026-12-30): r7 has no zip any more, its
   `update.json` is r6's, and its warning links to r8. r6's zip was off its
   page for a while and is back: the original, from the `module` artifact of
@@ -1449,7 +1447,9 @@ passed, the emulator included.
 - To release by hand: bump `MODULE_REVISION` in `versions.env`, rename
   `## Unreleased` to `## v<unbound>-r<rev>` in `CHANGELOG.md` (see
   `9ce0d9d`), get it onto main (a PR, or a fast-forward when the owner
-  says so), then start `release` on main:
+  says so; not in a PR that they may merge before they want the release, as the
+  daily job publishes whatever version `main` names), then start `release` on
+  main:
   `gh api -X POST repos/corruptnova/Unbound-DNS-Module/actions/workflows/release.yml/dispatches -f ref=main`.
   In this session's cloud environment pushing a tag was refused by the
   egress proxy (HTTP 403), so the manual run was used.
