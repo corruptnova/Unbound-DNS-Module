@@ -108,12 +108,14 @@ hotspot_up() {
     local-data: "ok.example.com. A 192.0.2.7"
 X
 } > "$TMP/net.conf"
-on_net "$TMP/unbound" -c "$TMP/net.conf" > "$TMP/net.out" 2>&1 & pids="$pids $!"
+# (Not with on_net: $! would be a shell of its own, and Unbound stay when that ends.)
+"$NSENTER" -t "$net" -n "$TMP/unbound" -c "$TMP/net.conf" > "$TMP/net.out" 2>&1 & pids="$pids $!"
 
 # --- the module's Unbound, with its own unbound.conf and runtime.conf ------------------------
 # It gives up root for a user of its own, as on a phone.
 sed -e "s|/data/adb/unbound|$DATA|g" -e 's|^\( *username:\).*|\1 "nobody"|' -e 's|^\( *chroot:\).*|\1 ""|' \
     "$REPO_DIR/module/conf/unbound.conf" > "$DATA/unbound.conf"
+for_host_unbound "$DATA/unbound.conf"
 sed "s|/data/adb/unbound|$DATA|g" "$REPO_DIR/module/conf/control.conf" > "$DATA/control.conf"
 : > "$DATA/custom.conf"
 {

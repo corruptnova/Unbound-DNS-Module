@@ -123,7 +123,7 @@ wait_for 10 v6_whole wlan2 && pass || fail "hotspot: IPv6 rules soon after its a
 wait_for 5 grep -q 'protocol ipv6 pref 1 u32' "$TC.wlan2" && pass || fail "hotspot: port 53 out of the fast path"
 grep -q 'pref 2 bpf' "$TC.wlan2" && pass || fail "hotspot: the fast path itself left alone"
 [ "$(nl 'filter -I OUTPUT -j UNBOUND_HOTSPOT')" -lt "$(nl 'ip6tables -w -t nat -I PREROUTING')" ] && pass || fail "hotspot: IPv6: the way out for the answers before the way in"
-grep -q 'hotspot: devices on wlan2 go to Unbound (IPv4 and IPv6)' "$DATA/log/module.log" && pass || fail "hotspot: logged"
+wait_for 10 grep -q 'hotspot: devices on wlan2 go to Unbound (IPv4 and IPv6)' "$DATA/log/module.log" && pass || fail "hotspot: logged"
 grep -q ipv4only "$HOT" && grep -q ipv4only "$HOT6" && pass || fail "hotspot: NAT64 discovery let past"
 diag="$(ctl diag)"
 assert_contains "hotspot: diag: its interfaces" "hotspot: on, rules for wlan2; IPv6: wlan2" "$diag"
@@ -207,6 +207,23 @@ rm -f "$STUB_STATE/ip6tables.nonat"; ctl stop >/dev/null; wait_for 10 daemon_gon
 v4_whole wlan2 && [ ! -e "$HOT6" ] && [ ! -e "$OUT6" ] && ! grep -q HOTSPOT "$OUTPUT6" && pass || fail "hotspot: IPv6 answers cannot be let out: IPv4 alone: $(show)"
 assert_contains "hotspot: diag says so" "hotspot: on, rules for wlan2; IPv6: none" "$(ctl diag)"
 rm -f "$STUB_STATE/ip6tables.noconntrack"; ctl stop >/dev/null; wait_for 10 daemon_gone
+
+# --- Android 17 keeps Unbound off the hotspot's network: let past to its devices while there are rules -----
+let_past() { [ "$(cat "$STUB_STATE/localnet.open.3003")" = "$1" ]; }
+echo %wlan2 > "$STUB_STATE/localnet.guarded"; android_starts
+echo 36 > "$STUB_STATE/sdk"; mark="$(calls_mark)"; start; passes 2
+v4_whole wlan2 && ! calls_after "$mark" | grep -q '^localnet' && pass || fail "hotspot: Android 16 keeps nobody off: nothing run for it: $(calls_after "$mark" | grep '^localnet')"
+ctl stop >/dev/null; wait_for 10 daemon_gone
+echo 37 > "$STUB_STATE/sdk"; log_mark="$(wc -l < "$DATA/log/module.log")"; start
+wait_for 10 let_past %wlan2 && pass || fail "hotspot: Android 17: Unbound may answer over TCP: $(cat "$STUB_STATE/localnet.open.3003")"
+logged "local networks: Unbound may reach every device on wlan2" && pass || fail "hotspot: Android 17: logged"
+assert_contains "hotspot: Android 17: diag" "Unbound on local networks: may reach every device on wlan2" "$(ctl diag)"
+ctl settings-apply HOTSPOT=0 >/dev/null; wait_for 10 let_past "" && pass || fail "hotspot: Android 17: turned off: closed again"
+ctl settings-apply HOTSPOT=1 >/dev/null; wait_for 10 let_past %wlan2 && pass || fail "hotspot: Android 17: turned on: open"
+hotspot; wait_for 10 let_past "" && pass || fail "hotspot: Android 17: it ends: closed"
+mark="$(calls_mark)"; passes 2
+calls_after "$mark" | grep -q '^localnet' && fail "hotspot: Android 17: none running: nothing run for it" || pass
+rm -f "$STUB_STATE/localnet.guarded" "$STUB_STATE/sdk"; ctl stop >/dev/null; wait_for 10 daemon_gone
 
 # --- an inotifyd that cannot watch ip_forward still watches for "disable" ---------------------------------
 if command -v toybox >/dev/null 2>&1; then

@@ -174,8 +174,9 @@ jobs:
           name: module
           path: dist/
 
-  # On two Androids: 14, and 17, whose packet filter lets only those onto a
-  # local network that hold a permission.
+  # On three Androids: 14; 17, whose packet filter lets only those onto a local
+  # network that hold a permission or have an exception; and 16, the last one
+  # that does not, though it has some of that already.
   emulator:
     name: emulator (Android ${{ matrix.android }})
     needs: package
@@ -187,6 +188,9 @@ jobs:
         include:
           - android: 14
             api: '34'
+          - android: 16
+            api: '36'
+            ram: 4096M
           - android: 17
             api: '37.2'
             ram: 4096M

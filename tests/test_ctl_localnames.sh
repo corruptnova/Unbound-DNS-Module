@@ -60,7 +60,7 @@ wait_for 5 new_log_has 'local names: asking 192\.168\.1\.1 for lan\. ' && pass \
 # Mobile data: the forwards go, and Unbound answers its own zones again.
 mark="$(calls_mark)"; log_mark="$(wc -l < "$DATA/log/module.log")"
 echo CELLULAR > "$STUB_STATE/transport"; fp_change
-wait_for 10 new_log_has 'local names: off (mobile data)' && pass || fail "local names: mobile data: logged"
+logged 'local names: off (mobile data)' && pass || fail "local names: mobile data: logged"
 no_zones && lifted_none && pass || fail "local names: mobile data: nothing forwarded, Unbound's own zones back ($(lifted_now))"
 calls_after "$mark" | grep -qFx 'unbound-control local_zone 168.192.in-addr.arpa. static' && pass \
     || fail "local names: mobile data: 168.192.in-addr.arpa. answered by Unbound again"
@@ -342,7 +342,7 @@ wait_for 10 new_log_has 'local names: asking 192\.168\.2\.1 for .*fritz\.box\.' 
 echo '3 0' > "$STUB_STATE/prove.fritz.box"; echo '^forward_remove \+i fritz\.box\.$' > "$STUB_STATE/fail-call"
 mark="$(calls_mark)"; log_mark="$(wc -l < "$DATA/log/module.log")"
 echo 112 > "$STUB_STATE/default-network"; fp_change
-wait_for 10 new_log_has 'did not take every change' && pass || fail "announced, a failed unforward: noticed"
+logged 'did not take every change' && pass || fail "announced, a failed unforward: noticed"
 assert_eq "announced, a failed unforward: not proven meanwhile" "" "$(proved_since)"
 assert_contains "announced, a failed unforward: kept track of" " fritz.box." "$(sed -n 's/^zones=//p' "$DATA/run/localnames")"
 rm -f "$STUB_STATE/fail-call"; ln_extra=""; fp_change
@@ -421,6 +421,27 @@ calls_after "$mark" | grep -q '^dumpsys' && fail "maintenance: off, the network 
 ctl settings-apply LOCAL_NAMES=1 >/dev/null
 wait_for 6 zones_are 192.168.2.1 || fail "maintenance: on again"
 unset UNBOUND_MAINT
+
+# Android makes a new Wi-Fi the default network only once it has checked it,
+# some seconds after its addresses came. It is looked for until a pass would
+# have come by itself, however many come meanwhile (one every 2 s as a network
+# comes up, with a DNS server at home on Android 17). Here, one when woken.
+export UNBOUND_POLL=60 UNBOUND_MAINT=600
+ln_daemon; passes 1
+zones_are 192.168.2.1 || fail "checked first: forwarded"
+echo CELLULAR > "$STUB_STATE/transport"; fp_change; passes 1
+no_zones || fail "checked first: off on mobile data"
+fp_change; passes 4
+no_zones && pass || fail "checked first: still off while Android checks it"
+rm -f "$STUB_STATE/transport"; passes 1
+zones_are 192.168.2.1 && pass || fail "checked first: forwarded once it is the default network"
+# The same where the look that found the new addresses was for something else:
+# here, the supervisor's start.
+ctl stop >/dev/null; echo CELLULAR > "$STUB_STATE/transport"; ln_daemon; passes 4
+no_zones && pass || fail "checked first, at the start: still off while Android checks it"
+rm -f "$STUB_STATE/transport"; passes 1
+zones_are 192.168.2.1 && pass || fail "checked first, at the start: forwarded once it is the default network"
+export UNBOUND_POLL=1; unset UNBOUND_MAINT
 
 # The network DNS fallback forwards everything to the same servers. The
 # local zones stay as they are, and switching back leaves them alone; an

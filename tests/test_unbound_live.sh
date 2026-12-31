@@ -33,6 +33,7 @@ for f in unbound.conf control.conf custom.conf; do
         -e 's|^\( *chroot:\).*|\1 ""|' -e "s|5335|$PORT|g" \
         "$REPO_DIR/module/conf/$f" > "$DATA/$f"
 done
+for_host_unbound "$DATA/unbound.conf"
 cp "$REPO_DIR/module/conf/root.key" "$DATA/var/root.key"
 printf 'server:\n    interface: 127.0.0.1@%s\n' "$PORT" > "$DATA/runtime.conf"
 cat >> "$DATA/custom.conf" <<'EOF'
@@ -194,6 +195,11 @@ server:
     local-data: "printer.zero. A 0.0.0.0"
     local-data: "printer.loop6. AAAA ::1"
     local-data: "printer.zero6. AAAA ::"
+    local-data: "one.dual1.example. A 192.0.2.11"
+    local-data: "one.dual2.example. CNAME two.dual3.example."
+    local-data: "two.dual3.example. CNAME three.dual4.example."
+    local-data: "three.dual4.example. CNAME four.dual5.example."
+    local-data: "four.dual5.example. A 192.0.2.12"
 EOF
 "$UNBOUND" -d -c "$TMP/net.conf" > "$TMP/net.out" 2>&1 &
 NET=$!
@@ -358,6 +364,45 @@ echo "note: set_option private-domain: corp said '$said'; the answer is then '$(
 for z in corp. lan.; do ubctl forward_remove +i "$z" >/dev/null; ubctl flush_zone "$z" >/dev/null; done
 render_live; reload_unbound
 [ -z "$(ubctl list_forwards)" ] && pass || fail "live: no forwards left after the local-names checks"
+
+# Servers with IPv6 addresses, on a network without IPv6 (or with IPv6 to DNS
+# servers off). Resolving by itself, Unbound asks the IPv4 address first.
+cp "$DATA/custom.conf" "$TMP/custom.keep"
+{
+    printf 'server:\n    do-ip6: yes\n    domain-insecure: "example."\n'
+    for n in 1 2 3 4 5; do
+        printf 'forward-zone:\n    name: "dual%s.example."\n    forward-addr: 127.0.0.1@%s\n' "$n" $((PORT + 1))
+        for digit in 1 2 3 4 5 6 7 8 9 a b c d; do echo "    forward-addr: 2001:db8::$digit"; done
+    done
+} >> "$DATA/custom.conf"
+reload_unbound
+for n in 1 2 3 4 5; do q "first.dual$n.example" A >/dev/null; done
+assert_eq "live: servers with both: asked over IPv4 first, and that is all" "127.0.0.1 127.0.0.1 127.0.0.1 127.0.0.1 127.0.0.1" \
+    "$(ubctl dump_infra | awk '$2 ~ /^dual/ { sub(/@.*/, "", $1); print $1 }' | tr '\n' ' ' | sed 's/ $//')"
+
+# A packet that cannot be sent, Unbound does not hold against the server. After
+# a dead spot the IPv4 address seems slower than all the IPv6 ones, so Unbound
+# tries them first, five times each: more often than it lets a lookup try by
+# default (32 times), and every lookup failed until the supervisor made it
+# forget. A name that leads on to others in three more such zones takes more
+# than it allows a lookup in all by default (200).
+# seem_slow: for how many of the five zones that server seems slower than one
+# never asked (376 ms) by more than Unbound puts up with (400 ms).
+seem_slow() { ubctl dump_infra | awk '$1 ~ /^127\./ && $2 ~ /^dual/ { for (i = 3; i < NF; i++) if ($i == "rto" && $(i + 1) > 1000) slow++ } END { print slow + 0 }'; }
+kill -STOP "$NET"
+tries=0
+until [ "$(seem_slow)" = 5 ] || [ "$tries" -ge 20 ]; do
+    for n in 1 2 3 4 5; do dig +time=1 +tries=1 @127.0.0.1 -p "$PORT" "down$tries.dual$n.example" A >/dev/null 2>&1 & asked="${asked:-} $!"; done
+    # shellcheck disable=SC2086  # one pid per word
+    wait $asked; asked=""; tries=$((tries + 1))
+done
+assert_eq "live: a dead spot: the server seems slow for all five zones" 5 "$(seem_slow)"
+# Those lookups end here: an answer to one of them would show that it is back.
+ubctl flush_requestlist >/dev/null
+kill -CONT "$NET"
+assert_eq "live: it is back, its IPv6 addresses out of reach: looked up" 192.0.2.11 "$(q +short one.dual1.example A)"
+assert_eq "live: a name that leads on through four such zones, too" 192.0.2.12 "$(q +short one.dual2.example A | tail -n 1)"
+cp "$TMP/custom.keep" "$DATA/custom.conf"; reload_unbound
 kill "$NET"; wait "$NET" 2>/dev/null
 
 # The trust store design (trust.sh) restarts Unbound for a changed bundle:
@@ -428,21 +473,58 @@ EOT
     assert_eq "live: the right bundle again, after a restart" 192.0.2.80 "$(q +short c.tls.example A)"
     cp "$TMP/custom.keep" "$DATA/custom.conf"
 
-    # A network that cuts connections by the server's name (snicut.py), and
-    # the name hidden there (hidename.sh) with the module's own options.conf:
-    # the same server, behind the filter, as the custom resolver.
-    if command -v python3 >/dev/null 2>&1; then
-        python3 "$TESTS_DIR/snicut.py" $((PORT + 6)) $((PORT + 3)) tls.example "$TMP/snicut.log" &
-        CUTP=$!
-        trap 'kill $UNBOUND_PID $NET $TLSU $CUTP 2>/dev/null; rm -rf "$TMP"' EXIT
-        cat >> "$DATA/custom.conf" <<EOT
+    # From here on that server is the custom resolver, with the module's own
+    # options.conf.
+    cat >> "$DATA/custom.conf" <<EOT
 server:
     tls-cert-bundle: "$DATA/tls-ca.pem"
     domain-insecure: "tls.example."
 EOT
-        # to NAME: Unbound's server is the one behind the filter, its
-        # certificate checked against NAME.
-        to() { echo "127.0.0.1@$((PORT + 6))#$1" > "$DATA/forwarders.list"; render RESOLVER=custom; chmod 0644 "$DATA/options.conf"; }
+    # to_server PORT NAME: Unbound's server is the one on PORT, its certificate
+    # checked against NAME.
+    to_server() { echo "127.0.0.1@$1#$2" > "$DATA/forwarders.list"; render RESOLVER=custom; chmod 0644 "$DATA/options.conf"; }
+
+    # The server does not answer for a while (as in a dead spot), then it is
+    # back. Unbound waits twice as long for it each time, then does not ask it
+    # any more: with its own limits, lookups go on failing long after that.
+    to_server $((PORT + 3)) tls.example; restart_ub
+    assert_eq "live: the server answers" 192.0.2.80 "$(q +short up.tls.example A)"
+    # six NAME: six lookups at once, a second each, and what the supervisor's
+    # look makes of them (health_suspect): "fine", "silence" or "failing".
+    six() {
+        ub_counters && health_mark
+        for n in 1 2 3 4 5 6; do dig +time=1 +tries=1 @127.0.0.1 -p "$PORT" "$1$n.tls.example" A >/dev/null 2>&1 & asked="${asked:-} $!"; done
+        # shellcheck disable=SC2086  # one pid per word
+        wait $asked; asked=""
+        if ! health_suspect; then echo fine
+        elif [ "${health_failing:-0}" = 1 ]; then echo failing
+        else echo silence; fi
+    }
+    assert_eq "live: lookups answered: nothing to look into" fine "$(six fine)"
+    kill -STOP "$TLSU"
+    assert_eq "live: lookups without an answer: noticed before any of them fails" silence "$(six silent)"
+    tries=0; wait_ms=0
+    until [ "${wait_ms:-0}" -ge 12000 ] || [ "$tries" -gt 60 ]; do
+        dig +time=1 +tries=1 @127.0.0.1 -p "$PORT" "down$tries.tls.example" A >/dev/null 2>&1
+        sleep 0.2; tries=$((tries + 1))
+        wait_ms="$(ubctl dump_infra | sed -n 's/.* rto \([0-9]*\) .*/\1/p')"
+    done
+    assert_eq "live: a server that does not answer: Unbound waits 12 s for it at most" 12000 "$wait_ms"
+    kill -CONT "$TLSU"
+    tries=0
+    until [ "$(q +short "back$tries.tls.example" A)" = 192.0.2.80 ] || [ "$tries" -ge 20 ]; do
+        sleep 1; tries=$((tries + 1))
+    done
+    [ "$tries" -lt 20 ] && pass || fail "live: the server is back, and Unbound does not ask it: $(ubctl dump_infra)"
+    assert_eq "live: the server is back: nothing to look into any more" fine "$(six over)"
+
+    # A network that cuts connections by the server's name (snicut.py), and
+    # the name hidden there (hidename.sh): the same server, behind the filter.
+    if command -v python3 >/dev/null 2>&1; then
+        python3 "$TESTS_DIR/snicut.py" $((PORT + 6)) $((PORT + 3)) tls.example "$TMP/snicut.log" &
+        CUTP=$!
+        trap 'kill $UNBOUND_PID $NET $TLSU $CUTP 2>/dev/null; rm -rf "$TMP"' EXIT
+        to() { to_server $((PORT + 6)) "$1"; }
         # A reload that keeps the cache also keeps which servers did not
         # answer, and asks them nothing: forgotten first, as health_probe does.
         again() { : > "$TMP/snicut.log"; ubctl reload_keep_cache >/dev/null || fail "live: a reload"; ubctl flush_infra all >/dev/null; }
@@ -479,10 +561,10 @@ EOT
         assert_contains "live: sent again: cut again" "status: SERVFAIL" "$(q h.tls.example A)"
         assert_eq "live: sent again" cut "$(sort -u "$TMP/snicut.log")"
         kill "$CUTP"; wait "$CUTP" 2>/dev/null
-        cp "$TMP/custom.keep" "$DATA/custom.conf"; rm -f "$DATA/forwarders.list"; render; chmod 0644 "$DATA/options.conf"
     else
         echo "note: no python3; the network that cuts by the server's name is skipped"
     fi
+    cp "$TMP/custom.keep" "$DATA/custom.conf"; rm -f "$DATA/forwarders.list"; render; chmod 0644 "$DATA/options.conf"
     restart_ub
     kill "$TLSU"; wait "$TLSU" 2>/dev/null
 else

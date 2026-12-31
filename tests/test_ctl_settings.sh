@@ -29,6 +29,7 @@ opts="$(cat "$DATA/options.conf")"
 assert_contains "quad9 forward zone" 'forward-tls-upstream: yes' "$opts"
 assert_contains "quad9 server" 'forward-addr: 9.9.9.9@853#dns.quad9.net' "$opts"
 assert_contains "quad9 ipv6 server" 'forward-addr: 2620:fe::fe@853#dns.quad9.net' "$opts"
+assert_not_contains "encrypted DNS: its IPv4 and IPv6 servers alike" 'prefer-ip4' "$opts"
 assert_contains "ca bundle in chroot" "tls-cert-bundle: \"$DATA/ca.pem\"" "$opts"
 [ -s "$DATA/ca.pem" ] && pass || fail "ca.pem installed"
 assert_contains "status shows resolver" '"resolver":"quad9"' "$(ctl status)"
@@ -53,6 +54,7 @@ assert_eq "custom servers stored" "192.0.2.1#dns.example
 assert_contains "custom server rendered" 'forward-addr: 2001:db8::1@8853#dns.example' "$(cat "$DATA/options.conf")"
 ctl settings-apply RESOLVER=recursive >/dev/null
 assert_not_contains "recursive has no forward zone" 'forward-zone' "$(cat "$DATA/options.conf")"
+assert_contains "recursive: a site's server is asked over IPv4 first" "prefer-ip4: yes" "$(cat "$DATA/options.conf")"
 
 # --- settings: apps' own encrypted DNS (BLOCK_DOH) -----------------------------------
 # Known DNS-over-HTTPS servers' names, and Firefox's signal name, answer "no
@@ -297,7 +299,7 @@ assert_contains "died in the reload: not applied" '"ok":false' "$out"
 assert_not_contains "died in the reload: rolled back" "PREFETCH=0" "$(cat "$DATA/settings.conf")"
 wait_for 10 jump_present && pass || fail "died in the reload: Unbound and the redirect back"
 # Unbound still starting: restarted with the new settings, as before.
-echo 3 > "$STUB_STATE/start-delay"; kill "$(cat "$STUB_STATE/unbound.pid")"; sleep 1
+dies_and_starts 3
 mark="$(calls_mark)"
 assert_contains "still starting: applied" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
 calls_after "$mark" | grep -q '^unbound-control reload' && fail "still starting: no reload" || pass

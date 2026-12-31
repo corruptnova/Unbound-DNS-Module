@@ -43,7 +43,7 @@
  *       do to its own folders makes it fail, short of adding entries while
  *       it runs.
  *
- *   dropexec probe UID GID GROUPS PORT NAME SECONDS
+ *   dropexec probe UID GID GROUPS PORT NAME SECONDS [ADDRESS...]
  *       Ask the DNS server on 127.0.0.1 port PORT for the A records of NAME,
  *       with UID:GID's rights (GROUPS as for run), and print the response
  *       code of its answer (0 NOERROR, 2 SERVFAIL, 3 NXDOMAIN, ...). Waits
@@ -53,6 +53,10 @@
  *       the repeat from its cache. Only a reply from that address and port
  *       that carries the query's id and question counts. The module asks
  *       the local Unbound this way to find out whether it can resolve.
+ *       With ADDRESS (one to four, IPv4 or IPv6), the servers there are
+ *       asked instead, all at once: the first that knows (0 or 3) decides,
+ *       and the code of one that does not is printed only if none does.
+ *       The module asks the network's own DNS servers this way.
  *
  *   dropexec prove UID GID GROUPS PORT NAME SECONDS
  *       Like probe, but ask for the SOA record of NAME with the AD bit set
@@ -558,84 +562,145 @@ static int answers(const unsigned char *reply, ssize_t reply_len, const unsigned
     return 1;
 }
 
-/* A socket that talks to 127.0.0.1 port PORT alone. */
-static int connect_local(unsigned long port)
+/* A socket that talks to the server at ADDRESS port PORT alone, or -1 where
+ * there is no way to it. */
+static int connect_server(const char *address, const char *port)
 {
-    struct sockaddr_in server;
-    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    struct addrinfo want, *server;
+    int fd;
 
-    if (fd < 0)
-        die(126, "socket");
-    memset(&server, 0, sizeof server);
-    server.sin_family = AF_INET;
-    server.sin_port = htons((unsigned short)port);
-    server.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    /* Connected: the kernel passes on only what comes from that port. */
-    if (connect(fd, (struct sockaddr *)&server, sizeof server) != 0)
-        die(126, "connect");
+    memset(&want, 0, sizeof want);
+    want.ai_family = AF_UNSPEC;
+    want.ai_socktype = SOCK_DGRAM;
+    want.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV;
+    if (getaddrinfo(address, port, &want, &server) != 0)
+        fail(126, "bad ADDRESS");
+    fd = socket(server->ai_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    /* Connected: the kernel passes on only what comes from that server. */
+    if (fd >= 0 && connect(fd, server->ai_addr, server->ai_addrlen) != 0) {
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(server);
     return fd;
 }
 
-/* For probe and prove, args holding UID GID GROUPS PORT NAME SECONDS: ask for
- * type records of NAME, with the AD bit in the query if want_ad, and print the
- * answer's response code (and its AD bit if want_ad). */
-static int ask(char **args, unsigned short type, int want_ad)
+#define MAX_SERVERS 4
+
+/* The servers being asked. One that is through (it answered, or cannot be
+ * reached) has fd -1, which poll() passes over. */
+struct servers {
+    struct pollfd each[MAX_SERVERS];
+    int count, waiting;                 /* how many; how many are not through */
+};
+
+static void server_through(struct servers *servers, int i)
+{
+    if (servers->each[i].fd >= 0)
+        close(servers->each[i].fd);
+    servers->each[i].fd = -1;
+    servers->waiting--;
+}
+
+/* Send the query to every server that is not through. */
+static void send_all(struct servers *servers, const unsigned char *query, size_t query_len)
+{
+    int i;
+
+    for (i = 0; i < servers->count; i++) {
+        int fd = servers->each[i].fd;
+
+        if (fd >= 0 && send(fd, query, query_len, 0) != (ssize_t)query_len)
+            server_through(servers, i);
+    }
+}
+
+/* The flags (the reply's fourth byte) of what server i has sent: -1 if that is
+ * no answer to the query. */
+static int receive(struct servers *servers, int i, const unsigned char *query, size_t query_len)
+{
+    unsigned char reply[4096];
+    ssize_t got = recv(servers->each[i].fd, reply, sizeof reply, 0);
+
+    if (got < 0) {
+        if (errno != EINTR)
+            server_through(servers, i); /* e.g. nothing listens there */
+        return -1;
+    }
+    return answers(reply, got, query, query_len) ? reply[3] : -1;
+}
+
+#define RCODE(flags) ((flags) & 0x0f)
+#define KNOWS(flags) (RCODE(flags) == 0 || RCODE(flags) == 3)
+
+/* For probe and prove, args holding UID GID GROUPS PORT NAME SECONDS and count
+ * addresses (none: 127.0.0.1): ask for type records of NAME, with the AD bit in
+ * the query if want_ad, and print the answer's response code (and its AD bit if
+ * want_ad). */
+static int ask(char **args, int count, unsigned short type, int want_ad)
 {
     unsigned long port = number(args[3], 65535), seconds = number(args[5], 60);
-    unsigned char query[DNS_HEADER + 255 + 4], reply[4096];
+    unsigned char query[DNS_HEADER + 255 + 4];
     long long deadline, resend_at = 0;  /* asked at once */
+    struct servers servers;
     size_t query_len;
-    int fd;
+    int flags = -1, i;                  /* of the best answer so far */
 
     if (port == 0 || seconds == 0)
         fail(126, "bad number");
+    if (count > MAX_SERVERS)
+        fail(126, "too many addresses");
     query_len = make_query(query, args[4], type, want_ad);
     drop(args[0], args[1], args[2]);
-    fd = connect_local(port);
+    servers.count = servers.waiting = count ? count : 1;
+    for (i = 0; i < servers.count; i++) {
+        servers.each[i].fd = connect_server(count ? args[6 + i] : "127.0.0.1", args[3]);
+        servers.each[i].events = POLLIN;
+        if (servers.each[i].fd < 0)
+            server_through(&servers, i);
+    }
     deadline = now_ms() + (long long)seconds * 1000;
-    for (;;) {
+    while (servers.waiting > 0 && !(flags >= 0 && KNOWS(flags))) {
         long long now = now_ms();
-        struct pollfd wait = { .fd = fd, .events = POLLIN };
-        ssize_t got;
 
         if (now >= deadline)
-            fail(125, "no answer");
+            break;
         if (now >= resend_at) {
-            if (send(fd, query, query_len, 0) != (ssize_t)query_len)
-                die(125, "send");
+            send_all(&servers, query, query_len);
             resend_at = now + PROBE_RESEND_MS;
         }
-        if (poll(&wait, 1, (int)((resend_at < deadline ? resend_at : deadline) - now)) < 0) {
+        if (poll(servers.each, (nfds_t)servers.count, (int)((resend_at < deadline ? resend_at : deadline) - now)) < 0) {
             if (errno == EINTR)
                 continue;
             die(126, "poll");
         }
-        if (wait.revents == 0)
-            continue;
-        got = recv(fd, reply, sizeof reply, 0);
-        if (got < 0) {
-            if (errno == EINTR)
+        for (i = 0; i < servers.count; i++) {
+            int got = servers.each[i].fd >= 0 && servers.each[i].revents ? receive(&servers, i, query, query_len) : -1;
+
+            if (got < 0)
                 continue;
-            die(125, "no answer");      /* e.g. nothing listens on PORT */
+            server_through(&servers, i);
+            if (flags < 0 || KNOWS(got))
+                flags = got;
         }
-        if (!answers(reply, got, query, query_len))
-            continue;
-        if (want_ad)
-            printf("%d %d\n", reply[3] & 0x0f, (reply[3] >> 5) & 1);
-        else
-            printf("%d\n", reply[3] & 0x0f);
-        return 0;
     }
+    if (flags < 0)
+        fail(125, "no answer");
+    if (want_ad)
+        printf("%d %d\n", RCODE(flags), (flags >> 5) & 1);
+    else
+        printf("%d\n", RCODE(flags));
+    return 0;
 }
 
-static int do_probe(char **args) /* UID GID GROUPS PORT NAME SECONDS */
+static int do_probe(char **args, int count) /* UID GID GROUPS PORT NAME SECONDS, count ADDRESSes */
 {
-    return ask(args, TYPE_A, 0);
+    return ask(args, count, TYPE_A, 0);
 }
 
 static int do_prove(char **args) /* UID GID GROUPS PORT NAME SECONDS */
 {
-    return ask(args, TYPE_SOA, 1);
+    return ask(args, 0, TYPE_SOA, 1);
 }
 
 static int on_local_network(const struct sockaddr *address)
@@ -692,8 +757,8 @@ int main(int argc, char **argv)
         return do_read(argv + 2);
     if (argc == 5 && strcmp(argv[1], "clear") == 0)
         return do_clear(argv + 2);
-    if (argc == 8 && strcmp(argv[1], "probe") == 0)
-        return do_probe(argv + 2);
+    if (argc >= 8 && strcmp(argv[1], "probe") == 0)
+        return do_probe(argv + 2, argc - 8);
     if (argc == 8 && strcmp(argv[1], "prove") == 0)
         return do_prove(argv + 2);
     if (argc == 6 && strcmp(argv[1], "local") == 0)
@@ -702,7 +767,7 @@ int main(int argc, char **argv)
             "usage: dropexec run UID GID GROUPS PROG [ARG...]\n"
             "       dropexec read UID GID DIR NAME MAX\n"
             "       dropexec clear UID GID DIR\n"
-            "       dropexec probe UID GID GROUPS PORT NAME SECONDS\n"
+            "       dropexec probe UID GID GROUPS PORT NAME SECONDS [ADDRESS...]\n"
             "       dropexec prove UID GID GROUPS PORT NAME SECONDS\n"
             "       dropexec local UID GID GROUPS HOST\n");
     return 126;

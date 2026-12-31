@@ -152,6 +152,14 @@ _net_usable_server() {
     esac
 }
 
+# netdns_answers SECONDS: one of the network's DNS servers ($net_dns) answers
+# within that time when asked itself, as Unbound's user: the redirect leaves its
+# questions alone, and Unbound would reach the same servers.
+netdns_answers() {
+    # shellcheck disable=SC2086  # one server per word
+    [ -n "$net_dns" ] && dns_answers "$UB_UID" 53 "$1" $net_dns
+}
+
 # upstream_network ADDR...: Unbound forwards everything to these servers, and
 # lets through the answers it cannot validate (the network's servers often
 # strip what DNSSEC needs; "+i" alone does not do that while the root trust
@@ -277,7 +285,7 @@ test_unbound_check() {
     while alive "$pid" && ! stopping; do
         if test_unbound_listens; then
             result=1
-            if health_probe "$TEST_PORT" || { ! stopping && health_probe "$TEST_PORT"; }; then
+            if health_ask "$TEST_PORT" || { ! stopping && health_ask "$TEST_PORT"; }; then
                 result=0
             fi
             break

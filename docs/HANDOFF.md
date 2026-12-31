@@ -1,16 +1,34 @@
 # Handoff: state of the work, and what is left
 
-Updated 2026-12-30 for the next agent working on this repository. It covers
-the working sessions of 2026-12-02 to 2026-12-30. Read the README for what
+Updated 2026-12-31 for the next agent working on this repository. It covers
+the working sessions of 2026-12-02 to 2026-12-31. Read the README for what
 the module does and `docs/DEVELOPMENT.md` for how it is built and how it
 works; this file is about where things stand.
 
 ## Where things stand
 
-- **main** (`7714cf5`) is **v1.26.3-r8**, released 2026-12-30: the urgent
-  release for item 81, asked for by the owner, as r7 crashes Android 17
-  whenever an app is removed. It also holds items 72 to 75 (PR #55) and 76 to
-  80 (PR #56). Nobody has said yet how it runs on a phone.
+- **v1.26.3-r9** is prepared, not released: PR #59, asked for by the owner on
+  2026-12-31, after their test of item 84. It holds items 84 to 89: DNS servers
+  at home on Android 17 again; lookups back within seconds after a dead spot;
+  networks that swallow DNS noticed within some two minutes; and Recursive on
+  networks without working IPv6. The version bump is left out of the PR on
+  purpose: once `versions.env` on `main` names a version without a release, the
+  daily job publishes it, so merging would release r9 without the owner's word.
+  When they give it, see "To release by hand" below.
+- **main** (`8822392`) is **v1.26.3-r8**, PR #57 (Dependabot, this file) and
+  PR #58 (Dependabot's first, new versions of the pinned Actions).
+  r8, released 2026-12-30, was the urgent release for item 81, asked for by the
+  owner, as r7 crashes Android 17 whenever an app is removed. It also holds
+  items 72 to 75 (PR #55) and 76 to 80 (PR #56). Nobody has said yet how it runs
+  on a phone; the owner was still on an earlier build that day.
+- **Item 84 on the owner's phone** (2026-12-31, a test zip of the branch:
+  `afb4fcb`, with 84 alone, or `40adf6c`, with all of it; Pixel 10 with Android
+  17), with the hotspot on: Diagnostics says "may reach every device on" its
+  interface, a PC there that asks 8.8.8.8 over TCP for a blocked name gets
+  NXDOMAIN, and removing an app, which crashed Android with r7, does no harm.
+  Nothing in the module's log, which they sent, points to a crash since; r7's
+  show in it (the permission asked for again and again). They use servers of
+  their own, not Recursive. Not tried on a phone yet: a DNS server at home.
 - **r7 is pulled** (2026-12-30): the owner made it a pre-release with a
   warning on top, so "latest" was r6 until r8 came out. While `main` named r7
   in `versions.env`, its release had to stay: the daily job publishes the
@@ -219,6 +237,10 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     stage turns Wi-Fi on and waits up to 60 s. It is skipped only when
     Android itself says the default network is not Wi-Fi (tightened in
     PR #23); Android on Wi-Fi with the module saying otherwise fails.
+    Since 2026-12-31 it turns Wi-Fi off and on before it gives up, and if it
+    does, the later checks with a DNS server at home are skipped too: on an
+    Android 14 whose Wi-Fi Android found no internet on (2 of some 100 stored
+    runs), they failed for want of that server.
 34. **Hide server name** (PR #21, `bb2f648`): setting `HIDE_SNI` (default
     0) writes `tls-use-sni: no` for an encrypted resolver; the certificate
     is still checked. `health_why` in `daemon.sh` says the network may block
@@ -638,11 +660,12 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     against a stub, as no boot has needed it since), and otherwise fails with
     that reason and the radio's log. The second run failed elsewhere: after
     fail closed, `www.netbsd.org` did not resolve for 30 s (3 to 7 s in the 16
-    runs before, the last of them with the same module code). **Why is not
-    known**: the log said nothing of it. Unbound asks that domain's own
-    servers, so they may not have answered. The check now prints what Unbound
-    knows of them (`why_unresolved`) and lets a second name decide; look there
-    if the note "does not resolve" turns up again.
+    runs before, the last of them with the same module code). The log said
+    nothing of it. Most likely Unbound's limit of 200 packets for a lookup (89):
+    the emulator has IPv6 that gets nowhere, and that name takes many. The check
+    now prints what Unbound knows of its servers (`why_unresolved`) and lets a
+    second name decide; look there if the note "does not resolve" turns up
+    again.
 66. **The WebUI with tabs** (asked for 2026-12-23: "way too cluttered and
     disjointed"; design `docs/superpowers/specs/2026-12-23-webui-tabs-design.md`,
     plan of the same date). One page with Home, Blocking, Activity and
@@ -677,10 +700,10 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     root it answers). Lookups to the DNS server the Wi-Fi announces are let
     through all the same, so of r6 only a custom DNS server at home is
     affected (and blocklists from one: item 76). Fixed with `localnet` and
-    `lib/localnet.sh`, **in a way that crashed Android and had to go: item
-    81**; see "Local networks on Android 17" in `docs/DEVELOPMENT.md`. CI has an Android 17 emulator
-    since. Confirmed on the owner's phone on 2026-12-24: over TCP from the PC,
-    a blocked name is NXDOMAIN and another one resolves.
+    `lib/localnet.sh`, **in a way that crashed Android and had to go (item 81);
+    done differently since item 84.** CI has an Android 17 emulator since.
+    Confirmed on the owner's phone on 2026-12-24: over TCP from the PC, a
+    blocked name is NXDOMAIN and another one resolves.
 69. **Hotspot devices' lookups over IPv6** (2026-12-24). They timed out on the
     owner's phone, whatever server the PC asked, though the hotspot test
     passed with IPv6. Seen over adb: the questions reached Unbound, and each
@@ -766,12 +789,11 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     `daemon.sh`, `wake_daemon`): none of 1900. In the releases since r4, at
     least.
 76. **Blocklists from a server at home on Android 17** (`625edaa`; found with
-    item 68; **out of use since item 81**, as it needs the permission). Downloads run as `nobody`, whom Android 17 keeps off local
-    networks, on purpose. A list whose own server is on one is downloaded as
-    Unbound's user, which already may go there, with curl pinned to that one
-    address, so that no redirect takes it anywhere else; see "Local networks on
-    Android 17" in `docs/DEVELOPMENT.md`. The emulator downloads one from a
-    server on the host. Its first run failed on both, in the test: the check's
+    item 68; in r8 without effect, as it needed the permission that item 81 took
+    away; **done differently since item 84**). Downloads run as `nobody`, whom
+    Android 17 keeps off local networks, on purpose. So a list whose own server
+    is on one was downloaded as Unbound's user, with curl pinned to that one
+    address. The emulator downloads one from a server on the host. Its first run failed on both, in the test: the check's
     own web server gave no length and ended TLS without saying so, which the newer
     curl takes for an answer cut short (`fbdbd41`). **Not tried on a phone.**
 77. **The signature check when publishing** asks up to six times, over two and
@@ -818,63 +840,217 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     not have. `BpfNetMaps` asks the kernel which blocks there are and its own
     copy what is in them: null, in the PackageManager thread, and
     `system_server` restarts. In r7 only. `localnet` never makes a block now
-    (exit status 5, said once in the log), and the supervisor takes r7's away
-    as it starts. What item 68 and 76 brought is gone with it on every Android
-    17 seen so far. No test had removed an app: `smoke.sh` does now, twice,
+    and the supervisor takes r7's away as it starts. What items 68 and 76
+    brought was gone with it on every Android 17 seen so far, until item 84. No
+    test had removed an app: `smoke.sh` does now, twice,
     and at its very end once more with r7's block put back, which has to crash
-    Android (if it does not, a note says that the way of r7 may be open again).
-    Released in r8.
+    Android (if it does not, a note says so). Released in r8.
 82. **Tests that failed for reasons of their own** (2026-12-30, on the way to
     r8). The emulator test waited 3 to 4 minutes for the health check to see
-    that Unbound was cut off; a look just before that finds nothing wrong keeps
-    it quiet for 5 (`health_quiet_until`), so it waits 7 now. The WebUI test of
+    that Unbound was cut off; a look just before that found nothing wrong kept
+    it quiet for 5 (until 86), so it waits 7 now. The WebUI test of
     the blocklists went on before a switch's own message had come, and that
     message then covered the one it was looking for. On Android 14 one lookup
-    over DNS-over-TLS, just after the fallback, failed once; not explained,
-    and `smoke.sh` prints what Unbound knew if it happens again.
+    over DNS-over-TLS, just after the fallback, failed twice in some 70 runs:
+    that was a fault of the module's settings, see 85.
 83. **Dependabot** (`.github/dependabot.yml`; the owner's idea): one pull
     request a month for the pinned GitHub Actions, which nothing kept up to
     date. Not for the libraries: it cannot read `versions.env` nor check
     signatures; `check-updates` does both.
+84. **A DNS server at home on Android 17 again** (2026-12-30; the owner: "Is
+    there a way to get a home dns to work like it was suppose to in Android 17
+    without causing that bug?"). With it come back hotspot lookups over TCP (68)
+    and blocklists from a server at home (76). See "Local networks on Android
+    17" in `docs/DEVELOPMENT.md`; in short:
+    - Android has a table of exceptions, too: this user may reach this address
+      on this interface. `localnet` is written anew for it and writes nothing
+      into the table of permissions any more. Unbound's user gets one for each
+      server that the configuration names and for a hotspot's interface;
+      `nobody` one for a list's server while that list downloads.
+    - Android goes through that table by its keys alone. What an entry says it
+      looks up in a copy of its own, as with the table of permissions, but
+      only for `dumpsys`, which is ready for finding nothing there. Read in
+      the branches `android17-release` and `android17-qpr2-release`, and in
+      `service-connectivity.jar` of the owner's phone, which they sent (the
+      code there comes through Google Play and is newer).
+    - A hotspot's interface is opened for root, too. Without that more than
+      half of the TCP lookups hung on the emulator: the filter looks once per
+      connection, and that is root's until Unbound accepts it. With r7's
+      permission that did not matter. Shown with the real Unbound behind the
+      filter's own functions on Linux 6.18: of 40 questions sent right after
+      connecting none was answered, with root's exception all were.
+    - Should Android's system process crash while one is there, they go for
+      good, until the owner presses "Allow again" on Home. Asked only once
+      Android is back: a phone that shuts down ends that process and its log,
+      too, and looked like a crash at first.
+    - Seen on the Android 17 emulator: the server answers, also with Wi-Fi off
+      and on, after an app was removed, after a hot install over r7's entry and
+      after Android's system process was restarted; a blocklist from there
+      downloads; a hotspot's device gets all its answers over TCP. With r7's
+      entry put there on purpose, removing an app crashes Android as it did on
+      the owner's phone: the exceptions go at once and stay away until allowed
+      again.
+    - On the owner's phone, the hotspot's exceptions work, and removing an app
+      with them there does no harm (2026-12-31). A server at home has not been
+      tried on a phone yet.
+    - Other ways thought of, none tried: a file of the module's beside
+      `/system/etc/permissions/platform.xml` that gives user 3003 the
+      permission (needs the root manager's mounts and a reboot, and a second
+      line for INTERNET); Unbound as a user below 1152, whose block Android
+      always has; sockets that belong to root, whom the filter lets through.
+85. **Lookups that went on failing after a dead spot** (2026-12-30; found
+    through the emulator's check in 82; in every release so far). Unbound gave
+    up on servers that did not answer meanwhile, for up to 15 minutes. Two lines
+    in `unbound.conf`; see "Servers that do not answer" in
+    `docs/DEVELOPMENT.md`.
+    - Measured with the real Unbound 1.26.3 in network namespaces, with apps
+      that ask as Android does. Unbound alone, seconds until names resolved
+      after the network was back:
+      - A DNS server at home (one or two in `custom.conf`): 22 to 44 s after a
+        gap of one minute; none within 5 minutes after 2 minutes or more. Now 1
+        to 11 s.
+      - Recursive: sites that apps kept asking for, none within 5 minutes after
+        gaps of 4 minutes or more (with two servers a site, 3); others at once.
+        Now mostly at once, 12 s at most. These servers had IPv4 addresses only;
+        for others see 89.
+      - DNS-over-TLS, the emulator's sequence (cut off for 140 s, the network's
+        DNS, back): 1 to 32 s, one run 42 s as in both failures on the emulator.
+        Now 0.5 to 1 s. In the stored logs of 66 emulator runs: 10.6 s in the
+        middle, 42 s at most. Where only one of IPv4 and IPv6 is dead: over a
+        minute in three of four runs, now 6 s at most.
+    - With a copy of the module's own check, which makes Unbound forget all
+      that, and the fallback off, on a busy phone: DNS-over-TLS up to 58 s, now
+      10; a server at home up to 48 s, now 9; Recursive up to 137 s, and one
+      site not within 5 minutes, as most others worked, now 11 s. On a quiet
+      one, with some four names a minute: a server at home up to 48 s, now 11;
+      Recursive up to 46 s, now 3.
+    - Shorter gaps (20 to 146 s, DNS-over-TLS) take as long as before, about 3 s
+      on average.
+    - Tried and left: 5 or 8 s (no faster, and nothing resolves with round trips
+      of 2 or 3 s; 12 s is as good there as no limit); the limit without
+      `infra-keep-probing` (12 s: nothing within a minute after a gap of 60 s; 5
+      s: after one of 20 s); closing the stuck connections from outside, as `ss
+      -K` does (as good over DNS-over-TLS, but not where one of IPv4 and IPv6 is
+      dead).
+    - What it costs: a site whose servers are all gone. With r8's settings,
+      after some minutes 27 to 81 % of the lookups for one failed at once and
+      the rest hung until the app gave up (some 20 s); now 92 to 100 % hang.
+      Other sites are answered all the same. In a dead spot Unbound asks more:
+      with Recursive and four apps that ask once a minute 130 packets a minute,
+      not 24; a server at home, or apps that ask every five minutes, much the
+      same as before.
+    - Unbound could give a new question a connection of its own there. Nobody
+      has told its authors; that is the owner's to decide.
+86. **Networks that swallow DNS, told from dead spots** (2026-12-30; found while
+    measuring 85). The health check looked at lookups that failed. Where packets
+    to foreign DNS servers vanish, Unbound says nothing for minutes, so with
+    Recursive, the default, r8 takes over 10 minutes to fall back to the
+    network's servers, and with 85 alone, which never gives up, it hardly ever
+    would. A dead spot of over two minutes on the other hand counted as such a
+    network: Unbound was switched to servers that did not answer either, which
+    empties its cache, and the redirect was held off until the next look, so
+    lookups went unblocked just as the connection came back. See "A network that
+    swallows DNS, a slow one, and a dead spot" in `docs/DEVELOPMENT.md`.
+    - Seen with the module's own supervisor around the real Unbound 1.26.3 in
+      network namespaces, one run each:
+      - Foreign DNS swallowed: the network's servers used after 59 to 106 s (9
+        runs: Recursive, DNS-over-TLS, a server at home). r8: 113 s (at home),
+        119 s (DNS-over-TLS), 606 s (Recursive).
+      - Foreign DNS refused: after 63 to 120 s (3 runs).
+      - Dead spots of 100 and 240 s: nothing done, names resolve 1 to 5 s after
+        them, 11 s with a server at home on a quiet phone. r8 after 240 s: with
+        Recursive nothing resolved for the minute it was watched; the others
+        held off after 131 and 134 s, emptied the cache on the way, and blocked
+        again 12 and 15 s after the end.
+      - Dead spots of 5 and 7 minutes: held off after 237 to 284 s, names
+        resolve 1 to 5 s after the end, blocking again after 5 to 31 s.
+      - Slow networks (a round trip of 0.8, 1 or 1.5 s) for 7 minutes: all 1383
+        lookups answered, nothing done. Neither where apps asked for nothing but
+        sites whose servers are gone.
+    - Why one in five, and why records count: from runs of Unbound alone, each
+      looked at from all 60 moments the look can come at. Over DNS-over-TLS the
+      silence was found after 67 to 89 s in the middle, 118 s at the latest;
+      none of 30 runs on slow networks (round trips of 0.3 to 3 s) was
+      suspected. Without the records it was wrong there up to every time; with
+      SERVFAIL taken for an answer it often saw no silence.
+    - Every look asks the network's servers before it asks Unbound for the last
+      time. The other way round, one dead spot of 5 minutes ended between the
+      two: only the network's servers seemed to answer, so Unbound was switched
+      to them for nothing, which emptied its cache. Four runs that ended around
+      that moment kept it since.
+    - On the way: when a check's result ("this network blocks encrypted DNS")
+      came in the same pass as other DNS servers, the module looked at the
+      network again for 20 s before it said so. The Android 14 emulator hit that
+      once. The result comes first now.
+87. **Local names off for minutes after Wi-Fi came back** (2026-12-30; the
+    Android 17 emulator hit it once). Android makes a new Wi-Fi the default
+    network only once it has checked it, often some seconds after the phone has
+    its addresses there. So the module read the network on the pass that found
+    new addresses and on the next one, 30 s later. But since 84 the passes come
+    2 s apart while a network comes up: when Android took a little longer, both
+    were over by then, and the network was not read again until a maintenance
+    pass, up to 5 minutes later. It is read on each pass now until 30 s have
+    gone by, whatever the look was for that found the new addresses. The same
+    for the hidden server name (70), which would have stayed hidden on the next
+    network as long. Hardly seen in r8, whose passes are 30 s apart unless
+    something wakes the supervisor.
+88. **Android 16 was not left alone** (2026-12-31; found by reading all of r9's
+    changes once more, never released). Since 84 the module took the tables for
+    the rule: with Android's list of local networks there, users are kept off
+    them. But Android 16 has that list from the start, and all of 17's tables
+    once Google Play has updated that part of Android, and keeps no user below
+    10000 off (read in the branches `android16-release`, `-qpr1`, `-qpr2`,
+    `android17-release` and `-qpr2`). So with a DNS server at home or a hotspot,
+    the log and the diagnostics said for nothing that Unbound cannot be let past
+    Android's filter; and after such an update there were exceptions that nobody
+    needs, and with them the warning on Home should Android crash. The version
+    of Android decides now (`keeps_users_off`), and CI has an emulator with
+    Android 16.
+89. **Recursive on networks without working IPv6** (2026-12-31; found by
+    measuring 85 again with servers that have IPv6 addresses too, as most do,
+    and by asking what `www.netbsd.org` had in 65; in every release so far).
+    Unbound gives a lookup up after a number of tries, and spent them on
+    addresses it could not reach. See "Name servers' IPv6 addresses, where IPv6
+    does not work" in `docs/DEVELOPMENT.md`. Two limits in `unbound.conf`, IPv4
+    first with Recursive, and the health check now has Unbound drop lookups that
+    are stuck since a dead spot.
+    - After a dead spot of 45, 100 or 240 s: the whole module around Unbound
+      1.26.3 and a copy of the real DNS (25 sites, with their servers' answers,
+      signatures and round trips) in network namespaces, and apps that ask as
+      Android does. Until a site was there again:
+      - No IPv6: 55 of 300 took 20 to 59 s. Now 374 of 375 are there within
+        17 s, and one took 50 s.
+      - IPv6 that gets nowhere: 15 of 300 took 20 to 86 s. Now 12 s at most.
+      - Without the health check, most new sites never came back where there is
+        no IPv6 (54 of 75 not within 2 minutes after a dead spot of 45 s).
+      - The one left answered SERVFAIL all the while: most likely a key that
+        Unbound could not get in the dead spot, which it holds against that zone
+        for 60 s.
+    - On a slow network without IPv6 (a small model internet, 1 or 1.5 s for
+      each reply) no first lookup worked, and after some 75 s the module took it
+      for a network that lets no DNS out and used its servers (6 of 6 runs). Now
+      40 of 72 sites work at the first try and all within 47 s, and nothing is
+      switched. With 0.3, 0.45 and 0.7 s more for each reply than usual (the
+      real DNS, Unbound alone), 18, 44 and 67 % of the first lookups failed; now
+      none, none and 21 %.
+    - Where IPv6 gets nowhere, 6 % of the first lookups failed, and a site took
+      1.7 s in the middle; now none and 0.5 s. Networks with IPv6, and those
+      without that are not slow, are as before.
+    - What it costs: where there is no IPv6 and the network lets no DNS out,
+      lookups hang now instead of failing. So the module notices 10 to 15 s
+      later, 78 to 128 s after it began (before: 66 to 117 s), on a quiet phone
+      now and then a minute later. Most of that time goes by because lookups
+      that worked just before count too. A look on every pass (30 s), not on
+      every other, would halve it; not built.
+    - Tried and left: 80 tries without IPv4 first, or 100 to 130 (no better, or
+      worse where IPv6 gets nowhere); two tries per address (sites that never
+      came back); a longest wait of 3 to 6 s in place of 12 (faster after dead
+      spots, but servers count as gone where a round trip takes over a second);
+      IPv6 off while the network has none (a reload at each change of network).
+    - Unbound could hold packets it cannot send against the address. Nobody has
+      told its authors; that is the owner's to decide, as in 85.
 
 ## What is left
-### Local networks on Android 17, without the crash
-
-Wanted back (item 81): a custom DNS server at home that the Wi-Fi does not
-announce, hotspot lookups over TCP, blocklists from a server at home. The
-code for the last two only waits for the permission. Not designed yet; ideas,
-none tried on Android:
-
-- **Android's own table of exceptions,** the most promising.
-  `map_netd_local_net_uid_host_allowlist_map` lets one user reach one address
-  on one interface, or all of an interface. The key is 28 bytes: prefix
-  length, uid, interface index, address (IPv4 as `::ffff:a.b.c.d`); 192 bits
-  long for an address, 64 for the interface. Android walks it only when a
-  network goes, and looks at the keys, never at the values: an entry of ours
-  does not crash it the way item 81 did. It deletes that interface's entries
-  then, so ours has to be put back. Android's own call for it
-  (`allowLocalNetAccess`) refuses all but `system_server`.
-  Read in the branch `android17-qpr2-release` of
-  `packages/modules/Connectivity`, which the emulator's trace matches line by
-  line, and the table tried on a kernel. Phones get newer versions of that
-  code through Google Play (the owner's is 41 lines further down): look at
-  theirs, `/apex/com.android.tethering/javalib/service-connectivity.jar`,
-  before a release. And take the entry out for good should `system_server`
-  restart while it is there.
-- **Let Android give it.** Its own users have the permission from
-  `assign-permission` lines in `/system/etc/permissions/platform.xml`
-  (`dns`, `wifi`, `radio` and so on: the same users as in the phone's table).
-  A file of the module's there, for uid `inet` (3003), would make Android put
-  the block in its table and its copy itself. It has to be there before
-  `system_server` starts, so it needs the root manager's mounts, which this
-  module does not use so far, and a reboot; and it needs a second line, for
-  INTERNET: a comment in `platform.xml` says that a user named there for the
-  first time loses it otherwise.
-- **Unbound as another user, in block 0** (below 1152), which Android always
-  has. Android writes whole blocks from its copy, so the bit can go at any
-  time. Not 1051 or 1052, though they have the permission: the redirect
-  leaves Unbound out by its user, and would leave Android's resolver out too.
-- **Sockets that belong to root,** whom the filter lets through.
 
 ### Decided by the owner
 
@@ -1051,9 +1227,10 @@ as new:
   30 s.
 - A Wi-Fi name containing ` lp{` could set its own network's servers (no
   gain for an attacker: whoever runs the network already picks them).
-- `dumpsys` runs every 30 s while Unbound cannot resolve, and, with local
-  names on (the default), at every maintenance pass (5 min) and twice
-  after each change of the phone's addresses.
+- `dumpsys` runs every 30 s while Unbound cannot resolve (and in a dead spot,
+  held off, a question to the network's DNS servers with it), and, with local
+  names on (the default), at every maintenance pass (5 min) and on each pass
+  for 30 s after each change of the phone's addresses (87).
 - Local names leave a VPN alone only when Android lists `VPN` among the
   default network's transports. They are read from the last
   ` nc{[ Transports: ` on its `dumpsys` line, so the search domains a VPN
@@ -1179,6 +1356,13 @@ rest of this list was done in items 54, 77 and 78.
 ### Ideas suggested earlier, not started
 
 From the session's suggestion lists; none is in the code yet:
+- Offered to the owner on 2026-12-26 and 2026-12-31, none chosen yet:
+  - Skip blocklists that have not changed since the last update. Each is
+    downloaded whole every time, which costs mobile data and battery.
+  - Remember the networks that block encrypted DNS by the server's name (70):
+    each time the phone joins one, lookups fail for some seconds first.
+  - Larger: settings per network, the names looked up most, a view of the
+    hotspot's devices one by one.
 - Blocklist merging already removes duplicates across lists and
   subdomains covered by a blocked parent. Per-list "adds N unique domains"
   was offered and declined.

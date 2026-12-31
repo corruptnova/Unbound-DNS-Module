@@ -154,8 +154,8 @@ wait_for 20 eval '[ "$(starts)" = "$((s0 + 1))" ]' && pass || fail "trust: DoT: 
 wait_for 10 jump_present || fail "trust: DoT: the redirect back"
 assert_eq "trust: DoT: no reload for it" "$r0" "$(reloads)"
 assert_eq "trust: DoT: the saved cache loaded back" 7 "$(cat "$STUB_STATE/ub.cached")"
-new_log_has "cache: 7 answers kept" && pass || fail "trust: DoT: the load logged"
-new_log_has "trust: restarting Unbound so DNS-over-TLS uses the new bundle" && pass || fail "trust: DoT: logged"
+logged "cache: 7 answers kept" && pass || fail "trust: DoT: the load logged"
+logged "trust: restarting Unbound so DNS-over-TLS uses the new bundle" && pass || fail "trust: DoT: logged"
 sleep 6; passes 1
 assert_eq "trust: DoT: one restart only" "$((s0 + 1))" "$(starts)"
 

@@ -38,6 +38,22 @@ require('./harness.cjs')(async (t) => {
   await t.ctl('settings-apply', 'LOG_BLOCKED=0');
   check('recently blocked: gone with recording off', await t.until(() => document.getElementById('recent').hidden) && await t.is('#num-blocked', 'Off'));
 
+  // Android crashed while Unbound had an exception for a local network: a
+  // notice, whose button allows it again (lib/localnet.sh).
+  fs.writeFileSync(path.join(t.data, 'localnet.off'), '2026-12-30 10:00: a crash (a test)\n');
+  check('local network off: a notice', await t.has('#warnings', 'a DNS server or a blocklist at home cannot be reached'), await t.text('#warnings'));
+  await t.shot('local-network-off');
+  if (t.SHOTS) {
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await t.shot('local-network-off-in-dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+  }
+  const button = await page.$('#warnings .btn');
+  await t.until(() => new Promise((done) => setTimeout(() => done(true), 6000)));
+  check('local network off: the button stays through a refresh', await button.evaluate((node) => node.isConnected));
+  await button.click();
+  check('local network off: allowed again', await t.until(() => !document.querySelector('#warnings .btn')) && !fs.existsSync(path.join(t.data, 'localnet.off')), await t.text('#warnings'));
+
   // The network: one line on Home, the details on its page.
   check('network: one line when all is well', await line('Wi-Fi · all good') && await page.isVisible('#net-dot.ok'), await t.text('#net-line'));
   check('network: what Unbound asks, on Home', (await t.text('#net-asks')).includes('Recursive'), await t.text('#net-asks'));

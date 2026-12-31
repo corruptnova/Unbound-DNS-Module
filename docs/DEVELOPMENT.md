@@ -21,8 +21,9 @@ What goes into the zip:
   and sends the health check's DNS probe;
 - **approute** (`src/approute.c`), a small helper that sets the routing
   rules for "Apps without blocking" and the Wi-Fi login app;
-- **localnet** (`src/localnet.c`), a small helper that gives Unbound's user
-  Android 17's permission for local networks, where that is possible.
+- **localnet** (`src/localnet.c`), a small helper that lets Unbound's user
+  reach a server at home on Android 17, which keeps programs off local
+  networks.
 
 Every source tarball must carry a good release signature from its project's
 key in `keys/` (see `keys/README.md`) and match the sha256 pinned in
@@ -60,8 +61,8 @@ node tests/webui/part-home.cjs light         # one part of it, light or dark
   host's real Unbound (CI's is older than the bundled one).
 - `tests/test_cacheage.sh` checks the cache ageing on Unbound's dump format.
 - `tests/emulator/smoke.sh` runs the built zip with the bundled Unbound on
-  Android emulators in CI: Android 14, and Android 17 for its packet filter
-  ("Local networks on Android 17", below).
+  Android emulators in CI: Android 14; 17, for its packet filter ("Local
+  networks on Android 17", below); and 16, which has some of that already.
 - CI also runs shellcheck; see `.github/workflows/build.yml` for the exact
   command. It runs the tests in two jobs at once: part 1 the files in
   `PART1` (with shellcheck and the WebUI test), part 2 every other file,
@@ -374,56 +375,95 @@ supervisor) test it.
 **Local networks on Android 17** (`lib/localnet.sh`, `src/localnet.c`). Its
 packet filter (`bpf/progs/netd.c`, `is_local_network_access_blocked`) lets a
 socket exchange packets with a local network, the Wi-Fi's or a hotspot's,
-only if its user is root or `system` or holds ACCESS_LOCAL_NETWORK. Android
-16 let every user below 10000 through. The DNS servers a network announces
-stay open to everyone, on ports 53 and 853 (`addLocalDnsesToBpfMap` in
-ConnectivityService), so local names and the fallback work without it. But
-Unbound's user, 3003, holds nothing: without more, it can't ask a custom DNS
-server at home that the network doesn't announce, and hotspot devices'
-lookups over TCP hang. UDP ones work, as root opened that socket; a TCP
-connection belongs to whoever accepted it.
+only if its user is root or `system`, holds ACCESS_LOCAL_NETWORK, or has an
+exception for that address. Android 16 let every user below 10000 through.
+The DNS servers a network announces stay open to everyone, on ports 53 and
+853 (`addLocalDnsesToBpfMap` in ConnectivityService), so local names and the
+fallback need nothing more. But Unbound's user, 3003, holds nothing: it can't
+ask a DNS server at home that the network doesn't announce, and hotspot
+devices' lookups over TCP hang. (UDP ones work, as root opened that socket; a
+TCP connection belongs to whoever accepted it.) Nor can a blocklist be
+downloaded from a server at home: downloads run as `nobody`.
 
-- Who holds what is in a BPF table,
-  `/sys/fs/bpf/netd_shared/map_netd_uid_permission_chunk_map`: blocks of 1152
-  users, 7 bits each, 9 users in a 64-bit word.
-- **Never make a block in that table.** Android opens it as a
-  `SingleWriterBpfMap`: it reads values from a copy of its own, but asks the
-  kernel which blocks there are. For a block it did not make, its copy has
-  nothing, and `BpfNetMaps.forEachUidPermission` dies of the null, on every
-  removal of an app; `system_server` goes with it. 3003 is in block 2 (2304 to
-  3455), and the Android seen so far has none, so up to r7 `localnet` made
-  one: the phone restarted its interface whenever an app was removed.
-- So `localnet allow 3003` sets the one bit only in a block that is there
-  (`BPF_EXIST`; Android doesn't notice such a bit, and drops it when it next
-  writes the block), and only in a table it knows: the sizes fit, and root,
-  `system`, `dns` and `dns_tether` hold the permission there while `nobody`
-  doesn't, as in Android's own list. Else it leaves the table alone, and the
-  log says so. **On a Pixel 10 and on the emulator Unbound therefore goes
-  without**, and everything above that needs the permission does not work.
-- r7's block goes at the supervisor's start (`localnet_leftover`): after an
-  update without a reboot it could still be there.
-- Android fills the table as it starts, after the supervisor does, and empties
-  and fills it again should its system process restart. So the supervisor asks
-  on every pass until Android is up, then at maintenance. An Android without
-  the table is asked once.
-- Taken back when the supervisor stops; a reboot forgets it anyway.
-- Only 3003 gets it. List downloads run as `nobody`, which other programs may
-  use too, so Android keeps them off a server at home. Where the URL's own
-  host is on a local network (`dropexec local`: the lookup runs as `nobody`,
-  and only the private ranges count), that one download runs as 3003 instead
-  (`home_server_address`), and its curl is pinned to that address with
-  `--connect-to ::ADDR:`, so not even a redirect makes it connect anywhere
-  else. Every other list still runs as `nobody`. Not covered: a server at
-  home known only by a public IPv6 address, a download while the module
-  is off, and any phone where 3003 goes without (above).
+- **Exceptions** are in a BPF table of Android's,
+  `/sys/fs/bpf/netd_shared/map_netd_local_net_uid_host_allowlist_map`: this
+  user may reach this address, or everything, on this interface. Android makes
+  them for an app whose owner picked a device for it, and lets nobody else ask
+  for one (`allowLocalNetAccess` refuses all but `system_server`). So
+  `localnet open UID WHAT...` writes them: it looks up where each address is
+  off limits (`map_netd_local_net_access_map`), makes those exceptions, and
+  takes any other of that user's away.
+- **Before Android 17 nothing of this is done**, whatever tables there are
+  (`keeps_users_off` asks for the version). Android 16 has the list of local
+  networks from the start, and every one of these tables once Google Play has
+  updated that part of Android. But its filter keeps no user below 10000 off,
+  and the updated one asks these tables on Android 17 alone.
+- **What is open.** For 3003: each server that may be on a local network and
+  that the configuration names by address (`localnet_servers`, whenever
+  `unbound.conf` is written: your own servers in the settings, and
+  `forward-addr`, `stub-addr`, `primary` and `master` in `custom.conf`), and a
+  hotspot's interface while `hotspot.sh` has rules for it. For `nobody`: a
+  list's server while that list downloads (`home_server_open`; its curl is
+  told to use that address for that host). Not covered: a server that
+  `custom.conf` names by host name, and a list's server at home known only by
+  a public IPv6 address.
+- **A hotspot's interface is opened for root, too,** though the filter lets
+  root pass anyway. A device's connection belongs to root, who opened the port,
+  until Unbound accepts it. The filter looks only once whether there is an
+  exception for a connection, for whoever owns it at that moment, and goes by
+  that from then on (`is_local_net_access_allowed_cached`). If the device's
+  question came in before Unbound had accepted, it found none, and held back
+  Unbound's answer: on the emulator more than half of these lookups hung.
+- **When.** Android deletes what is there for a network that ends, and all of
+  it as its system process starts. So the supervisor runs `localnet open` on
+  each pass while something is open. Away from home, where nothing it wants is
+  off limits, it runs it only when the network has changed, and at maintenance.
+  netd rewrites `/data/misc/net/rt_tables` as a network comes up or goes:
+  `inotifyd` watches it if Unbound has a server at home, and the supervisor then
+  looks every 2 seconds for a while, as Android fills its list of what is off
+  limits a moment later. Unbound is told to forget who did not answer
+  (`flush_infra all`) when something was opened.
+- **The safety net.** While an exception is there, the supervisor keeps an eye
+  on Android's system process. Once that has ended, the exceptions go at once.
+  When there is one again, Android's log tells whether the old one crashed (a
+  fatal exception, a fatal signal or the watchdog, with its pid). Not before: a
+  phone that shuts down ends that process, too, and soon after its log. If it
+  crashed, or the log can't be read, `/data/adb/unbound/localnet.off` says when
+  and why, and there are no exceptions from then on, reboots and updates
+  included, until the owner presses "Allow again" on Home (`ctl.sh
+  localnet-allow`). A restart on purpose logs nothing of the kind, and they come
+  back.
+- **Why exceptions don't crash Android.** It goes through that table only when
+  a network ends (`removeLocalNetHostAllowlistForInterface`), looks at each
+  key's interface, and deletes by key. The keys come from the kernel; what an
+  entry says comes from a copy of Android's own, which has none of ours. Only
+  `dumpsys connectivity trafficcontroller` looks at that, and is ready for
+  it: it prints "Entry is deleted while dumping" for each of ours. This was
+  read in the branches `android17-release` and `android17-qpr2-release`, and in
+  the code of the owner's phone: phones get newer versions through Google Play
+  (`/apex/com.android.tethering/javalib/service-connectivity.jar`).
+- **Never make a block in the table of permissions,**
+  `map_netd_uid_permission_chunk_map` (who holds what: blocks of 1152 users, 7
+  bits each, 9 users in a 64-bit word). Android has a copy of this one, too
+  (both are a `SingleWriterBpfMap`), but here it needs what is in it: for a
+  block that it did not make it gets null, and
+  `BpfNetMaps.forEachUidPermission` dies of that on every removal of an app;
+  `system_server` goes with it. 3003 is in block 2 (2304 to 3455), which
+  Android doesn't have, so r7 made one: the phone restarted its interface
+  whenever an app was removed. `localnet clear`, at the supervisor's start,
+  takes that block away: after an update without a reboot it could still be
+  there.
 
-`test_localnet_kernel.sh` (a real table, with a Pixel 10's content),
+`test_localnet_kernel.sh` (real tables, and the filter's own rules),
 `test_ctl_localnet.sh` (the supervisor) and the emulator on Android 17 test it.
-The emulator also installs and removes an app while the module runs, and again
-after a hot install over r7's block, and checks that `system_server` lives.
-As its very last step it puts r7's block back and removes the app once more:
-Android crashes, so the checks before would have seen it. Should an Android
-live through that one day, the test says so in a note.
+There, the runner is the server at home: a DNS server and a list server at
+10.0.2.2, which the Wi-Fi does not announce. It turns Wi-Fi off and on, runs
+a hotspot, and installs and removes an app, also after a hot install over r7's
+block, and checks that `system_server` lives. Its last steps restart Android's
+system process on purpose, and then crash it the way r7 did, by putting r7's
+block back and removing the app: the exceptions have to come back after the
+first, and to stay away after the second. (Should an Android live through
+r7's block one day, the test says so in a note.)
 
 **Wi-Fi login pages** (`lib/login.sh`, `src/approute.c`). Often only the
 Wi-Fi's own DNS server knows the page to sign in on, so the login app's
@@ -540,17 +580,101 @@ the switch off, for `private-address` lines in `custom.conf`), empties the
 cache.
 
 **Health check and network DNS fallback.** While the redirect is on, the
-supervisor reads Unbound's counters every minute. When most lookups fail,
-it asks Unbound for a random `.com` name it cannot have cached
-(`dropexec probe`). If Unbound cannot answer and Android has a network,
-Unbound is switched to the network's own DNS servers (`unbound-control
-forward_add`, DNSSEC failures let through) and keeps blocking. A second,
-short-lived "test" Unbound on port 5336 checks from time to time whether
-the main one could resolve on its own again. If the network's servers fail
-too, the redirect is held off, so apps use the network's DNS without
+supervisor reads Unbound's counters every minute. When most lookups fail, or
+hardly any gets an answer (`health_suspect`), it asks Unbound for a random
+`.com` name it cannot have cached (`dropexec probe`). If Unbound cannot answer
+and Android has a network, Unbound is switched to the network's own DNS servers
+(`unbound-control forward_add`, DNSSEC failures let through) and keeps blocking.
+A second, short-lived "test" Unbound on port 5336 checks from time to time
+whether the main one could resolve on its own again. If the network's servers
+fail too, the redirect is held off, so apps use the network's DNS without
 blocking. With the fallback setting off, DNS fails on such a network until
 Unbound can resolve. The reason shown (`health_why`) depends on the
 resolver: with DNS-over-TLS it says the network may block encrypted DNS.
+
+**A network that swallows DNS, a slow one, and a dead spot.** Where a network
+drops foreign DNS without a word, lookups do not fail, they get no answer:
+Unbound goes on asking for minutes. So `health_suspect` also compares the
+lookups with the replies to them (`total.num.recursivereplies`, less the
+SERVFAILs, which are counted there too): one in five or less is trouble. On a
+slow network few replies are counted as well, because Unbound does not send one
+that took it longer than `discard-timeout` (1.9 s); the app asks again and gets
+it from the cache. But the records arrive, and `rrset.cache.count` grows: then
+it is no trouble. Without that second look every slow network would be
+suspected.
+
+A dead spot looks the same as a network that swallows DNS, and falling back is
+no use there. `_health_confirm` tells them apart: it asks the network's own
+servers itself (`health_ask_network`; as Unbound's user, whom the redirect
+leaves alone). If they answer and Unbound does not, it falls back at the first
+look. If nobody answers, the redirect is held off only after three looks in a
+row, and Unbound is not switched to those servers: that, and back, empties its
+cache. (In the fallback one such look is enough: there it asks those servers
+already.) Every look asks the network's servers before it asks Unbound for the
+last time. The other way round, a connection that comes back in between looks
+like a network that lets lookups through to its own servers only.
+While the redirect is held off nothing is blocked, so the network's servers are
+asked again every 30 s, and as soon as one answers, Unbound is looked at again.
+Where Android names none that Unbound can use (link-local ones only, say), they
+cannot tell: then lookups that fail count as a network that refuses them, at the
+first look, and lookups without an answer as a dead spot.
+
+**Servers that do not answer.** Unbound waits twice as long for a server each
+time it does not answer, by default up to two minutes, and then does not ask it
+at all until what it knows of the server runs out (`infra-host-ttl`, 15
+minutes). In a dead spot, where packets vanish without an error, that happens to
+every server it tries: the only ones there are where it forwards (encrypted DNS,
+a DNS server at home), those of the sites that apps keep asking for with
+Recursive. Lookups then went on failing long after the network was back. Over
+DNS-over-TLS a connection keeps the limit it was started with, too:
+`flush_infra` does not close it, and new questions for that server join it while
+it is still being set up. The health check makes Unbound forget all that, but
+only once it has found trouble, and it looks once a minute.
+
+So `unbound.conf` says `infra-cache-max-rtt: 12000` (it waits 12 s at most) and
+`infra-keep-probing: yes` (a server that seems down is tried again and again,
+one question at a time). A server that answers is always preferred, so one that
+is down for good costs nothing while another of the same site answers. A site
+whose servers are all gone does cost something: lookups for it always wait until
+the app gives up (some 20 s), while Unbound with its own limits says SERVFAIL at
+once after some minutes. Never the limit alone: servers would be given up
+after less than a minute in a dead spot instead of some minutes. Why 12 s: from
+there on Unbound asks a server only one question at a time anyway, versions
+before 1.23 do not try again with a lower limit, and with 8 s nothing resolves
+over DNS-over-TLS on a network that needs 3 s for a round trip (it takes three
+of them until the first answer). `tests/test_unbound_live.sh` pauses a
+DNS-over-TLS server until Unbound counts it as down, and lets it go on. To try
+this by hand, packets must vanish on their way in (`iptables` in `INPUT`): what
+is dropped on the way out, UDP reports at once, and Unbound does not count what
+it could not even send. So no network at all (airplane mode) does no harm, and
+the emulator's `cut_unbound_except` is no dead spot for Recursive.
+
+**Name servers' IPv6 addresses, where IPv6 does not work.** Most name servers
+have an IPv4 and an IPv6 address. Unbound picks one of those within 400 ms of
+the best, and takes 376 ms for one it knows nothing of. On a network without
+IPv6, a packet to an IPv6 address cannot be sent, so nothing is ever known of
+it. Once Unbound waits longer than 776 ms for each IPv4 address of a zone,
+because of timeouts in a dead spot or because the network is slow (its first
+guess is three times the first round trip), only the IPv6 ones are left: it
+tries each five times, 65 times in all for `.com`. But by default it gives a
+lookup up after 32 tries (`max-sent-count`). With Recursive, new names then
+failed until the health check made Unbound forget all that, and on a slow
+network soon again after it. Where IPv6 is there but gets nowhere, the tries
+count, and add up: with those for the servers' own names and for DNSSEC, some
+sites need more than the 200 that Unbound allows a lookup in all
+(`max-global-quota`), and if those run out while a zone's keys are looked up,
+every lookup in that zone fails for a minute.
+
+So `unbound.conf` allows 80 and 1000, and Recursive asks IPv4 addresses first
+(`prefer-ip4`, in `options.conf`): nearly every server has one, IPv6-only
+networks mostly bring IPv4 along (464XLAT), and where they do not, IPv6 is still
+tried. Not for encrypted DNS, whose few servers are your choice. A lookup from a
+dead spot can now go on for a minute or more after it, asking dead addresses for
+up to 12 s each, and new questions for the same name wait for it. So before the
+health check asks Unbound for the last time, Unbound drops the lookups it is
+working on (`flush_requestlist` in `health_probe`); the apps ask again. Ubuntu
+24.04's Unbound, which the tests run, does not know `max-global-quota`
+(`for_host_unbound` in `tests/lib.sh`).
 
 **Fail closed.** With the fallback setting off (`NETWORK_FALLBACK=0`), DNS
 also fails while Unbound is not running. The supervisor then keeps the

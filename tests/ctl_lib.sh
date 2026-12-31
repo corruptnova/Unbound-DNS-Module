@@ -15,12 +15,17 @@ printf 'id=unbound-dns\nversion=v1.26.2-r1\ndescription=%s\nupdateJson=https://e
 export STUB_STATE="$TMP/state"
 export UNBOUND_MODDIR="$MOD" UNBOUND_DATA="$TMP/data" UNBOUND_APPDATA="$TMP/appdata" UNBOUND_USERDATA="$TMP/userdata" UNBOUND_USERDE="$TMP/userde"
 export UNBOUND_NO_BUSYBOX_REEXEC=1 UNBOUND_POLL=1 UNBOUND_START_TIMEOUT=5 UNBOUND_APPLY_TIMEOUT=10
+# Where nobody answers, the redirect is held off at the first look, not the
+# third (test_ctl_silence.sh has that).
+export UNBOUND_HEALTH_LOOKS=1
 export UNBOUND_IF_INET6="$TMP/if_inet6" UNBOUND_CA_BUNDLE="$TMP/ca.pem"
 export UNBOUND_FIB_TRIE="$TMP/fib_trie"
 export UNBOUND_IP=false                 # never this machine's own routing rules
 # The phone forwards for nobody (no hotspot), whatever this machine does.
 export UNBOUND_SYSNET="$TMP/sysnet"; mkdir -p "$UNBOUND_SYSNET/ipv4"; echo 0 > "$UNBOUND_SYSNET/ipv4/ip_forward"
 export UNBOUND_PROC_NET_UDP="$STUB_STATE/proc_net_udp"
+export UNBOUND_PIDOF="$TESTS_DIR/stubs/pidof"  # by path: busybox has its own
+export UNBOUND_RT_TABLES="$TMP/rt_tables"
 mkdir -p "$TMP/cg/v2" "$TMP/cg/acct"; : > "$TMP/cg/v2/cgroup.procs"; : > "$TMP/cg/acct/cgroup.procs"
 export UNBOUND_CGROUPS="$TMP/cg/v2 $TMP/cg/acct $TMP/cg/missing"
 export PATH="$TESTS_DIR/stubs:$PATH"
@@ -88,6 +93,15 @@ passes() {
             || { fail "a pass of the supervisor within 30 s"; return 1; }
         passes_left=$((passes_left - 1))
     done
+}
+# dies_and_starts SECONDS: Unbound dies; returns once the next one has been
+# started, which answers only after that long.
+dies_and_starts() {
+    local pid_before
+    pid_before="$(cat "$DATA/run/unbound.pid")"
+    echo "$1" > "$STUB_STATE/start-delay"; kill "$pid_before"
+    wait_for 10 eval '[ -s "$DATA/run/unbound.pid" ] && [ "$(cat "$DATA/run/unbound.pid")" != "'"$pid_before"'" ]' \
+        || fail "Unbound died: the next one is started"
 }
 # live_jumps: our jumps in OUTPUT now, as FAMILY/CHAIN words.
 live_jumps() {
@@ -159,6 +173,15 @@ blocked_now() {
 }
 RUNNING="Running · Recursive (on this phone)"
 
+# android_starts, android_ends: Android's system process, which the module
+# keeps an eye on while Unbound has an exception for local networks.
+android_starts() { android_ends; sleep 600 & echo $! > "$STUB_STATE/android.pid"; }
+android_ends() {
+    [ -s "$STUB_STATE/android.pid" ] || return 0
+    { kill "$(cat "$STUB_STATE/android.pid")"; wait "$(cat "$STUB_STATE/android.pid")"; } 2>/dev/null
+    rm -f "$STUB_STATE/android.pid"
+}
+
 # A supervisor, Unbound or test Unbound a file leaves running is stopped when
 # it ends, before its folder goes, and a lock holder (lock_holder) a check
 # that ended early left is let go.
@@ -167,7 +190,7 @@ _holder_end() {
         && kill "$_holder" 2>/dev/null
     return 0
 }
-trap '_holder_end; ctl stop >/dev/null 2>&1; rm -rf "$TMP"' EXIT
+trap '_holder_end; ctl stop >/dev/null 2>&1; android_ends; rm -rf "$TMP"' EXIT
 
 # ctl_fixture: what test_ctl.sh's first sections leave for the sections in
 # the other files: the module set up, and a blocklist downloaded and loaded
@@ -182,7 +205,10 @@ ctl_fixture() {
 }
 
 # new_log_has TEXT / new_log_count TEXT: in the module log since line $log_mark.
+# logged TEXT: is, or is in a moment: what a check waited for may come before
+# the line about it.
 new_log_has() { tail -n +"$((log_mark + 1))" "$DATA/log/module.log" | grep -q "$1"; }
+logged() { wait_for 10 new_log_has "$1"; }
 new_log_count() { tail -n +"$((log_mark + 1))" "$DATA/log/module.log" | grep -c "$1"; }
 # calls_mark: where the stubs' call log is now; calls_after MARK: the calls since.
 calls_mark() { wc -l < "$STUB_STATE/calls.log"; }
@@ -210,16 +236,19 @@ stub_counts() { echo "$1" > "$STUB_STATE/ub.queries"; echo "$2" > "$STUB_STATE/u
 # test_ub: the test Unbound (port 5336, no control or blocklist) runs.
 test_ub() { pgrep -f "unbound -d -c $DATA/test\\.conf" >/dev/null; }
 
-# The health check (UNBOUND_HEALTH=1). counts MISS SERVFAIL sets Unbound's
-# (cumulative) counts of lookups that needed the network and of SERVFAIL
-# answers, both at once; the probe's answer is in $STUB_STATE/probe ("none":
-# no answer).
+# The health check (UNBOUND_HEALTH=1). counts MISS SERVFAIL [REPLIES [RECORDS
+# [EXPIRED]]] sets Unbound's (cumulative) counts, all at once: lookups that
+# needed the network, SERVFAIL answers, those lookups that got a reply of any
+# kind (default: all), new records in the cache, and answers from expired ones
+# (0). The probe's answer is in $STUB_STATE/probe ("none": no answer).
 counts() {
-    printf '%s %s\n' "$1" "$2" > "$STUB_STATE/ub.health.new"
+    printf '%s %s %s %s %s\n' "$1" "$2" "${3:-$1}" "${4:-0}" "${5:-0}" > "$STUB_STATE/ub.health.new"
     mv -f "$STUB_STATE/ub.health.new" "$STUB_STATE/ub.health"
 }
 probes() { grep -c '^dropexec probe ' "$STUB_STATE/calls.log"; }
 bypassed() { ctl status | grep -q '"bypassed":true'; }
+# bypassed_and_said: and the supervisor is through with saying so.
+bypassed_and_said() { bypassed && [ -s "$DATA/run/health.error" ]; }
 not_bypassed() { ctl status | grep -q '"bypassed":false,"health_error":""'; }
 snapshots() { grep -c '^unbound-control stats$' "$STUB_STATE/calls.log"; }
 health_daemon() {

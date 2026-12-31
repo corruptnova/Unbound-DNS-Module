@@ -104,6 +104,8 @@ usage: ctl.sh <command> [args]
   diag                       troubleshooting report (paste it into a bug report)
   network                    JSON for the WebUI's Network card
   netcheck                   check what the network lets through (JSON)
+  localnet-allow             let Unbound reach servers on local networks again,
+                             after a crash of Android turned that off
   stats-reset                start the query statistics from zero
   cache-clear                empty Unbound's DNS cache
   blocked                    blocked lookups recorded (JSON)
@@ -190,6 +192,8 @@ status_json() {
     read -r _for_pid servers 2>/dev/null < "$RUN/netdns"
     printf '"bypassed":%s,"health_error":"%s","network_dns":"%s",' "$([ -f "$RUN/bypass" ] && echo true || echo false)" \
         "$(json_esc "$(cat "$RUN/health.error" 2>/dev/null)")" "$(json_esc "$servers")"
+    # Android crashed while Unbound had exceptions for local networks: off.
+    printf '"localnet_off":%s,' "$([ -e "$LOCALNET_OFF" ] && echo true || echo false)"
     printf '"refresh_hours":%s,"custom_refused":"%s","blocklist_error":"%s","error":"%s"}\n' \
         "$(refresh_hours)" \
         "$(json_esc "$(cat "$RUN/custom.refused" 2>/dev/null)")" \
@@ -1128,6 +1132,7 @@ case "$cmd" in
     diag) cmd_diag ;;
     network) network_json ;;
     netcheck) cmd_netcheck "${1:-}" ;;
+    localnet-allow) localnet_allow ;;
     stats-reset) stats_reset && printf '{"ok":true}\n' ;;
     cache-clear) run_locked apply 60 _do_cache_clear ;;
     blocked) blocked_fold; blocked_json ;;

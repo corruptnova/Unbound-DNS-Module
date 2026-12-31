@@ -571,7 +571,7 @@ assert_json "status json after a rollback" "$json"
 assert_contains "status reports the rollback" '"blocklist_error":"Unbound could not load the new blocklist' "$json"
 wait_desc 5 "⚠ $RUNNING · $(blocked_now); the new blocklist did not load · Last list update failed" \
     "module list: the new blocklist did not load"
-new_log_has "lists: Unbound could not load the new blocklist" && pass || fail "rollback logged"
+logged "lists: Unbound could not load the new blocklist" && pass || fail "rollback logged"
 # A blocklist that loads ends the report.
 assert_ok "blocklist that loads" ctl block-remove too-big.example
 assert_contains "report gone once a blocklist loads" '"blocklist_error":""' "$(ctl status)"
@@ -842,8 +842,11 @@ grep '^dropexec probe ' "$STUB_STATE/calls.log" | tail -n 1 | grep -Eq ' [0-9a-f
 grep -q '^unbound-control flush_infra all$' "$STUB_STATE/calls.log" && pass || fail "servers that stopped answering forgotten before asking"
 sleep 2; passes 1
 jump_present && not_bypassed && pass || fail "Unbound answers the probe: nothing changes"
-p1="$(probes)"; counts 130 34; sleep 2
-assert_eq "asked again only after a while when it answered" "$p1" "$(probes)"
+# They go on failing (a few names whose servers are gone, say): asked again, but
+# Unbound does not lose what it knows of its servers each time.
+p1="$(probes)"; forgotten="$(grep -c '^unbound-control flush_infra all$' "$STUB_STATE/calls.log")"; counts 130 34
+wait_for 5 eval '[ "$(probes)" -gt "$p1" ]' && pass || fail "still failing: asked again"
+assert_eq "still failing: its servers forgotten again only after a while" "$forgotten" "$(grep -c '^unbound-control flush_infra all$' "$STUB_STATE/calls.log")"
 
 health_daemon
 echo none > "$STUB_STATE/probe"; counts 10 10
@@ -854,13 +857,13 @@ status="$(ctl status)"
 assert_json "status while held off" "$status"
 assert_contains "status says why" "Unbound cannot resolve names on this network" "$status"
 assert_contains "status says apps use the network's DNS" "apps use the network's DNS, without blocking" "$status"
-new_log_has "health: Unbound cannot resolve names" && pass || fail "logged"
-new_log_has "redirect: held off while Unbound cannot resolve" && pass || fail "redirect hold logged"
+logged "health: Unbound cannot resolve names" && pass || fail "logged"
+logged "redirect: held off while Unbound cannot resolve" && pass || fail "redirect hold logged"
 echo 3 > "$STUB_STATE/probe"
 wait_for 5 jump_present && pass || fail "redirect back once Unbound resolves again"
 wait_for 5 not_bypassed && pass || fail "nothing reported once it resolves again"
 wait_desc 5 "$RUNNING · $(blocked_now)" "module list: running once it resolves again"
-new_log_has "health: Unbound resolves again" && pass || fail "recovery logged"
+logged "health: Unbound resolves again" && pass || fail "recovery logged"
 p1="$(probes)"; sleep 2
 assert_eq "failures from before do not count again" "$p1" "$(probes)"
 
@@ -909,13 +912,13 @@ ctl settings-apply NETWORK_FALLBACK=1 PREFETCH=1 >/dev/null
 export UNBOUND_HEALTH_RETRY=30
 health_daemon
 echo none > "$STUB_STATE/probe"; counts 10 10
-wait_for 10 bypassed || fail "held off (slow retries)"
+wait_for 10 bypassed_and_said || fail "held off (slow retries)"
 echo 3 > "$STUB_STATE/probe"
 assert_eq "redirect on asks again at once" "redirect: on" "$(ctl redirect on)"
 not_bypassed && pass || fail "report cleared at once"
 # So does a settings change: the new settings may be what lets it resolve.
 echo none > "$STUB_STATE/probe"; counts 30 30
-wait_for 10 bypassed || fail "held off again (slow retries)"
+wait_for 10 bypassed_and_said || fail "held off again (slow retries)"
 sleep 2; probes_before="$(probes)"
 assert_contains "held off: a setting applies" '"applied":true' "$(ctl settings-apply PREFETCH=0)"
 wait_for 4 eval '[ "$(probes)" -gt "$probes_before" ]' && pass || fail "settings reload: asked again at once"

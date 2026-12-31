@@ -85,6 +85,19 @@ echo 102 > "$STUB_STATE/default-network"; rm -f "$STUB_STATE/name-cut"
 wait_for 10 sent && pass || fail "another network, the same addresses: sent again"
 unset UNBOUND_MAINT
 
+# The new network's addresses come first, and Android makes it the default one
+# once it has checked it: looked for until a pass would have come by itself,
+# however many come meanwhile (here, one when woken).
+export UNBOUND_POLL=60 UNBOUND_MAINT=600
+health_daemon
+by_name; fails; wake
+hides 100 || fail "hidden again (checked first)"
+printf 'fe80000000000000021122fffe334466 0d 40 20 80    wlan0\n' >> "$TMP/if_inet6"; passes 4
+hidden 100 && pass || fail "another network, checked first: still hidden meanwhile"
+echo 104 > "$STUB_STATE/default-network"; rm -f "$STUB_STATE/name-cut"; passes 1
+sent && pass || fail "another network, checked first: sent again once it is the default one"
+export UNBOUND_POLL=1; unset UNBOUND_MAINT
+
 # Turned on in Settings, or Recursive chosen: the setting is what counts.
 health_daemon
 by_name; fails
@@ -170,6 +183,25 @@ no_way; echo none > "$STUB_STATE/probe-network"; fails
 wait_for 30 blocked 100 && pass || fail "held off: blocks"
 says "held off: said" "This network blocks encrypted DNS, and hiding the server's name did not help, so apps use the network's DNS, without blocking, until Unbound can resolve again."
 wait_desc 5 "⚠ Not blocking · This network blocks encrypted DNS, so apps use the network's DNS" "module list: held off, blocked"
+
+# A check's result comes just as the network's DNS servers change (Android moves
+# to another network). What it says is a look at the network as it is now: the
+# module list says it in the same pass, not after one more look, which can take
+# long (here the test Unbound starts slowly). The checks started here are kept
+# from running, so that the result comes when the test writes it.
+open_net; health_daemon
+lock_holder netcheck || fail "a holder of the check's lock"
+no_way; fails
+wait_for 20 in_fallback || fail "result and other servers: into the fallback first"
+passes 1
+echo 8 > "$STUB_STATE/test-start-delay"
+printf 'net=100\nclock=0\nverdict=port\nserver=9.9.9.9 853 dns.quad9.net port port\n' > "$DATA/run/netcheck"
+printf ' /10.0.2.3 ' > "$STUB_STATE/dns-servers.new"
+mv -f "$STUB_STATE/dns-servers.new" "$STUB_STATE/dns-servers"; : > "$DATA/run/netcheck.new"
+wait_desc 5 "⚠ Network DNS fallback · This network blocks encrypted DNS · $(blocked_now | sed 's/ blocked$/ still blocked/')" "module list: a check's result and other servers at once"
+blocked 100 && [ "$(netdns)" = 10.0.2.3 ] && pass || fail "result and other servers: said to block, and the new servers in use"
+rm -f "$STUB_STATE/test-start-delay"
+release_holder netcheck
 
 # With Hide server name on already, there is nothing to try.
 open_net; ctl settings-apply HIDE_SNI=1 >/dev/null

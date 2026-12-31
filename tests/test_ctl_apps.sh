@@ -43,7 +43,7 @@ has_app 10200 && pass || fail "apps: added: rules there when the command returns
 has_app 1010200 && pass || fail "apps: added: the second user's too"
 assert_eq "apps: added: the firewall left alone" "" "$(calls_after "$mark" | grep '^ip6\{0,1\}tables ')"
 assert_eq "apps: the firewall's rules as before" "$_before" "$(cat "$R4")"
-new_log_has 'apps: com.bank.app added to the apps without blocking' && pass || fail "apps: logged"
+logged 'apps: com.bank.app added to the apps without blocking' && pass || fail "apps: logged"
 assert_contains "apps: port 853 still blocked for it" "$(cat "$STUB_STATE/iptables/filter/UNBOUND_DOT" | grep -c 10200)" 0
 ctl app-add com.bank.app >/dev/null
 assert_eq "apps: added twice: listed once" com.bank.app "$(cat "$LIST")"
@@ -144,7 +144,7 @@ sleep 5
 assert_eq "apps: IPv6 off: nothing to complain about" "" "$(tail -n "+$((log_mark + 1))" "$DATA/log/module.log" | grep 'not every rule')"
 mv "$TMP/if_inet6.keep" "$TMP/if_inet6"
 : > "$STUB_STATE/approute.fail"; log_mark="$(wc -l < "$DATA/log/module.log")"
-wait_for 10 new_log_has 'not every rule could be set' && pass || fail "apps: a rule that cannot be set: logged"
+logged 'not every rule could be set' && pass || fail "apps: a rule that cannot be set: logged"
 sleep 5
 assert_eq "apps: a rule that cannot be set: logged once" 1 "$(tail -n "+$((log_mark + 1))" "$DATA/log/module.log" | grep -c 'not every rule')"
 rm -f "$STUB_STATE/approute.fail"

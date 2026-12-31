@@ -27,6 +27,8 @@
       : 'Unbound is running, but apps use the network\'s DNS. Turn it back on after signing in to Wi-Fi.'];
   }
 
+  // warnings: what the owner should know, each [level, text] and, where one
+  // press does something about it, [label, action, what to say once done].
   function warnings(status) {
     const found = [];
     if (status.error && !status.running) found.push(['bad', `Unbound failed to start: ${status.error}`]);
@@ -38,10 +40,29 @@
       found.push(['warn', 'This kernel cannot redirect IPv6 DNS, and falling back to the network\'s DNS is off, so IPv6 DNS is blocked. Apps use IPv4 DNS servers; on an IPv6-only network, lookups fail.']);
     if (status.custom_refused)
       found.push(['warn', `Your custom.conf is not used: it sets ${status.custom_refused.split(' ').join(', ')}, which the module keeps to hold Unbound chrooted, unprivileged and on this phone only. Remove those lines in Settings → Advanced.`]);
+    if (status.localnet_off)
+      found.push(['warn', 'Android crashed and restarted while Unbound was allowed onto your local network. In case that was why, this is switched off now: a DNS server or a blocklist at home cannot be reached until you allow it again.',
+        ['Allow again', () => ctl('localnet-allow'), 'Allowed again']]);
     if (status.blocklist_error) found.push(['bad', status.blocklist_error]);
     if (status.blocked > 500000)
       found.push(['warn', `${numbers.format(status.blocked)} blocked domains use a lot of memory (about ${Math.round(status.blocked * 0.4 / 1024)} MB). Consider fewer or smaller lists.`]);
     return found;
+  }
+
+  function warningBox([level, text, button]) {
+    if (!button) return el('p', { class: `notice ${level}` }, text);
+    const [label, action, done] = button;
+    return el('div', { class: `notice ${level}` }, text,
+      el('button', { type: 'button', class: 'btn text', onclick: () => act(action, done) }, label));
+  }
+
+  // Drawn again only when something changed: a button stays under the finger.
+  let warningsShown = '';
+  function showWarnings(found) {
+    const key = JSON.stringify(found.map(([level, text]) => [level, text]));
+    if (key === warningsShown) return;
+    warningsShown = key;
+    $('warnings').replaceChildren(...found.map(warningBox));
   }
 
   function showState(level, text, details) {
@@ -66,8 +87,7 @@
     $('num-queries').textContent = short(status.queries || 0);
     $('num-blocked').textContent = status.blocked_recording ? short(status.blocked_lookups || 0) : 'Off';
     $('num-cache').textContent = status.queries ? `${Math.round((100 * status.cache_hits) / status.queries)}%` : '—';
-    $('warnings').replaceChildren(
-      ...warnings(status).map(([level, text]) => el('p', { class: `notice ${level}` }, text)));
+    showWarnings(warnings(status));
     // The network's line at once, not at its own slower poll.
     if (before && netKey(before) !== netKey(status) && live.network.wanted()) live.network.refresh();
     if (!status.blocked_recording) $('recent').hidden = true;

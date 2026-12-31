@@ -63,11 +63,10 @@ net_key() {
 
 # localnames_tick: once per supervisor pass, while Unbound runs. Starts no
 # process unless the network may have changed: the phone's addresses did
-# (net_key), and on the pass after that too (Android makes a new Wi-Fi the
-# default network only once it has checked it, often after its addresses
-# came), at each maintenance pass (a switch between Wi-Fi and mobile data
-# can keep every address), in or out of the network DNS fallback; or
-# after a reload or a start, or when the switch changed.
+# (net_key), and on each pass from then until $zones_look_until; at each
+# maintenance pass (a switch between Wi-Fi and mobile data can keep every
+# address), in or out of the network DNS fallback; or after a reload or a
+# start, or when the switch changed.
 localnames_tick() {
     local applied_setting in_fallback
     stopping && return 0
@@ -83,20 +82,13 @@ localnames_tick() {
         return 0
     fi
     [ "$setting_value" = 1 ] || return 0              # off, and put back when it was turned off
-    if [ "${zones_look_again:-0}" = 1 ]; then
-        zones_look_again=0
-        localnames_apply
-        return 0
-    fi
     in_fallback=0; [ -f "$RUN/netdns" ] && in_fallback=1
-    if [ "$in_fallback" != "${zones_in_fallback:-0}" ]; then
-        localnames_apply
-        return 0
-    fi
     net_key
-    [ "$address_key" = "${zones_address_key:-}" ] && return 0
+    if [ "$address_key" = "${zones_address_key:-}" ] && [ "$in_fallback" = "${zones_in_fallback:-0}" ]; then
+        [ "${zones_look_until:-0}" != 0 ] || return 0
+        [ "$uptime" -lt "$zones_look_until" ] || zones_look_until=0       # the last one
+    fi
     localnames_apply
-    zones_look_again=1
 }
 
 # localnames_apply [force]: make Unbound forward what it should now, for
@@ -270,7 +262,14 @@ _localnames_begin() {
     [ "${zones_incomplete:-0}" = 1 ] && current_servers="?"
     zones_incomplete=0
     zones_net="$saved_net"; announced_domains="$saved_announced"; checked_domains="$saved_checked"; rebind_done_for="$saved_rebind"
-    net_key; zones_address_key="$address_key"
+    # Other addresses, whatever this look is for: Android makes a new Wi-Fi the
+    # default network only once it has checked it, often some seconds after they
+    # came. So localnames_tick looks on each pass until one would have come by
+    # itself: while a network comes up, they can come 2 s apart.
+    net_key
+    if [ "$address_key" != "${zones_address_key:-}" ]; then
+        zones_address_key="$address_key"; zones_look_until=$((uptime + poll_every))
+    fi
     zones_in_fallback=0; [ -f "$RUN/netdns" ] && zones_in_fallback=1
 }
 

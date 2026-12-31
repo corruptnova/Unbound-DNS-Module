@@ -1,0 +1,7 @@
+#!/bin/sh
+# Test stand-in for logcat: what Android has logged, from $STUB_STATE/logcat.
+# With $STUB_STATE/logcat-fails there is no log to read.
+echo "logcat $*" >> "$STUB_STATE/calls.log"
+[ ! -e "$STUB_STATE/logcat-fails" ] || exit 1
+cat "$STUB_STATE/logcat" 2>/dev/null
+exit 0

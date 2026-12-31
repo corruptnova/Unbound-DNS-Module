@@ -84,6 +84,7 @@ X
 # --- the module's Unbound: its own unbound.conf and runtime.conf --------------------
 sed -e "s|/data/adb/unbound|$DATA|g" -e 's|^\( *username:\).*|\1 ""|' -e 's|^\( *chroot:\).*|\1 ""|' \
     "$REPO_DIR/module/conf/unbound.conf" > "$DATA/unbound.conf"
+for_host_unbound "$DATA/unbound.conf"
 sed "s|/data/adb/unbound|$DATA|g" "$REPO_DIR/module/conf/control.conf" > "$DATA/control.conf"
 : > "$DATA/custom.conf"
 cat > "$DATA/options.conf" <<'X'

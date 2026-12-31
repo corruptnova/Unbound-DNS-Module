@@ -191,7 +191,7 @@ assert_contains "login app exempt before the first unlock" "--uid-owner 10123 -j
 log_mark="$(wc -l < "$DATA/log/module.log")"; _live="$(live_jumps)"; mark="$(calls_mark)"
 mkdir -p "$TMP/userde/11/$_lpkg"; chown 1110123 "$TMP/userde/11/$_lpkg"     # a user added
 # Logged once every rule is rebuilt.
-wait_for 10 new_log_has 'redirect: rebuilt, as the apps it lets past changed' && pass \
+logged 'redirect: rebuilt, as the apps it lets past changed' && pass \
     || fail "login app: rebuilt at a maintenance pass, and logged"
 for _c in iptables/nat/UNBOUND_DNS ip6tables/nat/UNBOUND_DNS iptables/filter/UNBOUND_DOT ip6tables/filter/UNBOUND_DOT; do
     grep -q -- '--uid-owner 1110123 -j RETURN' "$STUB_STATE/$_c" && pass || fail "login app: a new user's copy exempt in $_c"
@@ -215,7 +215,7 @@ log_mark="$(wc -l < "$DATA/log/module.log")"
 ctl takeover >/dev/null 2>&1
 wait_for 10 jump_present && pass || fail "takeover: fresh: redirect on"
 [ -n "$(dpid)" ] && [ -d "/proc/$(dpid)" ] && pass || fail "takeover: fresh: a supervisor runs"
-new_log_has "install: the new version took over without a reboot" && pass \
+logged "install: the new version took over without a reboot" && pass \
     || fail "takeover: logged (log: $(tail -n 3 "$DATA/log/module.log"))"
 
 # Update: the running (old) supervisor stops, a new one starts, one only.
@@ -259,7 +259,7 @@ wait_for 10 eval '! [ -d "/proc/$_stuck" ] || grep -q "^[^(]*([^)]*) Z " "/proc/
     || fail "takeover: stuck: the old supervisor killed"
 kill -9 "$_stuck" 2>/dev/null; wait "$_stuck" 2>/dev/null   # never hang on a failure
 wait_for 10 new_dpid "$_stuck" && pass || fail "takeover: stuck: a new supervisor"
-new_log_has "install: the old supervisor did not stop; killed it" && pass || fail "takeover: stuck: logged"
+logged "install: the old supervisor did not stop; killed it" && pass || fail "takeover: stuck: logged"
 wait_for 10 jump_present && pass || fail "takeover: stuck: redirect on"
 ctl stop >/dev/null; wait_for 10 daemon_gone
 
@@ -339,7 +339,7 @@ touch "$STUB_STATE/no-inotifyd"
 log_mark="$(wc -l < "$DATA/log/module.log")"
 UNBOUND_POLL=60 sh "$MOD/ctl.sh" daemon >/dev/null 2>&1 &
 wait_for 10 jump_present
-wait_for 10 new_log_has "checking for disable every 10 s" && pass || fail "fallback logged: $(tail -n 5 "$DATA/log/module.log")"
+logged "checking for disable every 10 s" && pass || fail "fallback logged: $(tail -n 5 "$DATA/log/module.log")"
 touch "$MOD/disable"
 wait_for 14 daemon_gone && pass || fail "disable noticed within the fallback interval"
 assert_eq "module list: the description as installed once disabled (no inotifyd)" "$BASE" "$(desc)"
