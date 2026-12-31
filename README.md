@@ -19,7 +19,8 @@ release is published whenever Unbound or one of its libraries updates.
   through. One switch turns this off.
 - **Blocklists:** lists in hosts, domain, adblock, dnsmasq or Unbound format,
   plus domains you always or never block. A blocked domain includes its
-  subdomains, and your own entries always win.
+  subdomains, and your own entries always win. An update fetches only lists that
+  have changed, from a mirror if a list's own server doesn't have it.
 - **DNS keeps working:** if Unbound stops, the phone uses its normal DNS until
   Unbound is back (with falling back to the network's DNS off, DNS fails
   instead). A blocklist too big for the phone's memory is set aside, and the
@@ -71,7 +72,7 @@ need a WebUI host app such as KsuWebUI or MMRL.
   and what was blocked last, while recording is on.
 - **Blocking:**
   - Blocklists: add, switch on and off, update now, how often to update. Tap
-    a list to see its address or remove it.
+    a list to see its address, give it mirrors, or remove it.
   - "Always block" and "Never block", for your own domains. "Never block"
     wins over the lists and over "Always block" for the same name.
   - "Apps without blocking", "Stop apps using their own encrypted DNS" (on),
@@ -82,7 +83,8 @@ need a WebUI host app such as KsuWebUI or MMRL.
 - **Settings** (used after Apply; what Unbound can't run with is undone):
   - **DNS servers:** recursive, or an encrypted forwarder, yours included.
     Some networks block encrypted DNS by the server's name: the module then
-    hides the name on that network by itself, or you can hide it everywhere.
+    hides the name on that network by itself, and remembers the network for the
+    next time. Or you can hide it everywhere.
   - **Privacy and security:** validate DNSSEC (on), log failures but don't
     block, update or reset the trust anchor; query-name minimisation;
     DNS-rebinding protection (no private or local addresses, such as
@@ -131,9 +133,9 @@ ctl.sh backup-save            # to Download; backups, backup-show and backup-res
 ctl.sh rebuild                # after adding files to /data/adb/unbound/lists/local/
 ```
 
-**Backup:** Settings → Backup saves your settings, servers, lists, allowlist,
-blocklist, apps without blocking and `custom.conf` to a text file in the
-phone's Download folder, and restores one from there. Removing the module
+**Backup:** Settings → Backup saves your settings, servers, lists and their
+mirrors, allowlist, blocklist, apps without blocking and `custom.conf` to a text
+file in the phone's Download folder, and restores one from there. Removing the module
 deletes all of these, so save one first, and copy it off the phone before a
 factory reset. The file isn't encrypted and has your server names in it (a
 NextDNS ID, for example).
