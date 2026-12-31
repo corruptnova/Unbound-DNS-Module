@@ -214,6 +214,12 @@ netcheck_load() { last_check="$(cat "$NETCHECK" 2>/dev/null)"; }
 # netcheck_get KEY: KEY's value in the check netcheck_load read.
 netcheck_get() { printf '%s\n' "$last_check" | sed -n "s/^$1=//p" | head -n 1; }
 
+# netcheck_name_works: in the check netcheck_load read, a server was reached with
+# its name.
+netcheck_name_works() {
+    printf '%s\n' "$last_check" | awk '/^server=/ && $4 == "ok" { works = 1 } END { exit !works }'
+}
+
 # netcheck_verdict_text VERDICT [NET]: what it means, in a sentence, with
 # what the supervisor found and did on that network since (hidename.sh).
 netcheck_verdict_text() {
@@ -346,7 +352,8 @@ network_json() {
     printf '"spoof_last":%s,' "$network_spoofed_at"
     printf '"name_hidden":%s,"dot_blocked":%s,' "$([ "$network_name_state" = on ] && echo true || echo false)" \
         "$([ "$network_name_state" = blocked ] && echo true || echo false)"
-    printf '"hide_sni":%s,"private_dns":"%s","local_names":"%s",' "$(json_bool "$(opt HIDE_SNI)")" \
+    printf '"hide_sni":%s,"remembered":%s,"private_dns":"%s","local_names":"%s",' "$(json_bool "$(opt HIDE_SNI)")" \
+        "$([ "$network_name_state" = on ] && hidename_known && echo true || echo false)" \
         "$(json_esc "$network_private_dns")" "$(json_esc "$(localnames_info | sed 's/^local names: //')")"
     printf '"check_running":%s,"check":' "$(locked netcheck && echo true || echo false)"
     netcheck_json

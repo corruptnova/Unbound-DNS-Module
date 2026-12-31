@@ -286,3 +286,29 @@ new_ub() {
     # shellcheck disable=SC2154
     [ -n "$pid" ] && [ "$pid" != "$old_unbound" ]
 }
+
+# --- a network that cuts encrypted DNS by the server's name -----------------------
+# For test_ctl_hidename.sh and test_ctl_known.sh. $STUB_STATE/name-cut: Unbound and
+# the test Unbound resolve only without the name; tls/HOST: what the check sees.
+OPTIONS="$DATA/options.conf"
+tls() { mkdir -p "$STUB_STATE/tls"; echo "$2" > "$STUB_STATE/tls/$1"; }
+hidden() { [ "$(cat "$DATA/run/hidename" 2>/dev/null)" = "${1:-100} on" ] && grep -q 'tls-use-sni: no' "$OPTIONS" && [ -f "$STUB_STATE/ub.nosni" ]; }
+sent() { [ ! -f "$DATA/run/hidename" ] && ! grep -q tls-use-sni "$OPTIONS" && [ ! -f "$STUB_STATE/ub.nosni" ]; }
+blocked() { [ "$(cat "$DATA/run/hidename" 2>/dev/null)" = "${1:-100} blocked" ] && ! grep -q tls-use-sni "$OPTIONS"; }
+# by_name: a network that cuts connections by the server's name, on Quad9.
+by_name() { open_net; tls dns.quad9.net cut; : > "$STUB_STATE/name-cut"; }
+# open_net: one that blocks nothing, with DNS servers of its own.
+open_net() {
+    rm -rf "$STUB_STATE/tls"
+    rm -f "$STUB_STATE/name-cut" "$STUB_STATE/name-cut-main" "$STUB_STATE/http-date" "$STUB_STATE/caps" "$STUB_STATE/default-network" \
+        "$STUB_STATE/wifi-name" "$STUB_STATE/other-wifi" "$STUB_STATE/apn" "$STUB_STATE/transport" "$STUB_STATE/vpn" "$STUB_STATE/name-needed"
+    echo 3 > "$STUB_STATE/probe"; echo 3 > "$STUB_STATE/probe-network"
+    printf ' /10.0.2.3,/10.0.2.4 ' > "$STUB_STATE/dns-servers"
+}
+# fails: what the supervisor looks for, failing lookups. Set once, so it has to
+# be done with the look before: that ends with a count of what failed so far.
+fails() { _hid="$(times_hidden)"; counts 10 10; }
+times_hidden() { grep -c 'with the name hidden, Unbound resolves again' "$DATA/log/module.log"; }
+# hides [NET]: hidden on that network since "fails", and done with it.
+hides() { wait_for 20 hidden "${1:-100}" && wait_for 10 done_hiding; }
+done_hiding() { [ "$(times_hidden)" -gt "$_hid" ]; }

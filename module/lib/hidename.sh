@@ -33,13 +33,22 @@ hide_sni() { [ "$(opt HIDE_SNI)" = 1 ] || hidename_is on; }
 # settings change and a list update hold: while one runs, it waits.
 
 # hidename_start: a new supervisor (a reboot, an update) knows nothing about
-# the network it is on: the name is sent, unless the setting hides it. Two
-# variables last from pass to pass: $hidename_key, the addresses the network
-# gave the phone when the name was hidden (others: perhaps another network), and
-# $hidename_look_until, until when that is looked at on each pass (0: not).
+# the network it is on: the name is sent, unless the setting hides it, or until the
+# network turns out to be one remembered. These last from pass to pass:
+#   $hidename_key         the addresses the phone had at the last look (others:
+#                         perhaps another network)
+#   $hidename_look_until  until when it is looked at on each pass (0: not)
+#   $hidename_looks_left  so many looks more, soon after each other
+#   $hidename_near        1: a network remembered is connected, but not in use (it
+#                         waits for a sign-in, say); $hidename_near_until: until
+#                         when that is looked at more often than each pass
+#   $hidename_recalled    the network (its id) on which the name was hidden from
+#                         memory, or found out: once for each connection
+#   $hidename_check       when the network is to be checked after that (0: not)
 hidename_start() {
-    rm -f "$HIDENAME" "$RUN/netcheck.new"
-    hidename_key=""; hidename_look_until=0
+    rm -f "$HIDENAME" "$RUN/netcheck.new" "$RUN/hidename.look" "$RUN/hidename.forget"
+    hidename_key=""; hidename_look_until=0; hidename_looks_left=0
+    hidename_near=0; hidename_near_until=0; hidename_recalled=""; hidename_check=0
     [ "$(opt HIDE_SNI)" = 1 ] || ! grep -q '^[[:space:]]*tls-use-sni:' "$OPTIONS_CONF" 2>/dev/null || write_options_conf
 }
 
@@ -104,6 +113,7 @@ hidename_act() {
     netcheck_load
     netdns_read
     [ -n "$net_id" ] && [ "$(netcheck_get net)" = "$net_id" ] || return 1
+    ! netcheck_name_works || _hidename_blocks_no_more
     net="$net_id"; verdict="$(netcheck_get verdict)"; result=1; hidename_asked_main=0
     # Something else works here ("sni": a server answered without its name).
     something_works=0
@@ -121,9 +131,14 @@ hidename_act() {
            health_report nocheck
            return 1 ;;
     esac
-    [ "$result" != 0 ] || return 0
+    if [ "$result" = 0 ]; then
+        hidename_recalled="$net"; hidename_check=0
+        hidename_note
+        return 0
+    fi
     [ "$result" = 1 ] || return 1
     if [ "$something_works" = 1 ] && ! hidename_is on && ! hidename_is blocked "$net"; then
+        hidename_forget                 # hiding it is no help here, or not any more
         echo "$net blocked" > "$HIDENAME.tmp" && mv -f "$HIDENAME.tmp" "$HIDENAME"
         health_report nocheck
     elif [ "$hidename_asked_main" = 1 ]; then
@@ -136,6 +151,7 @@ hidename_act() {
 # (netdns_read). Hidden or not, the name was not it: it is sent again, and the
 # check that follows tells. What was found out about another network goes.
 hidename_failed() {
+    hidename_check=0
     hidename_read
     case "$hidename_state" in
         on) hidename_apply "" || :
@@ -150,30 +166,180 @@ hidename_clear() {
     ! hidename_is blocked || rm -f "$HIDENAME"
 }
 
-# hidename_tick: on each pass while Unbound runs. Hidden, and on another
-# network now: sent again. Read as localnames_tick does: when the phone's
-# addresses changed, on each pass until one would have come by itself, and on
-# maintenance passes.
+# hidename_tick: on each pass while Unbound runs. On a network that is
+# remembered: hidden. Hidden, and on another one now: sent again.
 # Hidden by the setting now, or Recursive: options.conf is written already.
 hidename_tick() {
-    local hidden_by_setting
     hidename_read
-    [ "$hidename_state" = on ] || return 0
-    setting_var HIDE_SNI 0; hidden_by_setting="$setting_value"
-    setting_var RESOLVER recursive
-    if [ "$hidden_by_setting" = 1 ] || [ "$setting_value" = recursive ]; then rm -f "$HIDENAME"; return 0; fi
-    net_key
-    if [ "$address_key" != "${hidename_key:-}" ]; then
-        hidename_key="$address_key"; hidename_look_until=$((uptime + poll_every))
-    elif [ "$hidename_look_until" != 0 ]; then
-        [ "$uptime" -lt "$hidename_look_until" ] || hidename_look_until=0
-    elif [ "${maintenance:-0}" != 1 ]; then return 0
+    if [ "$hidename_state" != on ] && [ ! -s "$HIDENAME_KNOWN" ]; then
+        rm -f "$RUN/hidename.look" "$RUN/hidename.forget"
+        return 0
     fi
+    if ! _hidename_by_itself; then
+        [ "$hidename_state" != on ] || rm -f "$HIDENAME"
+        rm -f "$RUN/hidename.look" "$RUN/hidename.forget"
+        hidename_looks_left=0; hidename_near=0; hidename_check=0; hidename_recalled=""
+        return 0
+    fi
+    if [ -e "$RUN/hidename.forget" ]; then _hidename_forget_this; return 0; fi
+    _hidename_check_again
+    _hidename_look_due || return 0
     netdns_read
-    [ -n "$net_id" ] && [ "$net_id" != "$hidename_net" ] || return 0
+    [ -n "$net_id" ] || return 0        # between two networks nothing is known
+    _hidename_look_near
+    if hidename_known && [ "$net_id" != "$hidename_recalled" ]; then _hidename_recall; return 0; fi
+    [ "$hidename_state" = on ] && [ "$net_id" != "$hidename_net" ] || return 0
     hidename_apply ""
     if [ $? = 3 ]; then hidename_look_until=$((uptime + poll_every)); return 0; fi
     log "health: another network; the server's name is sent again"
+}
+
+# _hidename_by_itself: whether the name is hidden is for the module to find out:
+# encrypted servers, and not hidden by the setting.
+_hidename_by_itself() {
+    setting_var HIDE_SNI 0; [ "$setting_value" != 1 ] || return 1
+    setting_var RESOLVER recursive; [ "$setting_value" != recursive ]
+}
+
+# _hidename_look_due: is it time to look which network this is? When the phone's
+# addresses changed, on each pass until one would have come by itself (Android
+# makes a network the default one once it has checked it); a few times soon after
+# each other when a network has just come up; while one that is remembered is
+# connected but not in use; and on maintenance passes.
+_hidename_look_due() {
+    if [ -e "$RUN/hidename.look" ]; then rm -f "$RUN/hidename.look"; hidename_looks_left=5; fi
+    net_key
+    if [ "$address_key" != "$hidename_key" ]; then
+        hidename_key="$address_key"; hidename_look_until=$((uptime + poll_every))
+    elif [ "$hidename_looks_left" -gt 0 ]; then hidename_looks_left=$((hidename_looks_left - 1))
+    elif [ "$hidename_look_until" != 0 ]; then
+        [ "$uptime" -lt "$hidename_look_until" ] || hidename_look_until=0
+    else [ "$hidename_near" = 1 ] || [ "${maintenance:-0}" = 1 ]
+    fi
+}
+
+# --- networks remembered -----------------------------------------------------------
+# A network where hiding the name helped is noted by its name ($net_name). The next
+# time the phone is on it the name is hidden at once, not after lookups have
+# failed for a minute. Names of networks tell where someone has been: they are in
+# this file, which only root reads, and in no log, no diagnostics and no backup.
+# A line each, the one met last first: TIME<TAB>NAME.
+# See docs/superpowers/specs/2026-12-31-remember-networks-design.md.
+HIDENAME_KNOWN="$DATA/hidename.known"
+
+# hidename_known [NAME]: that network, or the one just read, is remembered.
+hidename_known() {
+    local wanted _time name
+    wanted="${1:-$net_name}"
+    [ -n "$wanted" ] && [ -s "$HIDENAME_KNOWN" ] || return 1
+    while IFS="$TAB" read -r _time name; do
+        [ "$name" != "$wanted" ] || return 0
+    done < "$HIDENAME_KNOWN"
+    return 1
+}
+
+# hidename_note, hidename_forget: the network just read is remembered from now on,
+# or no longer. Twenty at most, and none that was not met for a year.
+hidename_note() { _hidename_keep "$(now)$TAB$net_name$NL"; }
+hidename_forget() { _hidename_keep ""; }
+_hidename_keep() {
+    local others count oldest time name
+    [ -n "$net_name" ] || return 0
+    others=""; count=0; oldest=$(( $(now) - 31536000 ))
+    [ ! -f "$HIDENAME_KNOWN" ] || while IFS="$TAB" read -r time name; do
+        [ "$name" != "$net_name" ] && [ "$(json_num "$time")" -ge "$oldest" ] && [ "$count" -lt 19 ] || continue
+        others="$others$time$TAB$name$NL"; count=$((count + 1))
+    done < "$HIDENAME_KNOWN"
+    ( umask 077; printf '%s%s' "$1" "$others" > "$HIDENAME_KNOWN.tmp" ) 2>/dev/null \
+        && mv -f "$HIDENAME_KNOWN.tmp" "$HIDENAME_KNOWN"
+}
+
+# _hidename_recall: the network just read is remembered: the name is hidden on it.
+_hidename_recall() {
+    if [ "$hidename_state" = on ]; then
+        # From one such network to another: Unbound sends no name as it is.
+        echo "$net_id on" > "$HIDENAME.tmp" && mv -f "$HIDENAME.tmp" "$HIDENAME"
+    else
+        hidename_apply "$net_id"
+        if [ $? = 3 ]; then hidename_look_until=$((uptime + poll_every)); return 0; fi
+        health_drop                     # what Unbound tried here with the name
+        # It could not resolve on the network before: asked again at once.
+        [ "$cannot_resolve" != 1 ] || health_next=0
+    fi
+    hidename_recalled="$net_id"; hidename_check=$((uptime + ${UNBOUND_HIDENAME_CHECK:-10}))
+    hidename_note
+    log "health: this network blocked encrypted DNS by the server's name before, so the name is hidden from the start"
+}
+
+# hidename_suspect: lookups look like trouble: the phone may be on a network that is
+# remembered, and it was not seen yet. Returns 0 when the name is hidden now.
+hidename_suspect() {
+    [ -s "$HIDENAME_KNOWN" ] && _hidename_by_itself || return 1
+    hidename_read
+    [ "$hidename_state" != on ] || return 1
+    netdns_read
+    hidename_known && [ "$net_id" != "$hidename_recalled" ] || return 1
+    _hidename_recall
+    hidename_is on
+}
+
+# _hidename_look_near: a network that is remembered is connected, but not the one in
+# use: Android waits until it was signed in to, or checked. Which one it uses can
+# then change with nothing else, so it is looked at on every pass, and for the
+# first minutes more often (_supervisor_sleep).
+_hidename_look_near() {
+    local name near
+    near=0
+    while IFS= read -r name; do hidename_known "$name" && near=1; done <<EOF
+$net_others
+EOF
+    [ "$near" = "$hidename_near" ] || hidename_near_until=$((uptime + 300))
+    hidename_near="$near"
+}
+
+# _hidename_check_again: does the network still block by the name? It is checked once
+# after the name was hidden from memory, though not while it waits for a sign-in.
+# Where a check, the user's own too, reached a server with its name, the name is
+# sent again. While Unbound cannot resolve, hidename_act acts on checks.
+_hidename_check_again() {
+    [ "$hidename_state" = on ] && [ "$cannot_resolve" != 1 ] || return 0
+    if [ -e "$RUN/netcheck.new" ]; then
+        rm -f "$RUN/netcheck.new"
+        netcheck_load; netdns_read
+        [ -n "$net_id" ] && [ "$net_id" = "$hidename_net" ] && [ "$(netcheck_get net)" = "$net_id" ] \
+            && netcheck_name_works || return 0
+        hidename_apply ""
+        # A settings change or a list update is under way: on the next pass, then.
+        if [ $? = 3 ]; then true > "$RUN/netcheck.new"; return 0; fi
+        _hidename_blocks_no_more
+        hidename_read
+        log "health: this network no longer blocks encrypted DNS by the server's name; it is sent again"
+        return 0
+    fi
+    [ "$hidename_check" != 0 ] && [ "$uptime" -ge "$hidename_check" ] || return 0
+    netdns_read
+    case "&$net_capabilities&" in *"&CAPTIVE_PORTAL&"*) hidename_check=$((uptime + poll_every)); return 0 ;; esac
+    hidename_check=0
+    netcheck_start
+}
+
+# _hidename_blocks_no_more: a server was reached with its name, so the network just
+# read is forgotten. Not while a VPN is on: the check may have gone through that.
+_hidename_blocks_no_more() {
+    [ "$net_has_vpn" = 1 ] || ! hidename_known || hidename_forget
+}
+
+# _hidename_forget_this: asked for on the "This network" page (cmd_network_forget).
+# If it does block by the name, that is found out again as at the first visit.
+_hidename_forget_this() {
+    netdns_read
+    if [ "$hidename_state" = on ]; then
+        hidename_apply ""
+        [ $? != 3 ] || return 0         # a settings change or list update is under way
+    fi
+    hidename_forget; rm -f "$RUN/hidename.forget"
+    hidename_check=0; hidename_recalled=""
+    log "health: this network is forgotten; the server's name is sent again"
 }
 
 # hidename_info: for the diagnostics.
@@ -185,5 +351,6 @@ hidename_info() {
     else echo "server name: sent"
     fi
     [ "$hidename_state" != blocked ] || echo "network $hidename_net blocks encrypted DNS, and hiding the server's name did not help"
+    [ ! -s "$HIDENAME_KNOWN" ] || echo "networks remembered for blocking by name: $(grep -c . "$HIDENAME_KNOWN")"
     [ ! -s "$NETCHECK" ] || echo "last check: $(tr '\n' ' ' < "$NETCHECK")"
 }

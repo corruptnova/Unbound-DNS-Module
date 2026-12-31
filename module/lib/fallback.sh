@@ -14,6 +14,12 @@
 #   $net_transports    all of them, space-separated: WIFI, CELLULAR, VPN...
 #   $net_domains       the domains it announces, space-separated
 #   $net_capabilities  its capabilities, "&"-separated, as Android prints them
+#   $net_name          what it is called ("wifi NAME", "mobile ACCESS-POINT"), to
+#                      know it again: its id is another at each connection. Empty
+#                      for others, and where Android does not say
+#   $net_others        what the other networks are called that the phone is
+#                      connected to, one per line
+#   $net_has_vpn       1 while a VPN is on, whatever goes through it
 #
 # Android lists each network as one line, "NetworkAgentInfo{network{100} ...
 # ni{WIFI CONNECTED extra: "<Wi-Fi name>"} ... lp{{... DnsAddresses: [
@@ -31,13 +37,14 @@
 netdns_read() {
     local networks
     net_id=""; net_none=0; net_dns=""; net_is_lan=0; net_is_vpn=0
-    net_transports=""; net_domains=""; net_capabilities=""
+    net_transports=""; net_domains=""; net_capabilities=""; net_name=""; net_others=""; net_has_vpn=0
     # "adn" starts the line that names the default network, "nai" each
     # network's own.
     networks="$(dumpsys connectivity 2>/dev/null | sed -n \
         -e 's/^[[:space:]]*Active default network:[[:space:]]*/adn /p' \
         -e '/ lp{/s/^/nai /p')"
     _net_find_default "$networks"
+    _net_read_names "$networks"
     [ -n "$net_id" ] || return 1
     _net_find_line "$networks"
     glob_off
@@ -74,6 +81,37 @@ _net_find_line() {
         [ "$id" = "$net_id" ] || continue
         net_line="${line#*" lp{"}"
         return 0
+    done <<EOT
+$1
+EOT
+}
+
+# _net_read_names NETWORKS: $net_name, $net_others and $net_has_vpn. A Wi-Fi's name
+# stands after its capabilities, as SSID: "NAME" with little behind it, up to
+# Android 11 also after "extra:", before its link; mobile data's access point only
+# there. A Wi-Fi can be given a name that reads as another's here: it could as well
+# have that name.
+_net_read_names() {
+    local line id transports name
+    while IFS= read -r line; do
+        case "$line" in "nai "*" nc{[ Transports: "*) ;; *) continue ;; esac
+        id="${line%%" lp{"*}"; id="${id#*"network{"}"; id="${id%%"}"*}"
+        transports="${line##*" nc{[ Transports: "}"; transports="${transports%%[!A-Z_|]*}"
+        name=""
+        case "$transports" in
+            *VPN*) net_has_vpn=1 ;;
+            *WIFI*)
+                case "$line" in
+                    *' SSID: "'*'"'*) name="${line##*' SSID: "'}"; name="wifi ${name%'"'*}" ;;
+                    *' extra: "'*'" lp{'*|*' extra: "'*'"}'*' lp{'*) name="${line%%" lp{"*}"; name="${name#*' extra: "'}"; name="wifi ${name%'"'*}" ;;
+                esac ;;
+            *CELLULAR*)
+                name="${line%%" lp{"*}"
+                case "$name" in *" extra: "*) name="${name##*" extra: "}"; name="${name%%[!A-Za-z0-9._-]*}" ;; *) name="" ;; esac
+                [ -z "$name" ] || name="mobile $name" ;;
+        esac
+        case "$name" in ''|"wifi "|*[[:cntrl:]]*) continue ;; esac
+        if [ "$id" = "$net_id" ]; then net_name="$name"; else net_others="$net_others$name$NL"; fi
     done <<EOT
 $1
 EOT

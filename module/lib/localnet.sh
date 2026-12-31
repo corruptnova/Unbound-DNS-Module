@@ -94,7 +94,10 @@ _localnet_download_left() {
 # Builtins only while nothing is asked for, or nothing of it is off limits.
 localnet_tick() {
     local servers ifaces iface output status line problem added
-    [ "$localnet_limited" = 1 ] || return 0
+    if [ "$localnet_limited" = 0 ]; then
+        [ ! -e "$RUN/localnet.look" ] || rm -f "$RUN/localnet.look"
+        return 0
+    fi
     if [ -e "$RUN/localnet.look" ]; then
         rm -f "$RUN/localnet.look"; localnet_looks_left=5
     elif [ "$localnet_looks_left" -gt 0 ]; then

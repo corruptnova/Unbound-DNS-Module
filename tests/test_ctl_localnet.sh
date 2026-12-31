@@ -75,6 +75,8 @@ older() {
     assert_eq "$2: nothing is run for it" "" "$(calls_after "$mark" | grep '^localnet')"
     keeps_nobody_off "$2"
     [ ! -s "$OPEN.3003" ] && pass || fail "$2: an exception that nobody needs: $(cat "$OPEN.3003")"
+    sh "$MOD/lib/notify.sh" w /data/misc/net/rt_tables; passes 2
+    [ ! -e "$DATA/run/localnet.look" ] && pass || fail "$2: a look that is asked for is not left lying"
     mark="$(calls_mark)"; stop
     assert_eq "$2: nothing to take away" "" "$(calls_after "$mark" | grep '^localnet')"
 }

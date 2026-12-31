@@ -1123,6 +1123,15 @@ cmd_netcheck() {
     netcheck_json; echo
 }
 
+# cmd_network_forget: the network the phone is on is not remembered any more, and
+# the server's name sent on it again. The supervisor does it (hidename.sh).
+cmd_network_forget() {
+    daemon_running || die "the module is not running"
+    true > "$RUN/hidename.forget"
+    pass_wait 30 || true
+    [ ! -e "$RUN/hidename.forget" ] || echo "it will be forgotten in a moment"
+}
+
 # --- the commands ---------------------------------------------------------------
 
 [ -d "$RUN" ] || setup_data >/dev/null 2>&1
@@ -1159,6 +1168,7 @@ case "$cmd" in
         private_dns_restore ;;
     diag) cmd_diag ;;
     network) network_json ;;
+    network-forget) cmd_network_forget ;;
     netcheck) cmd_netcheck "${1:-}" ;;
     localnet-allow) localnet_allow ;;
     stats-reset) stats_reset && printf '{"ok":true}\n' ;;

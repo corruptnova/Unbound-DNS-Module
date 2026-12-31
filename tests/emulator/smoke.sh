@@ -1310,6 +1310,33 @@ notified_blocked() {
 # Android lets no script take a notification back, and the stage before cuts
 # all of port 853: long enough for the module to say so, sometimes.
 said_blocked() { sh_dev "grep -cE \"notify: This network blocks|hiding the server's name did not help\" /data/adb/unbound/log/module.log"; }
+# Networks remembered (hidename.known), and how often the name was hidden from
+# memory and because lookups had failed.
+known_networks() { sh_dev "cut -f2- /data/adb/unbound/hidename.known 2>/dev/null; true"; }
+remembered() { [ -n "$known" ] && known_networks | has -xF -- "$known"; }
+logged_times() { sh_dev "grep -c \"$1\" /data/adb/unbound/log/module.log"; }
+from_memory() { logged_times "before, so the name is hidden from the start"; }
+found_out() { logged_times "with the name hidden, Unbound resolves again"; }
+recalled() { [ "$(from_memory)" -gt "$recalled_before" ]; }
+no_longer() { [ "$(logged_times "no longer blocks encrypted DNS by the server's name")" -gt "$no_longer_before" ]; }
+checked_again() { [ "$(logged_times "network check: ")" -gt "$checks_before" ]; }
+# wifi_again WHAT [COMMAND]: the phone leaves the Wi-Fi and comes back: a new
+# connection, with an id of its own. Meanwhile it is on mobile data, if this emulator
+# has any, and COMMAND is run on it.
+wifi_again() {
+    local since
+    recalled_before="$(from_memory)"; found_before="$(found_out)"; checks_before="$(logged_times "network check: ")"
+    no_longer_before="$(logged_times "no longer blocks encrypted DNS by the server's name")"
+    sh_dev "svc wifi disable"
+    ! wait_quietly 30 android_mobile || wait_until 40 "$1: elsewhere the name is sent" network_has '"name_hidden":false'
+    [ -z "${2:-}" ] || sh_dev "$2"
+    sh_dev "svc wifi enable"
+    wait_quietly 90 android_wifi || { echo "note: $1: Wi-Fi did not come back"; net_diag; }
+    since=$SECONDS
+    wait_until 35 "$1: hidden from the start" recalled || { known_networks; net_diag; }
+    echo "     $((SECONDS - since)) s after Android used that Wi-Fi"
+    [ "$(found_out)" = "$found_before" ] && ok "$1: no lookup had to fail for it" || bad "$1: found out anew"
+}
 out="$(cut_name -I)"
 case "$out" in
     done*) ok "this kernel can cut connections by the server's name" ;;
@@ -1325,8 +1352,23 @@ wait_until 10 "cut by name: Unbound itself answers, nothing reported" nothing_re
 wait_until 10 "cut by name: module list says running" desc_has "[Running · Quad9"
 said1="$(said_blocked)"
 [ "${said1:-0}" -le "${said0:-0}" ] && ok "cut by name: no warning" || bad "cut by name: a warning, though hiding helped ($said0 -> $said1 in the log)"
+known="$(known_networks)"
+echo "     remembered: $known"
+if ! android_wifi; then
+    echo "note: not on Wi-Fi; skipped leaving a remembered network and coming back"
+elif [ "${known#wifi }" = "$known" ]; then
+    bad "cut by name: the Wi-Fi is not remembered"; net_diag
+else
+    ok "cut by name: the Wi-Fi is remembered by its name"
+    ctl diag | has -F "${known#wifi }" && bad "the diagnostics name the Wi-Fi" || ok "the diagnostics do not name it"
+    wifi_again "back on a Wi-Fi that cuts by name"
+    wait_until 30 "back on it: resolves over DNS-over-TLS" resolves www.debian.org
+    wait_until 60 "back on it: the network is checked" checked_again
+    sleep 3; network_has '"name_hidden":true' && ok "back on it: still so, still hidden" || bad "back on it: $(ctl network)"
+fi
 cut_dot -I
 wait_until $noticed "port 853 blocked too: said to block encrypted DNS" dot_blocked
+remembered && bad "port 853 blocked: still remembered" || ok "port 853 blocked: the network is forgotten"
 wait_until 10 "port 853 blocked: module list says so" desc_has "[⚠ Network DNS fallback · This network blocks encrypted DNS · "
 status_has "hiding the server's name did not help, so the network's DNS servers answer" && ok "port 853 blocked: status says why" \
     || bad "port 853 blocked: status: $(ctl status)"
@@ -1337,7 +1379,14 @@ cut_name -D >/dev/null
 ctl redirect on >/dev/null
 wait_until 60 "nothing cut: back to DNS-over-TLS" status_has '"network_dns":""'
 wait_until 10 "nothing cut: the name is sent again, nothing said" network_has '"name_hidden":false,"dot_blocked":false' || ctl network
-sh_dev "grep -E 'health:|network check:|notify:' /data/adb/unbound/log/module.log | tail -n 14" || true
+# A Wi-Fi that is remembered, but blocks nothing any more.
+if [ "${known#wifi }" != "$known" ] && android_wifi; then
+    wifi_again "back on a Wi-Fi that no longer cuts" \
+        "printf '%s\t%s\n' \"\$(date +%s)\" '$known' > /data/adb/unbound/hidename.known"
+    wait_until 60 "no longer cut: the name is sent again" no_longer
+    network_has '"name_hidden":false' && ! remembered && ok "no longer cut: forgotten" || bad "no longer cut: $(known_networks); $(ctl network)"
+fi
+sh_dev "grep -E 'health:|network check:|notify:' /data/adb/unbound/log/module.log | tail -n 24" || true
 out="$(ctl settings-apply RESOLVER=recursive)"
 echo "$out" | has '"applied":true' && ok "back to recursive" || bad "back to recursive: $out"
 wait_until 30 "resolves recursively again" resolves www.kernel.org
