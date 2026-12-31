@@ -7,14 +7,14 @@ works; this file is about where things stand.
 
 ## Where things stand
 
-- **v1.26.3-r9** is prepared, not released: the owner asked for its PR on
-  2026-12-31, after their test of item 84. It holds items 84 to 88: DNS servers
+- **v1.26.3-r9** is prepared, not released: PR #59, asked for by the owner on
+  2026-12-31, after their test of item 84. It holds items 84 to 89: DNS servers
   at home on Android 17 again; lookups back within seconds after a dead spot;
-  and networks that swallow DNS noticed within some two minutes. The version
-  bump is left out of the PR on purpose: once `versions.env` on `main` names a
-  version without a release, the daily job publishes it, so merging would
-  release r9 without the owner's word. When they give it, see "To release by
-  hand" below.
+  networks that swallow DNS noticed within some two minutes; and Recursive on
+  networks without working IPv6. The version bump is left out of the PR on
+  purpose: once `versions.env` on `main` names a version without a release, the
+  daily job publishes it, so merging would release r9 without the owner's word.
+  When they give it, see "To release by hand" below.
 - **main** (`8822392`) is **v1.26.3-r8**, PR #57 (Dependabot, this file) and
   PR #58 (Dependabot's first, new versions of the pinned Actions).
   r8, released 2026-12-30, was the urgent release for item 81, asked for by the
@@ -26,7 +26,9 @@ works; this file is about where things stand.
   17), with the hotspot on: Diagnostics says "may reach every device on" its
   interface, a PC there that asks 8.8.8.8 over TCP for a blocked name gets
   NXDOMAIN, and removing an app, which crashed Android with r7, does no harm.
-  Not tried on a phone yet: a DNS server at home.
+  Nothing in the module's log, which they sent, points to a crash since; r7's
+  show in it (the permission asked for again and again). They use servers of
+  their own, not Recursive. Not tried on a phone yet: a DNS server at home.
 - **r7 is pulled** (2026-12-30): the owner made it a pre-release with a
   warning on top, so "latest" was r6 until r8 came out. While `main` named r7
   in `versions.env`, its release had to stay: the daily job publishes the
@@ -654,11 +656,12 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     against a stub, as no boot has needed it since), and otherwise fails with
     that reason and the radio's log. The second run failed elsewhere: after
     fail closed, `www.netbsd.org` did not resolve for 30 s (3 to 7 s in the 16
-    runs before, the last of them with the same module code). **Why is not
-    known**: the log said nothing of it. Unbound asks that domain's own
-    servers, so they may not have answered. The check now prints what Unbound
-    knows of them (`why_unresolved`) and lets a second name decide; look there
-    if the note "does not resolve" turns up again.
+    runs before, the last of them with the same module code). The log said
+    nothing of it. Most likely Unbound's limit of 200 packets for a lookup (89):
+    the emulator has IPv6 that gets nowhere, and that name takes many. The check
+    now prints what Unbound knows of its servers (`why_unresolved`) and lets a
+    second name decide; look there if the note "does not resolve" turns up
+    again.
 66. **The WebUI with tabs** (asked for 2026-12-23: "way too cluttered and
     disjointed"; design `docs/superpowers/specs/2026-12-23-webui-tabs-design.md`,
     plan of the same date). One page with Home, Blocking, Activity and
@@ -904,7 +907,8 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
         to 11 s.
       - Recursive: sites that apps kept asking for, none within 5 minutes after
         gaps of 4 minutes or more (with two servers a site, 3); others at once.
-        Now mostly at once, 12 s at most.
+        Now mostly at once, 12 s at most. These servers had IPv4 addresses only;
+        for others see 89.
       - DNS-over-TLS, the emulator's sequence (cut off for 140 s, the network's
         DNS, back): 1 to 32 s, one run 42 s as in both failures on the emulator.
         Now 0.5 to 1 s. In the stored logs of 66 emulator runs: 10.6 s in the
@@ -998,6 +1002,49 @@ In order. PR numbers are in `corruptnova/Unbound-DNS-Module`.
     needs, and with them the warning on Home should Android crash. The version
     of Android decides now (`keeps_users_off`), and CI has an emulator with
     Android 16.
+89. **Recursive on networks without working IPv6** (2026-12-31; found by
+    measuring 85 again with servers that have IPv6 addresses too, as most do,
+    and by asking what `www.netbsd.org` had in 65; in every release so far).
+    Unbound gives a lookup up after a number of tries, and spent them on
+    addresses it could not reach. See "Name servers' IPv6 addresses, where IPv6
+    does not work" in `docs/DEVELOPMENT.md`. Two limits in `unbound.conf`, IPv4
+    first with Recursive, and the health check now has Unbound drop lookups that
+    are stuck since a dead spot.
+    - After a dead spot of 45, 100 or 240 s: the whole module around Unbound
+      1.26.3 and a copy of the real DNS (25 sites, with their servers' answers,
+      signatures and round trips) in network namespaces, and apps that ask as
+      Android does. Until a site was there again:
+      - No IPv6: 55 of 300 took 20 to 59 s. Now 374 of 375 are there within
+        17 s, and one took 50 s.
+      - IPv6 that gets nowhere: 15 of 300 took 20 to 86 s. Now 12 s at most.
+      - Without the health check, most new sites never came back where there is
+        no IPv6 (54 of 75 not within 2 minutes after a dead spot of 45 s).
+      - The one left answered SERVFAIL all the while: most likely a key that
+        Unbound could not get in the dead spot, which it holds against that zone
+        for 60 s.
+    - On a slow network without IPv6 (a small model internet, 1 or 1.5 s for
+      each reply) no first lookup worked, and after some 75 s the module took it
+      for a network that lets no DNS out and used its servers (6 of 6 runs). Now
+      40 of 72 sites work at the first try and all within 47 s, and nothing is
+      switched. With 0.3, 0.45 and 0.7 s more for each reply than usual (the
+      real DNS, Unbound alone), 18, 44 and 67 % of the first lookups failed; now
+      none, none and 21 %.
+    - Where IPv6 gets nowhere, 6 % of the first lookups failed, and a site took
+      1.7 s in the middle; now none and 0.5 s. Networks with IPv6, and those
+      without that are not slow, are as before.
+    - What it costs: where there is no IPv6 and the network lets no DNS out,
+      lookups hang now instead of failing. So the module notices 10 to 15 s
+      later, 78 to 128 s after it began (before: 66 to 117 s), on a quiet phone
+      now and then a minute later. Most of that time goes by because lookups
+      that worked just before count too. A look on every pass (30 s), not on
+      every other, would halve it; not built.
+    - Tried and left: 80 tries without IPv4 first, or 100 to 130 (no better, or
+      worse where IPv6 gets nowhere); two tries per address (sites that never
+      came back); a longest wait of 3 to 6 s in place of 12 (faster after dead
+      spots, but servers count as gone where a round trip takes over a second);
+      IPv6 off while the network has none (a reload at each change of network).
+    - Unbound could hold packets it cannot send against the address. Nobody has
+      told its authors; that is the owner's to decide, as in 85.
 
 ## What is left
 

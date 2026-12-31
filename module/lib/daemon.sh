@@ -764,8 +764,14 @@ health_forget() {
     ubctl flush_bogus >/dev/null 2>&1
 }
 
-# health_probe: health_ask, once Unbound has forgotten all that.
-health_probe() { health_forget; health_ask; }
+# health_probe: health_ask, once Unbound has forgotten all that and dropped the
+# lookups it is working on: one from a dead spot can go on for minutes after it,
+# and new questions for that name wait for it. The apps ask again.
+health_probe() {
+    health_forget
+    ubctl flush_requestlist >/dev/null 2>&1
+    health_ask
+}
 
 # health_ask_network: in $network_answers, 1 when one of the network's own DNS
 # servers ($net_dns) answers when asked itself; 0 also when they are not to be

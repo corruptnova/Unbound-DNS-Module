@@ -9,6 +9,7 @@ user; the how and why belong in the commit message.
 - On Android 17, Unbound can again use any DNS server on your home network, hotspot devices get answers over TCP, and blocklists on a server at home download. This uses exceptions that Android has for the purpose; other apps get none.
 - Should Android crash while such an exception is there, the module takes them out and leaves them out, until you press "Allow again" on Home.
 - Fix: after a few minutes in a dead spot, lookups could go on failing for minutes although the connection was back. They now work again within seconds. Blocking stays on; only after more than about four minutes can it take up to half a minute to come back.
+- Fix: with Recursive, lookups could fail on networks without working IPv6: often on a slow connection, for up to a minute after a dead spot, and now and then the first time you opened a site.
 - On a network that ignores outside DNS servers without a word, the module now switches to the network's own DNS within about two minutes. With Recursive that took over 10 minutes, and hardly anything loaded until then.
 
 ## v1.26.3-r8

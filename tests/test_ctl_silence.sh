@@ -10,13 +10,14 @@ ctl_fixture
 export UNBOUND_HEALTH=1 UNBOUND_HEALTH_RETRY=30; unset UNBOUND_HEALTH_LOOKS
 # What Unbound, the network's servers and Unbound's memory of its servers saw
 # since $mark: "ask" (Unbound asked), "network" (the network's servers asked,
-# all at once), "forget", "switch" (to the network's servers), "empty" (its
-# cache), in order.
+# all at once), "forget", "drop" (the lookups it is working on), "switch" (to
+# the network's servers), "empty" (its cache), in order.
 seen() {
     calls_after "$mark" | awk '
         /^dropexec probe 9999 9999 3003 5335 [0-9a-f]+\.com [0-9]+$/ { print "ask" }
         /^dropexec probe 3003 3003 3003 53 [0-9a-f]+\.com [0-9]+ 10\.0\.2\.3 10\.0\.2\.4$/ { print "network" }
         /^unbound-control flush_infra all$/ { print "forget" }
+        /^unbound-control flush_requestlist$/ { print "drop" }
         /^unbound-control forward_add \+i \. / { print "switch" }
         /^unbound-control flush_zone \.$/ { print "empty" }' | tr '\n' ' '
 }
@@ -34,11 +35,12 @@ again() { everybody; printf ' /10.0.2.3,/10.0.2.4 ' > "$STUB_STATE/dns-servers";
 # --- noticed, and what is asked ---------------------------------------------------
 # Ten lookups, no reply to any. Unbound is asked first, without making it
 # forget what it knows of its servers; then the network's own servers; then
-# Unbound again, from scratch, as the connection may just have come back.
+# Unbound again, from scratch, as the connection may just have come back: a
+# lookup from before goes on for minutes, and new ones for its name wait for it.
 again
 echo none > "$STUB_STATE/probe"; counts 10 0 0
 wait_for 15 in_fallback && pass || fail "a network that swallows lookups: its own servers used"
-assert_eq "what was asked, in order" "ask network forget ask switch forget ask" "$(seen | sed 's/ $//')"
+assert_eq "what was asked, in order" "ask network forget drop ask switch forget drop ask" "$(seen | sed 's/ $//')"
 jump_present && pass || fail "in the fallback, the redirect stays"
 
 # --- no reason to look ------------------------------------------------------------
@@ -80,9 +82,9 @@ wait_for 5 seen_is ask && pass || fail "counters zeroed meanwhile: counted from 
 # answer, and by then Unbound's do too. No lookup goes to the network's.
 again
 nobody; echo 1 > "$STUB_STATE/dead-spot-ends"; counts 10 0 0
-wait_for 10 seen_is "ask network forget ask" && pass || fail "back meanwhile: Unbound asked once more (seen: $(seen))"
+wait_for 10 seen_is "ask network forget drop ask" && pass || fail "back meanwhile: Unbound asked once more (seen: $(seen))"
 passes 2
-assert_eq "back meanwhile: that is all" "ask network forget ask " "$(seen)"
+assert_eq "back meanwhile: that is all" "ask network forget drop ask " "$(seen)"
 quiet && pass || fail "back meanwhile: no lookup goes to the network's servers"
 
 # Without a network there is nobody to ask, nor anything to say.
@@ -103,7 +105,7 @@ nobody; : > "$STUB_STATE/probe-counts"
 counts 10 0 0
 wait_for 10 eval '[ "$(seen_times ask)" -ge 2 ]' && pass || fail "a dead spot: looked at"
 passes 3
-assert_eq "a dead spot: one look, nobody answers" "ask network forget ask " "$(seen)"
+assert_eq "a dead spot: one look, nobody answers" "ask network forget drop ask " "$(seen)"
 quiet && pass || fail "a dead spot: nothing said or changed"
 logged "health: no DNS server answers (a dead spot?)" && pass || fail "a dead spot: in the log, for whoever wonders"
 rm -f "$STUB_STATE/probe-counts"

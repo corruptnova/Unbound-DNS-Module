@@ -108,7 +108,7 @@ case "$1" in
     stop) up && kill "$pid" ;;
     stats_noreset) up && counters && cache ;;
     stats) up && counters && cache && zero; r=$?; echo "unbound-control $*" >> "$STUB_STATE/calls.log"; exit "$r" ;;
-    flush_infra|flush_bogus) up && echo ok ;;
+    flush_infra|flush_bogus|flush_requestlist) up && echo ok ;;
     # Like the real one, a reload also drops what was switched while it ran.
     # $STUB_STATE/reload-saves: the supervisor's periodic save lands just
     # before it (once).

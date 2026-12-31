@@ -649,6 +649,33 @@ is dropped on the way out, UDP reports at once, and Unbound does not count what
 it could not even send. So no network at all (airplane mode) does no harm, and
 the emulator's `cut_unbound_except` is no dead spot for Recursive.
 
+**Name servers' IPv6 addresses, where IPv6 does not work.** Most name servers
+have an IPv4 and an IPv6 address. Unbound picks one of those within 400 ms of
+the best, and takes 376 ms for one it knows nothing of. On a network without
+IPv6, a packet to an IPv6 address cannot be sent, so nothing is ever known of
+it. Once Unbound waits longer than 776 ms for each IPv4 address of a zone,
+because of timeouts in a dead spot or because the network is slow (its first
+guess is three times the first round trip), only the IPv6 ones are left: it
+tries each five times, 65 times in all for `.com`. But by default it gives a
+lookup up after 32 tries (`max-sent-count`). With Recursive, new names then
+failed until the health check made Unbound forget all that, and on a slow
+network soon again after it. Where IPv6 is there but gets nowhere, the tries
+count, and add up: with those for the servers' own names and for DNSSEC, some
+sites need more than the 200 that Unbound allows a lookup in all
+(`max-global-quota`), and if those run out while a zone's keys are looked up,
+every lookup in that zone fails for a minute.
+
+So `unbound.conf` allows 80 and 1000, and Recursive asks IPv4 addresses first
+(`prefer-ip4`, in `options.conf`): nearly every server has one, IPv6-only
+networks mostly bring IPv4 along (464XLAT), and where they do not, IPv6 is still
+tried. Not for encrypted DNS, whose few servers are your choice. A lookup from a
+dead spot can now go on for a minute or more after it, asking dead addresses for
+up to 12 s each, and new questions for the same name wait for it. So before the
+health check asks Unbound for the last time, Unbound drops the lookups it is
+working on (`flush_requestlist` in `health_probe`); the apps ask again. Ubuntu
+24.04's Unbound, which the tests run, does not know `max-global-quota`
+(`for_host_unbound` in `tests/lib.sh`).
+
 **Fail closed.** With the fallback setting off (`NETWORK_FALLBACK=0`), DNS
 also fails while Unbound is not running. The supervisor then keeps the
 redirect instead of removing it (`fail_closed` in `daemon.sh`; logged once
