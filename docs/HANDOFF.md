@@ -1164,8 +1164,8 @@ as new:
   gain for an attacker: whoever runs the network already picks them).
 - `dumpsys` runs every 30 s while Unbound cannot resolve (and in a dead spot,
   held off, a question to the network's DNS servers with it), and, with local
-  names on (the default), at every maintenance pass (5 min) and twice
-  after each change of the phone's addresses.
+  names on (the default), at every maintenance pass (5 min) and on each pass
+  for 30 s after each change of the phone's addresses (87).
 - Local names leave a VPN alone only when Android lists `VPN` among the
   default network's transports. They are read from the last
   ` nc{[ Transports: ` on its `dumpsys` line, so the search domains a VPN
@@ -1291,6 +1291,13 @@ rest of this list was done in items 54, 77 and 78.
 ### Ideas suggested earlier, not started
 
 From the session's suggestion lists; none is in the code yet:
+- Offered to the owner on 2026-12-26 and 2026-12-31, none chosen yet:
+  - Skip blocklists that have not changed since the last update. Each is
+    downloaded whole every time, which costs mobile data and battery.
+  - Remember the networks that block encrypted DNS by the server's name (70):
+    each time the phone joins one, lookups fail for some seconds first.
+  - Larger: settings per network, the names looked up most, a view of the
+    hotspot's devices one by one.
 - Blocklist merging already removes duplicates across lists and
   subdomains covered by a blocked parent. Per-list "adds N unique domains"
   was offered and declined.
