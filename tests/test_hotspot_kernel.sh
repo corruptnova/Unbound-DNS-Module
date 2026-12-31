@@ -115,6 +115,7 @@ X
 # It gives up root for a user of its own, as on a phone.
 sed -e "s|/data/adb/unbound|$DATA|g" -e 's|^\( *username:\).*|\1 "nobody"|' -e 's|^\( *chroot:\).*|\1 ""|' \
     "$REPO_DIR/module/conf/unbound.conf" > "$DATA/unbound.conf"
+for_host_unbound "$DATA/unbound.conf"
 sed "s|/data/adb/unbound|$DATA|g" "$REPO_DIR/module/conf/control.conf" > "$DATA/control.conf"
 : > "$DATA/custom.conf"
 {

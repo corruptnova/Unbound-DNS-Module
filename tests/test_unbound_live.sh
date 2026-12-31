@@ -33,6 +33,7 @@ for f in unbound.conf control.conf custom.conf; do
         -e 's|^\( *chroot:\).*|\1 ""|' -e "s|5335|$PORT|g" \
         "$REPO_DIR/module/conf/$f" > "$DATA/$f"
 done
+for_host_unbound "$DATA/unbound.conf"
 cp "$REPO_DIR/module/conf/root.key" "$DATA/var/root.key"
 printf 'server:\n    interface: 127.0.0.1@%s\n' "$PORT" > "$DATA/runtime.conf"
 cat >> "$DATA/custom.conf" <<'EOF'
@@ -194,6 +195,11 @@ server:
     local-data: "printer.zero. A 0.0.0.0"
     local-data: "printer.loop6. AAAA ::1"
     local-data: "printer.zero6. AAAA ::"
+    local-data: "one.dual1.example. A 192.0.2.11"
+    local-data: "one.dual2.example. CNAME two.dual3.example."
+    local-data: "two.dual3.example. CNAME three.dual4.example."
+    local-data: "three.dual4.example. CNAME four.dual5.example."
+    local-data: "four.dual5.example. A 192.0.2.12"
 EOF
 "$UNBOUND" -d -c "$TMP/net.conf" > "$TMP/net.out" 2>&1 &
 NET=$!
@@ -358,6 +364,45 @@ echo "note: set_option private-domain: corp said '$said'; the answer is then '$(
 for z in corp. lan.; do ubctl forward_remove +i "$z" >/dev/null; ubctl flush_zone "$z" >/dev/null; done
 render_live; reload_unbound
 [ -z "$(ubctl list_forwards)" ] && pass || fail "live: no forwards left after the local-names checks"
+
+# Servers with IPv6 addresses, on a network without IPv6 (or with IPv6 to DNS
+# servers off). Resolving by itself, Unbound asks the IPv4 address first.
+cp "$DATA/custom.conf" "$TMP/custom.keep"
+{
+    printf 'server:\n    do-ip6: yes\n    domain-insecure: "example."\n'
+    for n in 1 2 3 4 5; do
+        printf 'forward-zone:\n    name: "dual%s.example."\n    forward-addr: 127.0.0.1@%s\n' "$n" $((PORT + 1))
+        for digit in 1 2 3 4 5 6 7 8 9 a b c d; do echo "    forward-addr: 2001:db8::$digit"; done
+    done
+} >> "$DATA/custom.conf"
+reload_unbound
+for n in 1 2 3 4 5; do q "first.dual$n.example" A >/dev/null; done
+assert_eq "live: servers with both: asked over IPv4 first, and that is all" "127.0.0.1 127.0.0.1 127.0.0.1 127.0.0.1 127.0.0.1" \
+    "$(ubctl dump_infra | awk '$2 ~ /^dual/ { sub(/@.*/, "", $1); print $1 }' | tr '\n' ' ' | sed 's/ $//')"
+
+# A packet that cannot be sent, Unbound does not hold against the server. After
+# a dead spot the IPv4 address seems slower than all the IPv6 ones, so Unbound
+# tries them first, five times each: more often than it lets a lookup try by
+# default (32 times), and every lookup failed until the supervisor made it
+# forget. A name that leads on to others in three more such zones takes more
+# than it allows a lookup in all by default (200).
+# seem_slow: for how many of the five zones that server seems slower than one
+# never asked (376 ms) by more than Unbound puts up with (400 ms).
+seem_slow() { ubctl dump_infra | awk '$1 ~ /^127\./ && $2 ~ /^dual/ { for (i = 3; i < NF; i++) if ($i == "rto" && $(i + 1) > 1000) slow++ } END { print slow + 0 }'; }
+kill -STOP "$NET"
+tries=0
+until [ "$(seem_slow)" = 5 ] || [ "$tries" -ge 20 ]; do
+    for n in 1 2 3 4 5; do dig +time=1 +tries=1 @127.0.0.1 -p "$PORT" "down$tries.dual$n.example" A >/dev/null 2>&1 & asked="${asked:-} $!"; done
+    # shellcheck disable=SC2086  # one pid per word
+    wait $asked; asked=""; tries=$((tries + 1))
+done
+assert_eq "live: a dead spot: the server seems slow for all five zones" 5 "$(seem_slow)"
+# Those lookups end here: an answer to one of them would show that it is back.
+ubctl flush_requestlist >/dev/null
+kill -CONT "$NET"
+assert_eq "live: it is back, its IPv6 addresses out of reach: looked up" 192.0.2.11 "$(q +short one.dual1.example A)"
+assert_eq "live: a name that leads on through four such zones, too" 192.0.2.12 "$(q +short one.dual2.example A | tail -n 1)"
+cp "$TMP/custom.keep" "$DATA/custom.conf"; reload_unbound
 kill "$NET"; wait "$NET" 2>/dev/null
 
 # The trust store design (trust.sh) restarts Unbound for a changed bundle:

@@ -271,10 +271,12 @@ _options_rebind() {
 }
 
 # _options_upstream: the encrypted DNS servers to ask, unless Unbound resolves
-# by itself.
+# by itself. Then it asks a server's IPv4 address first: nearly every server on
+# the internet has one, and on networks where IPv6 is there but gets nowhere,
+# lookups waited for the other. That one is still tried when IPv4 fails.
 _options_upstream() {
     local server
-    [ "$(opt RESOLVER)" != recursive ] || return 0
+    if [ "$(opt RESOLVER)" = recursive ]; then echo "    prefer-ip4: yes"; return 0; fi
     # Some networks cut TLS connections whose hello names a known DNS server
     # (SNI). Without it the certificate is still checked against the name after
     # "#"; servers that pick their certificate by the name (ControlD, NextDNS)

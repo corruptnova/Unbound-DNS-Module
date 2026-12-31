@@ -37,6 +37,16 @@ assert_not_contains() {
     case "$3" in *"$2"*) fail "$1: unexpected '$2' in: $3" ;; *) pass ;; esac
 }
 
+# for_host_unbound CONF: the build host's Unbound may be older than the module's
+# (Ubuntu 24.04 has 1.19.2): CONF, a copy of unbound.conf, without what it does
+# not know.
+for_host_unbound() {
+    printf 'server:\n    max-global-quota: 1000\n' > "$TMP/known.conf"
+    if "$(command -v unbound-checkconf || echo /usr/sbin/unbound-checkconf)" "$TMP/known.conf" 2>&1 | grep -q "unknown keyword"; then
+        sed -i '/^ *max-global-quota:/d' "$1"
+    fi
+}
+
 # assert_ok NAME CMD...  /  assert_fails NAME CMD...
 assert_ok() { _name="$1"; shift; if "$@" >/dev/null 2>&1; then pass; else fail "$_name (exit $?)"; fi; }
 assert_fails() { _name="$1"; shift; if "$@" >/dev/null 2>&1; then fail "$_name (expected failure)"; else pass; fi; }

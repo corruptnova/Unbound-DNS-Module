@@ -29,6 +29,7 @@ opts="$(cat "$DATA/options.conf")"
 assert_contains "quad9 forward zone" 'forward-tls-upstream: yes' "$opts"
 assert_contains "quad9 server" 'forward-addr: 9.9.9.9@853#dns.quad9.net' "$opts"
 assert_contains "quad9 ipv6 server" 'forward-addr: 2620:fe::fe@853#dns.quad9.net' "$opts"
+assert_not_contains "encrypted DNS: its IPv4 and IPv6 servers alike" 'prefer-ip4' "$opts"
 assert_contains "ca bundle in chroot" "tls-cert-bundle: \"$DATA/ca.pem\"" "$opts"
 [ -s "$DATA/ca.pem" ] && pass || fail "ca.pem installed"
 assert_contains "status shows resolver" '"resolver":"quad9"' "$(ctl status)"
@@ -53,6 +54,7 @@ assert_eq "custom servers stored" "192.0.2.1#dns.example
 assert_contains "custom server rendered" 'forward-addr: 2001:db8::1@8853#dns.example' "$(cat "$DATA/options.conf")"
 ctl settings-apply RESOLVER=recursive >/dev/null
 assert_not_contains "recursive has no forward zone" 'forward-zone' "$(cat "$DATA/options.conf")"
+assert_contains "recursive: a site's server is asked over IPv4 first" "prefer-ip4: yes" "$(cat "$DATA/options.conf")"
 
 # --- settings: apps' own encrypted DNS (BLOCK_DOH) -----------------------------------
 # Known DNS-over-HTTPS servers' names, and Firefox's signal name, answer "no
