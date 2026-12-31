@@ -1,30 +1,32 @@
 # Handoff: state of the work, and what is left
 
-Updated 2026-12-30 for the next agent working on this repository. It covers
-the working sessions of 2026-12-02 to 2026-12-30. Read the README for what
+Updated 2026-12-31 for the next agent working on this repository. It covers
+the working sessions of 2026-12-02 to 2026-12-31. Read the README for what
 the module does and `docs/DEVELOPMENT.md` for how it is built and how it
 works; this file is about where things stand.
 
 ## Where things stand
 
-- **main** (`eb8da0f`) is **v1.26.3-r8** and PR #57 (Dependabot, this file).
+- **v1.26.3-r9** is prepared, not released: the owner asked for its PR on
+  2026-12-31, after their test of item 84. It holds items 84 to 87: DNS servers
+  at home on Android 17 again; lookups back within seconds after a dead spot;
+  and networks that swallow DNS noticed within some two minutes. The version
+  bump is left out of the PR on purpose: once `versions.env` on `main` names a
+  version without a release, the daily job publishes it, so merging would
+  release r9 without the owner's word. When they give it, see "To release by
+  hand" below.
+- **main** (`8822392`) is **v1.26.3-r8**, PR #57 (Dependabot, this file) and
+  PR #58 (Dependabot's first, new versions of the pinned Actions).
   r8, released 2026-12-30, was the urgent release for item 81, asked for by the
   owner, as r7 crashes Android 17 whenever an app is removed. It also holds
   items 72 to 75 (PR #55) and 76 to 80 (PR #56). Nobody has said yet how it runs
   on a phone; the owner was still on an earlier build that day.
-- **On the working branch, not released:** item 84, DNS servers at home on
-  Android 17 again; item 85, lookups back within seconds after a dead spot; and
-  item 86, networks that swallow DNS noticed within some two minutes (87 fixes
-  what 84 brought along). The owner has test zips with 84 alone (`afb4fcb`) and
-  with all of it (`40adf6c`) since 2026-12-30, and says when there is to be a PR
-  and a release.
-- **Item 84 on the owner's phone** (2026-12-31, one of those zips, Pixel 10 with
-  Android 17), with the hotspot on: Diagnostics says "may reach every device
-  on" its interface, a PC there that asks 8.8.8.8 over TCP for a blocked name
-  gets NXDOMAIN, and removing an app, which crashed Android with r7, does no
-  harm. Not tried on a phone yet: a DNS server at home.
-- **PR #58** (Dependabot's first, new versions of the pinned Actions) passed CI
-  and was looked through; it is the owner's to merge.
+- **Item 84 on the owner's phone** (2026-12-31, a test zip of the branch:
+  `afb4fcb`, with 84 alone, or `40adf6c`, with all of it; Pixel 10 with Android
+  17), with the hotspot on: Diagnostics says "may reach every device on" its
+  interface, a PC there that asks 8.8.8.8 over TCP for a blocked name gets
+  NXDOMAIN, and removing an app, which crashed Android with r7, does no harm.
+  Not tried on a phone yet: a DNS server at home.
 - **r7 is pulled** (2026-12-30): the owner made it a pre-release with a
   warning on top, so "latest" was r6 until r8 came out. While `main` named r7
   in `versions.env`, its release had to stay: the daily job publishes the
