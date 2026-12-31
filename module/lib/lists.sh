@@ -48,20 +48,25 @@ meta_set() {
 
 source_exists() { [ -f "$SOURCES" ] && cut -f1 "$SOURCES" | grep -qx "$1"; }
 
+# source_add URL NAME, source_remove ID, source_enable ID 0|1: with the storage full
+# they fail, and the lists are as they were.
+
 source_add() {
     local url name id
     url="$1"; name="$2"
     id="$(url_id "$url")"
     source_exists "$id" && die "that list is already added"
-    printf '%s\t1\t%s\t%s\n' "$id" "$name" "$url" >> "$SOURCES"
+    { cat "$SOURCES" 2>/dev/null; printf '%s\t1\t%s\t%s\n' "$id" "$name" "$url"; } > "$SOURCES.tmp" 2>/dev/null
+    put_file "$SOURCES" || { storage_full; return 1; }
     log "lists: added $name ($url)"
     printf '%s' "$id"
 }
 
 source_remove() {
     source_exists "$1" || die "no such list"
-    grep -v "^$1$TAB" "$SOURCES" > "$SOURCES.tmp"; mv -f "$SOURCES.tmp" "$SOURCES"
-    if [ -f "$MIRRORS" ]; then grep -v "^$1$TAB" "$MIRRORS" > "$MIRRORS.tmp"; mv -f "$MIRRORS.tmp" "$MIRRORS"; fi
+    grep -v "^$1$TAB" "$SOURCES" > "$SOURCES.tmp" 2>/dev/null
+    put_file "$SOURCES" || { storage_full; return 1; }
+    if [ -f "$MIRRORS" ]; then grep -v "^$1$TAB" "$MIRRORS" > "$MIRRORS.tmp" 2>/dev/null; put_file "$MIRRORS"; fi
     rm -f "$CACHE/$1.parsed" "$CACHE/$1.meta"
     log "lists: removed $1"
 }
@@ -69,7 +74,8 @@ source_remove() {
 source_enable() {
     source_exists "$1" || die "no such list"
     awk -F '\t' -v OFS='\t' -v id="$1" -v enabled="$2" '$1 == id { $2 = enabled } { print }' \
-        "$SOURCES" > "$SOURCES.tmp" && mv -f "$SOURCES.tmp" "$SOURCES"
+        "$SOURCES" > "$SOURCES.tmp" 2>/dev/null
+    put_file "$SOURCES" || { storage_full; return 1; }
 }
 
 # --- downloading --------------------------------------------------------------
@@ -129,17 +135,13 @@ builtin_mirrors() {
 # and the mirrors are as they were.
 mirror_add() {
     { cat "$MIRRORS" 2>/dev/null; printf '%s\t%s\n' "$1" "$2"; } > "$MIRRORS.tmp" 2>/dev/null
-    _mirrors_put && log "lists: $2 added as a mirror of $1"
+    put_file "$MIRRORS" || { storage_full; return 1; }
+    log "lists: $2 added as a mirror of $1"
 }
 mirror_remove() {
     grep -vxF -- "$1$TAB$2" "$MIRRORS" > "$MIRRORS.tmp" 2>/dev/null
-    _mirrors_put && log "lists: $2 is no longer a mirror of $1"
-}
-_mirrors_put() {
-    if has_room "$LISTS" && mv -f "$MIRRORS.tmp" "$MIRRORS"; then return 0; fi
-    rm -f "$MIRRORS.tmp"
-    echo "error: the phone's storage is full; nothing has changed" >&2
-    return 1
+    put_file "$MIRRORS" || { storage_full; return 1; }
+    log "lists: $2 is no longer a mirror of $1"
 }
 
 # Only what has changed is fetched. A server says of a file what tells one version

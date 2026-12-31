@@ -17,10 +17,10 @@ next item.
   Android 17 again, lookups back soon after a dead spot, networks that swallow DNS
   noticed, Recursive on networks without working IPv6, and HaGeZi's lists from his
   mirrors while GitHub does not have them.
-- **Built, not released** (items 91 to 94, for r10): mirrors for any blocklist, set in
+- **Built, not released** (items 91 to 95, for r10): mirrors for any blocklist, set in
   the WebUI; updates that fetch only what has changed, compressed; networks that block
-  encrypted DNS by the server's name remembered; and two needless lines out of the log
-  view. On the working branch, `CHANGELOG.md` under "Unreleased". The owner approved the
+  encrypted DNS by the server's name remembered; no lists lost with the storage full; and two
+  needless lines out of the log view. On the working branch, `CHANGELOG.md` under "Unreleased". The owner approved the
   designs, but neither a pull request nor the release yet; `MODULE_REVISION` is still 9.
 - **r7 is pulled** (it crashed Android 17 whenever an app was removed, item 81): a
   pre-release with a warning and no zip. It may be deleted.
@@ -60,7 +60,7 @@ because of one network, so NextDNS never answers. With item 93 they can turn it 
 
 **For the owner to decide**
 
-- A pull request for items 91 to 94, and the release of r10.
+- A pull request for items 91 to 95, and the release of r10.
 - Whether to tell Unbound's authors what was found: a new question joins a connection
   that is still being set up (85), packets that cannot be sent are not held against
   an address, and 200 packets a lookup are too few where IPv6 gets nowhere (89).

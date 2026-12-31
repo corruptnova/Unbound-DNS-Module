@@ -162,14 +162,20 @@ has_room() {
 # the kernel has it.
 loopback6() { grep -Eq '^0{31}1 .* lo$' "${UNBOUND_IF_INET6:-/proc/net/if_inet6}" 2>/dev/null; }
 
-# line_edit FILE add|remove LINE: a sorted list with LINE, or without it. With
-# the storage full it fails, and the list is as it was.
-line_edit() {
-    if [ "$2" = add ]; then { cat "$1" 2>/dev/null; printf '%s\n' "$3"; } | LC_ALL=C sort -u > "$1.tmp"
-    else grep -vxF -- "$3" "$1" > "$1.tmp"; fi 2>/dev/null
+# put_file FILE: FILE.tmp takes FILE's place, if it could be written whole. With the
+# storage full it fails, and FILE is as it was; storage_full says so.
+put_file() {
     if has_room "${1%/*}" && mv -f "$1.tmp" "$1"; then return 0; fi
     rm -f "$1.tmp"
     return 1
+}
+storage_full() { echo "error: the phone's storage is full; nothing has changed" >&2; }
+
+# line_edit FILE add|remove LINE: a sorted list with LINE, or without it (put_file).
+line_edit() {
+    if [ "$2" = add ]; then { cat "$1" 2>/dev/null; printf '%s\n' "$3"; } | LC_ALL=C sort -u > "$1.tmp"
+    else grep -vxF -- "$3" "$1" > "$1.tmp"; fi 2>/dev/null
+    put_file "$1"
 }
 
 # json_num VALUE: digits or 0; no leading zeros, which JSON does not have.

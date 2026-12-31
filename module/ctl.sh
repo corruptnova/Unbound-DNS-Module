@@ -644,7 +644,7 @@ remove_and_rebuild() { source_remove "$1" && lists_rebuild; }
 # list_edit FILE LABEL add|remove DOMAIN, then rebuild (caller holds the
 # update lock). Used for the allowlist and the own blocklist.
 list_edit() {
-    line_edit "$1" "$3" "$4" || { echo "error: the phone's storage is full; nothing has changed" >&2; return 1; }
+    line_edit "$1" "$3" "$4" || { storage_full; return 1; }
     log "$2: $3 $4"
     # The DNS-over-HTTPS zones in options.conf follow both lists too
     # (doh_zones): written before the rebuild reloads Unbound.
@@ -986,8 +986,7 @@ cmd_list_add() {
     [ -n "$name" ] || name="$(printf '%s' "$1" | sed 's|^https://||; s|[/:].*||' | cut -c1-48)"
     valid_name "$name" || die "invalid name (letters, digits, spaces and ._()+- only)"
     source_exists "$(url_id "$1")" && die "that list is already added"
-    run_locked update 300 source_add "$1" "$name"
-    echo
+    run_locked update 300 source_add "$1" "$name" && echo
 }
 
 cmd_list_remove() {
@@ -1001,7 +1000,7 @@ cmd_list_remove() {
 cmd_list_enable() {
     valid_id "$1" || die "invalid list id"
     case "$2" in 0|1) ;; *) die "usage: list-enable ID 0|1" ;; esac
-    run_locked update 300 source_enable "$1" "$2"
+    run_locked update 300 source_enable "$1" "$2" || return 1
     if [ "$2" = 1 ] && [ ! -f "$CACHE/$1.parsed" ]; then
         nohup sh "$MODDIR/ctl.sh" update-lists >/dev/null 2>&1 &
     else
