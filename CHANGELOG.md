@@ -6,6 +6,7 @@ user; the how and why belong in the commit message.
 
 ## v1.26.3-r9
 
+- Fix: HaGeZi's blocklists download again. GitHub has suspended his account, so the module takes them from the mirrors he names whenever GitHub does not have them. Your lists stay as you set them.
 - On Android 17, Unbound can again use any DNS server on your home network, hotspot devices get answers over TCP, and blocklists on a server at home download. This uses exceptions that Android has for the purpose; other apps get none.
 - Should Android crash while such an exception is there, the module takes them out and leaves them out, until you press "Allow again" on Home.
 - Fix: after a few minutes in a dead spot, lookups could go on failing for minutes although the connection was back. They now work again within seconds. Blocking stays on; only after more than about four minutes can it take up to half a minute to come back.

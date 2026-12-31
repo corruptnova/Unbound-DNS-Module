@@ -84,43 +84,93 @@ limit_words() {
     return 0
 }
 
-# download_source ID URL: fetch + parse into the cache. Keeps the previous
-# copy on any failure.
+# list_addresses URL: where that list can be had, the first to ask first: URL
+# itself, and for HaGeZi's lists on GitHub (and on jsDelivr, which has them from
+# there) the mirrors he names himself, by the same path. GitHub has suspended his
+# account more than once, the last time on 2026-12-31.
+list_addresses() {
+    local path
+    echo "$1"
+    case "$1" in
+        https://raw.githubusercontent.com/hagezi/dns-blocklists/refs/heads/main/*) path="${1#*/refs/heads/main/}" ;;
+        https://raw.githubusercontent.com/hagezi/dns-blocklists/main/*) path="${1#*/dns-blocklists/main/}" ;;
+        https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/*) path="${1#*@latest/}" ;;
+        https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@main/*) path="${1#*@main/}" ;;
+        *) return 0 ;;
+    esac
+    case "$path" in ''|*..*|*[!A-Za-z0-9._/-]*) return 0 ;; esac
+    echo "https://hagezi-mirror.dnsbunker.org/$path"
+    echo "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/$path"
+}
+
+# download_source ID URL: fetch + parse into the cache, from the first of its
+# addresses that has it. Keeps the previous copy on any failure.
+download_source() {
+    local id url ca_file address result why_not mirror count
+    id="$1"; url="$2"; why_not=""; mirror=""; result=1
+    ca_file="$(ca_bundle)" || { _meta_failed "$id" "no CA certificates found"; return 1; }
+    while IFS= read -r address; do
+        # The first is the list's own; the mirrors stand in for it.
+        [ "$address" = "$url" ] || { mirror="${address#https://}"; mirror="${mirror%%/*}"; }
+        _download_from "$address" "$id" "$ca_file" "$mirror" < /dev/null; result=$?
+        # What is said of a failure is why its own address failed.
+        [ "$result" = 0 ] || [ -n "$why_not" ] || why_not="$download_error"
+        [ "$result" = 1 ] || break
+    done <<EOF
+$(list_addresses "$url")
+EOF
+    if [ "$result" = 0 ]; then
+        count="$(grep -c '^B ' "$CACHE/$id.parsed")"
+        meta_write "$id" "updated=$(now)" "status=ok" "message=" "count=$count" "from=$mirror"
+        log "lists: updated $url ($count domains${mirror:+, from $mirror: $why_not})"
+        return 0
+    fi
+    _meta_failed "$id" "$why_not"
+    log "lists: failed $url: $why_not"
+    return 1
+}
+
+# _download_from ADDRESS ID CA_FILE [MIRROR]: that list from one address. A mirror
+# is asked once only, as the network itself may be why the first one failed, and
+# has to have something in the list. Returns 1 when another address may have it, 2
+# when that would not help (too big, no room), and says why in $download_error.
 #
-# curl (TLS, HTTP, whatever server the URL or its redirects lead to) runs as
+# curl (TLS, HTTP, whatever server the address or its redirects lead to) runs as
 # the unprivileged DL_UID, with only the "inet" group for network access.
 # It cannot open anything under /data/adb itself: root hands it the CA
 # bundle on fd 3 and takes the download from its stdout into run/.
 # Android 17 keeps that user off local networks: let past to a list's server
 # at home for as long as the download takes (localnet.sh).
-download_source() {
-    local id url download home_server ca_file curl_status error count result limit_message
-    id="$1"; url="$2"; download="$RUN/dl.$id"
-    ca_file="$(ca_bundle)" || { _meta_failed "$id" "no CA certificates found"; return 1; }
+_download_from() {
+    local url id ca_file from_mirror retries download home_server curl_status error result
+    url="$1"; id="$2"; ca_file="$3"; from_mirror="$4"; download="$RUN/dl.$id"
+    retries=2; [ -z "$from_mirror" ] || retries=0
     set --
     ! home_server_open "$url" || set -- --connect-to "$home_server"
     curl_status=0
     error="$("$BIN/dropexec" run "$DL_UID" "$DL_UID" "$UB_UID" \
             "$BIN/curl" -q --fail --silent --show-error --location \
             --proto '=https' --proto-redir '=https' --cacert /proc/self/fd/3 \
-            --connect-timeout 20 --max-time 300 --retry 2 --retry-delay 3 \
+            --connect-timeout 20 --max-time 300 --retry "$retries" --retry-delay 3 \
             --max-filesize 104857600 --user-agent "unbound-dns-module" \
             "$@" "$url" 3< "$ca_file" 2>&1 > "$download")" || curl_status=$?
     [ $# = 0 ] || home_server_close
     if [ "$curl_status" = 0 ] && lists_parse "$download" "$CACHE/$id.parsed.new"; then
-        count="$(grep -c '^B ' "$CACHE/$id.parsed.new")"
-        mv -f "$CACHE/$id.parsed.new" "$CACHE/$id.parsed"
-        meta_write "$id" "updated=$(now)" "status=ok" "message=" "count=$count"
-        log "lists: updated $url ($count domains)"
-        result=0
+        if [ -s "$CACHE/$id.parsed.new" ] || [ -z "$from_mirror" ]; then
+            mv -f "$CACHE/$id.parsed.new" "$CACHE/$id.parsed"
+            download_error=""; result=0
+        else
+            rm -f "$CACHE/$id.parsed.new"
+            download_error="no domains in it"; result=1
+        fi
     else
         rm -f "$CACHE/$id.parsed.new"
-        error="$(printf '%s\n' "$error" | awk '/^curl: \(/ { of_curl = $0 } { last = $0 } END { print (of_curl != "" ? of_curl : last) }' | tr -d '\000-\037' | cut -c1-160)"
-        limit_message="$(limit_words "$curl_status")"
-        [ -n "$limit_message" ] && error="$limit_message"
-        _meta_failed "$id" "${error:-download failed}"
-        log "lists: failed $url: $error"
-        result=1
+        download_error="$(limit_words "$curl_status")"; result=2
+        if [ -z "$download_error" ]; then
+            [ "$curl_status" = 0 ] || result=1
+            download_error="$(printf '%s\n' "$error" | awk '/^curl: \(/ { of_curl = $0 } { last = $0 } END { print (of_curl != "" ? of_curl : last) }' | tr -d '\000-\037' | cut -c1-160)"
+            [ -n "$download_error" ] || download_error="download failed"
+        fi
     fi
     rm -f "$download"
     return $result

@@ -20,7 +20,7 @@ same titles in [internals/](internals/).
 | 54 to 65 | [v1.26.3-r6 (2026-12-23)](#v1263-r6-2026-12-23) | apps' own encrypted DNS, apps without blocking, backups, Wi-Fi login pages |
 | 66 to 71 | [v1.26.3-r7 (2026-12-26, pulled)](#v1263-r7-2026-12-26-pulled) | the WebUI with tabs, hotspot devices, Android 17, the server's name hidden by itself |
 | 72 to 83 | [v1.26.3-r8 (2026-12-30), and right after it](#v1263-r8-2026-12-30-and-right-after-it) | the fix for r7's crash, login pages, exceptions from rebind protection, readable code |
-| 84 to 89 | [v1.26.3-r9 (merged 2026-12-31)](#v1263-r9-merged-2026-12-31) | servers at home on Android 17 again, dead spots, networks that swallow DNS, Recursive without IPv6 |
+| 84 to 90 | [v1.26.3-r9 (merged 2026-12-31)](#v1263-r9-merged-2026-12-31) | servers at home on Android 17 again, dead spots, networks that swallow DNS, Recursive without IPv6, HaGeZi's mirrors |
 
 After the items: [phones and releases](#on-the-owners-phone-and-the-releases),
 [what was looked at and left alone](#looked-at-and-left-alone),
@@ -1005,6 +1005,19 @@ and [older notes](#older-notes).
       IPv6 off while the network has none (a reload at each change of network).
     - Unbound could hold packets it cannot send against the address. Nobody has
       told its authors; that is the owner's to decide, as in 85.
+
+90. **HaGeZi's lists when GitHub does not have them** (2026-12-31; found while looking
+    into skipping lists that have not changed). Three of the six lists the WebUI offers
+    answered 404: GitHub had suspended his account, for the fourth time. The owner
+    passed on his post, which names a build mirror (a new build every 4 to 8 hours),
+    GitLab and Codeberg (once a day each), and asks people to switch for now. See
+    "Blocklists" in `docs/internals/data.md`. The list keeps its address, so GitHub is
+    used again once it has the file.
+    - Tried with the real servers that day: light, multi and pro came from the build
+      mirror (102,120, 197,676 and 242,586 domains), in two seconds in all.
+    - The build mirror goes first: it is the newest, and the only one that also sends
+      compressed files (1.7 MB for pro, not 5.4). GitLab turned away some of a dozen
+      requests in a row as too many (429). Codeberg turned away all, so it is not asked.
 
 ## On the owner's phone, and the releases
 

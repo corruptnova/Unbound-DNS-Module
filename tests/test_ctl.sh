@@ -139,6 +139,60 @@ assert_fails "update stopped by the size limit" ctl update-lists --force
 assert_contains "size limit: its words" "stopped: the download grew too big" "$(ctl lists)"
 rm -f "$STUB_STATE/curl.exit"
 
+# HaGeZi's lists: GitHub has suspended his account more than once. A file that
+# it does not have comes from the mirrors he names, by the same path.
+github=https://raw.githubusercontent.com/hagezi/dns-blocklists/main
+mirror=https://hagezi-mirror.dnsbunker.org
+gitlab=https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists
+asked() { tail -n "+$((mark + 1))" "$STUB_STATE/calls.log" | sed -n 's/^curl //p' | grep hagezi | tr '\n' ' '; }
+update_all() { mark="$(wc -l < "$STUB_STATE/calls.log")"; ctl update-lists --force; }
+printf '*.on-github.example\n' > "$STUB_STATE/www/pro.txt"
+idh="$(ctl list-add "$github/wildcard/pro.txt" "HaGeZi Pro")"
+assert_ok "HaGeZi's list, on GitHub" update_all
+assert_eq "asked for there alone" "$github/wildcard/pro.txt " "$(asked)"
+assert_contains "no mirror mentioned" '"count":1,"from":""' "$(ctl lists)"
+echo "https://raw.githubusercontent.com/hagezi/" > "$STUB_STATE/curl.gone"
+printf '*.on-the-mirror.example\n' > "$STUB_STATE/www/pro.txt"
+assert_ok "gone from GitHub: the update succeeds all the same" update_all
+assert_eq "his build mirror is asked for the same file" "$github/wildcard/pro.txt $mirror/wildcard/pro.txt " "$(asked)"
+assert_contains "and its copy is in use" '"on-the-mirror.example." always_nxdomain' "$(cat "$DATA/blocklist.conf")"
+json="$(ctl lists)"
+assert_contains "lists json: no error, and where it is from" '"status":"ok","message":"","count":1,"from":"hagezi-mirror.dnsbunker.org"' "$json"
+assert_json "lists json with a mirror" "$json"
+assert_contains "the log says so, and why" "lists: updated $github/wildcard/pro.txt (1 domains, from hagezi-mirror.dnsbunker.org: curl: (22) The requested URL returned error: 404)" \
+    "$(tail -n 8 "$DATA/log/module.log")"
+echo "$mirror/" >> "$STUB_STATE/curl.gone"
+assert_ok "gone from there, too" update_all
+assert_eq "GitLab is asked last" "$github/wildcard/pro.txt $mirror/wildcard/pro.txt $gitlab/wildcard/pro.txt " "$(asked)"
+: > "$STUB_STATE/www/pro.txt"
+assert_fails "a page without a list does not empty it" update_all
+printf '*.on-gitlab.example\n' > "$STUB_STATE/www/pro.txt"
+echo "https://gitlab.com/" >> "$STUB_STATE/curl.gone"
+assert_fails "nobody has it" update_all
+assert_contains "its own address's error is shown" "error: 404" "$(ctl lists | tr '{' '\n' | grep '"HaGeZi Pro"')"
+assert_contains "the last copy stays in use" '"on-the-mirror.example." always_nxdomain' "$(cat "$DATA/blocklist.conf")"
+rm -f "$STUB_STATE/curl.gone"
+assert_ok "back on GitHub" update_all
+assert_eq "asked for there alone again" "$github/wildcard/pro.txt " "$(asked)"
+assert_contains "no mirror mentioned any more" '"count":1,"from":""' "$(ctl lists)"
+# A download that a limit stopped would not be smaller from a mirror.
+echo 153 > "$STUB_STATE/curl.exit"
+assert_fails "too big" update_all
+assert_eq "no mirror asked for it" "$github/wildcard/pro.txt " "$(asked)"
+rm -f "$STUB_STATE/curl.exit"
+ctl list-remove "$idh" >/dev/null; rm -f "$STUB_STATE/www/pro.txt"
+# Which addresses are his.
+addresses() { ( LIB_DIR="$MOD/lib"; . "$MOD/lib/common.sh"; . "$MOD/lib/lists.sh"; list_addresses "$1" | tr '\n' ' ' ); }
+for form in "$github" https://raw.githubusercontent.com/hagezi/dns-blocklists/refs/heads/main \
+    https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@main; do
+    assert_eq "his: $form" "$form/adblock/pro.plus.txt $mirror/adblock/pro.plus.txt $gitlab/adblock/pro.plus.txt " \
+        "$(addresses "$form/adblock/pro.plus.txt")"
+done
+for other in https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts https://raw.githubusercontent.com/hagezi/nrd/main/x.txt \
+    https://small.oisd.nl/ "$mirror/wildcard/pro.txt" "$github/" "$github/../../x/main/y.txt" "$github/wildcard/pro.txt?x=1"; do
+    assert_eq "no mirror for $other" "$other " "$(addresses "$other")"
+done
+
 assert_ok "allow-add" ctl allow-add Track.Example.com
 assert_not_contains "allowlisted name unblocked" '"track.example.com."' "$(cat "$DATA/blocklist.conf")"
 assert_eq "allowlist stored normalised" "track.example.com" "$(cat "$DATA/lists/allow.list")"

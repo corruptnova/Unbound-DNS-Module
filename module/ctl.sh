@@ -211,9 +211,11 @@ lists_json() {
             first=0
             printf '{"id":"%s","enabled":%s,"name":"%s","url":"%s",' \
                 "$(json_esc "$id")" "$(json_bool "$enabled")" "$(json_esc "$name")" "$(json_esc "$url")"
-            printf '"updated":%s,"status":"%s","message":"%s","count":%s}' \
+            # "from": the host of the mirror the copy in use came from, if one did.
+            printf '"updated":%s,"status":"%s","message":"%s","count":%s,"from":"%s"}' \
                 "$(json_num "$(meta_get "$id" updated)")" "$(json_esc "$(meta_get "$id" status)")" \
-                "$(json_esc "$(meta_get "$id" message)")" "$(json_num "$(meta_get "$id" count)")"
+                "$(json_esc "$(meta_get "$id" message)")" "$(json_num "$(meta_get "$id" count)")" \
+                "$(json_esc "$(meta_get "$id" from)")"
         done < "$SOURCES"
     fi
     printf '],"local":['

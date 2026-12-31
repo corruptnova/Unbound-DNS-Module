@@ -32,6 +32,11 @@ require('./harness.cjs')(async (t) => {
   await page.click('#sources .switch');
   // Its message comes after the total at times, and would hide the next one.
   check('list: switched on', await t.toast('HaGeZi Pro enabled') && await t.is('#blocked-total', '· 1,501 domains'));
+  // GitHub does not have it any more: from his mirror, and the page says so.
+  t.setState('curl.gone', 'https://raw.githubusercontent.com/hagezi/\n');
+  await page.click('#update-btn');
+  check('list: from a mirror when its own address fails', await t.has('#sources', 'just now from hagezi-mirror.dnsbunker.org', 30000), await t.text('#sources'));
+  t.dropState('curl.gone');
   // One by its address.
   await row('add');
   await page.fill('#custom-url', 'http://lists.example.org/x.txt');

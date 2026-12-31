@@ -16,28 +16,26 @@ next item.
 - **Released:** v1.26.3-r8 (2026-12-30), the urgent fix for r7, which crashed
   Android 17 whenever an app was removed (item 81). r7 is pulled: a pre-release
   with a warning and no zip. It may be deleted.
-- **Ready: v1.26.3-r9** (items 84 to 89, PR #59, merged 2026-12-31). DNS servers at
-  home on Android 17 again, lookups back soon after a dead spot, networks that
-  swallow DNS noticed, and Recursive on networks without working IPv6. The release
-  commit, `b4eb16d`, is on the working branch and passed CI. It waits for the
-  owner's "publish r9"; until then `main` stays at r8. Anything but documentation
-  on that branch after `b4eb16d` is not part of r9.
-- **Started, nothing built yet:** two ideas the owner picked on 2026-12-31. Known so
-  far:
+- **Ready: v1.26.3-r9** (items 84 to 90). DNS servers at home on Android 17 again,
+  lookups back soon after a dead spot, networks that swallow DNS noticed, Recursive on
+  networks without working IPv6 (all PR #59, merged 2026-12-31), and HaGeZi's lists
+  from his mirrors while GitHub does not have them (90, on the working branch). The
+  version is raised there, too (`b4eb16d`). It waits for the owner's "publish r9";
+  until then `main` stays at r8. Then `main` moves up to the last commit on that branch
+  that belongs to r9: nothing but item 90 and documentation came after `b4eb16d` so
+  far.
+- **Started, nothing built yet:** ideas the owner picked on 2026-12-31. Known so far:
   - *Skip blocklists that have not changed.* Every list server tried answers "not
-    modified" to an `ETag` (OISD, StevenBlack, GitLab, adaway, someonewhocares). But
-    OISD and HaGeZi change several times a day, so a daily update finds a new one
-    each time; StevenBlack changes about every four days. Compressed downloads would
-    save more, 62 to 76 %: the module's curl is built without zlib.
+    modified" to an `ETag` (OISD, StevenBlack, HaGeZi's mirrors, adaway,
+    someonewhocares). But OISD and HaGeZi change several times a day, so a daily update
+    finds a new one each time; StevenBlack changes about every four days. Compressed
+    downloads would save more, 62 to 76 %: the module's curl is built without zlib.
   - *Remember networks that block encrypted DNS by the server's name* (item 70 has
     how that is found out today). In `dumpsys connectivity`, the default network's
     line names the Wi-Fi (`SSID: "..."` after `nc{`, seen on Android 14 and 17), and
     for mobile data the access point (`extra:`).
-- **GitHub blocks HaGeZi's repository** since 2026-12-31, not for the first time (in
-  August for about two days). Three of the six lists the WebUI offers do not download
-  meanwhile. Phones keep their last copy, and say so after a day. His GitLab mirror has
-  them:
-  `https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/pro.txt`.
+  - *Mirrors for any blocklist, set in the WebUI.* `list_addresses` (90) is where they
+    would come in.
 - **Branches:** `main`, and the working branch
   `claude/unbound-dns-kernelsu-module-0d5kfl`. No scheduled tasks are running.
 

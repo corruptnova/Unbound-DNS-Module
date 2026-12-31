@@ -16,9 +16,21 @@ into `blocklist.conf`, which Unbound reloads, keeping its cache.
   `lists_merge` in `lib/lists.sh`, with `merge.awk`, removes duplicates across
   lists, drops subdomains of blocked names, and applies the allowlist and the
   lists' own exceptions.
+- **Mirrors.** `list_addresses` in `lib/lists.sh` gives the addresses a list can be had
+  at; the first that has it is used. HaGeZi's lists on GitHub, and on jsDelivr, which
+  has them from there, have two more by the same path: the build mirror and the GitLab
+  copy that he names himself. A mirror is asked once only, and an empty answer from one
+  does not count. What is shown of a failure is why the list's own address failed. The
+  list keeps that address; the mirror's host is `from=` in its `.meta`, and in the
+  WebUI.
 - The last blocklist Unbound loaded is kept. A new one it cannot load is replaced
   by it, and after three failed starts in a row the supervisor tries that one, then
   none, until the next list update.
+
+**Limits**
+
+- jsDelivr goes on handing out what it last had from GitHub, so a list added by that
+  address may stay as it was on the day the account went.
 
 ## Saved cache
 

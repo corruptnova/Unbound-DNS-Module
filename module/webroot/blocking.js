@@ -34,7 +34,8 @@
         + (list.count ? ` · using last copy (${numbers.format(list.count)})` : ''));
     } else {
       details = el('span', { class: 'item-sub block' }, list.updated
-        ? `${numbers.format(list.count)} domains · updated ${ago(list.updated)}` : 'Not downloaded yet');
+        ? `${numbers.format(list.count)} domains · updated ${ago(list.updated)}${list.from ? ` from ${list.from}` : ''}`
+        : 'Not downloaded yet');
     }
     const more = el('div', { class: 'item-more' },
       el('div', { class: 'item-sub' }, list.url),

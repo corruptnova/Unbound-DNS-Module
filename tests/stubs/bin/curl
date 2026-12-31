@@ -38,6 +38,12 @@ fi
 if [ -f "$STUB_STATE/curl.fail" ]; then
     echo "curl: (22) The requested URL returned error: 404" >&2; exit 22
 fi
+# curl.gone: every address that begins with a line of it is a 404.
+if [ -f "$STUB_STATE/curl.gone" ]; then
+    while IFS= read -r gone; do
+        case "$url" in "$gone"*) echo "curl: (22) The requested URL returned error: 404" >&2; exit 22 ;; esac
+    done < "$STUB_STATE/curl.gone"
+fi
 # Exits with the status in curl.exit, silently (152/153: dropexec's limits).
 if [ -f "$STUB_STATE/curl.exit" ]; then exit "$(cat "$STUB_STATE/curl.exit")"; fi
 # A certificate failure, with the advice lines curl prints after it.
