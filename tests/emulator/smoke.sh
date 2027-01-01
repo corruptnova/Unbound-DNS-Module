@@ -1291,8 +1291,9 @@ say "the server's name hidden by itself where the network cuts connections by it
 # cut_name -I|-D: Unbound's connections to port 853 with Quad9's name in the
 # TLS hello are reset, as some firewalls do. On the Wi-Fi alone, if the phone is on
 # it: mobile data is another network, which Android goes on using until it has
-# checked the Wi-Fi, with lookups that Unbound answers.
-cut_on=""; ! android_wifi || cut_on="-o wlan0"
+# checked the Wi-Fi, with lookups that Unbound answers. The stage before can have sent
+# Android to mobile data for a moment: it gets a minute to come back.
+cut_on=""; ! wait_quietly 60 android_wifi || cut_on="-o wlan0"
 cut_name() {
     for tables in iptables ip6tables; do
         sh_dev "$tables -w $1 OUTPUT $cut_on -m owner --uid-owner 3003 -p tcp --dport 853 -m string --string quad9.net --algo kmp \
@@ -1363,7 +1364,7 @@ said1="$(said_blocked)"
 [ "${said1:-0}" -le "${said0:-0}" ] && ok "cut by name: no warning" || bad "cut by name: a warning, though hiding helped ($said0 -> $said1 in the log)"
 known="$(known_networks)"
 echo "     remembered: $known"
-if ! android_wifi; then
+if [ -z "$cut_on" ] || ! android_wifi; then
     echo "note: not on Wi-Fi; skipped leaving a remembered network and coming back"
 elif [ "${known#wifi }" = "$known" ]; then
     bad "cut by name: the Wi-Fi is not remembered"; net_diag
