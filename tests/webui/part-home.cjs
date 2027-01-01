@@ -38,6 +38,22 @@ require('./harness.cjs')(async (t) => {
   await t.ctl('settings-apply', 'LOG_BLOCKED=0');
   check('recently blocked: gone with recording off', await t.until(() => document.getElementById('recent').hidden) && await t.is('#num-blocked', 'Off'));
 
+  // Private DNS turned on in Android's settings meanwhile. With a server's name
+  // lookups fail, as the module blocks it; on Automatic they go to Unbound.
+  const privateDns = 'Private DNS is on in Android\'s settings. The module blocks it, so apps can\'t look up any names. Set it to Off.';
+  t.setState('settings/private_dns_mode', 'hostname\n');
+  check('private DNS: a warning', await t.has('#warnings', privateDns), await t.text('#warnings'));
+  check('private DNS: in the network\'s line', await line('Wi-Fi · Private DNS is on: lookups fail') && await page.isVisible('#net-dot.bad'), await t.text('#net-line'));
+  await network();
+  check('private DNS: on the network\'s page', await t.has('#net-notes', privateDns), await t.text('#net-notes'));
+  await t.tab('home');
+  await t.ctl('redirect', 'off');
+  check('private DNS: no matter with the redirect off', await status('Redirect off') && await t.until(() => !document.getElementById('warnings').textContent.includes('Private DNS')), await t.text('#warnings'));
+  await t.ctl('redirect', 'on');
+  t.setState('settings/private_dns_mode', 'opportunistic\n');
+  check('private DNS on Automatic: nothing to say', await status('Protecting all DNS') && await line('Wi-Fi · all good') && !(await t.text('#warnings')).includes('Private DNS'), await t.text('#warnings'));
+  t.setState('settings/private_dns_mode', 'off\n');
+
   // Android crashed while Unbound had an exception for a local network: a
   // notice, whose button allows it again (lib/localnet.sh).
   fs.writeFileSync(path.join(t.data, 'localnet.off'), '2026-12-30 10:00: a crash (a test)\n');

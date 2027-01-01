@@ -1538,6 +1538,23 @@ ho_gone || sh_dev "kill -9 $ho_sup"
 ctl start >/dev/null
 wait_until 60 "running again after the hot install stage" redirect_active
 
+say "Private DNS turned on by hand while the module runs"
+# With a server's name Android asks no other, and the module lets nothing but Unbound
+# reach port 853. This name resolves (dns.google would not), so that rule is what counts.
+private_dns() { sh_dev "settings put global private_dns_specifier one.one.one.one; settings put global private_dns_mode $1"; }
+fails_thrice() { for n in 1 2 3; do ! resolves "$1" || return 1; done; }
+on_wifi_before=0; ! android_wifi || on_wifi_before=1
+private_dns hostname
+wait_until 90 "a server's name: lookups fail" fails_thrice www.w3.org
+ctl network | has 'Private DNS is on: lookups fail' && ok "a server's name: Home says so" || bad "a server's name: $(ctl network)"
+private_dns opportunistic
+wait_until 60 "Automatic: names resolve" resolves www.w3.org
+wait_until 20 "Automatic: and Unbound is asked (dns.google does not exist)" unresolvable dns.google
+private_dns off
+wait_until 60 "off again: names resolve" resolves www.eff.org
+sh_dev "settings delete global private_dns_specifier" >/dev/null
+[ "$on_wifi_before" = 0 ] || wait_quietly 60 android_wifi || { echo "note: Android does not use the Wi-Fi again"; net_diag; }
+
 say "disable in manager"
 case "$(sh_dev "cat /data/adb/unbound/log/module.log")" in
     *"inotifyd not available"*) bad "inotifyd watcher did not start" ;;

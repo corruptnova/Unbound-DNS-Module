@@ -198,7 +198,9 @@ assert_contains "IPv6-only with NAT64" '"nat64":true' "$(ctl network)"
 rm -f "$STUB_STATE/nat64"
 
 echo hostname > "$STUB_STATE/settings/private_dns_mode"
-assert_contains "Private DNS left on" '"text":"Wi-Fi · Private DNS is on and bypasses Unbound"' "$(ctl network)"
+assert_contains "Private DNS with a server's name" '"level":"bad","text":"Wi-Fi · Private DNS is on: lookups fail"' "$(ctl network)"
+echo opportunistic > "$STUB_STATE/settings/private_dns_mode"
+assert_contains "Private DNS on Automatic: falls back to Unbound" '"level":"ok","text":"Wi-Fi · all good"' "$(ctl network)"
 echo off > "$STUB_STATE/settings/private_dns_mode"
 
 # A flood of forged replies (unwanted-reply-threshold): a sign of cache poisoning.

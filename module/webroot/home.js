@@ -28,13 +28,17 @@
       : 'Unbound is running, but apps use the network\'s DNS. Turn it back on after signing in to Wi-Fi.'];
   }
 
+  // Private DNS with a server's name, turned on while the module runs: Android asks
+  // no other server then, and the module lets nothing but Unbound reach port 853. On
+  // Automatic it goes back to ordinary lookups, which are Unbound's: no matter.
+  const PRIVATE_DNS = 'Private DNS is on in Android\'s settings. The module blocks it, so apps can\'t look up any names. Set it to Off.';
+
   // warnings: what the owner should know, each [level, text] and, where one
   // press does something about it, [label, action, what to say once done].
   function warnings(status) {
     const found = [];
     if (status.error && !status.running) found.push(['bad', `Unbound failed to start: ${status.error}`]);
-    if (status.running && status.private_dns && status.private_dns !== 'off' && status.private_dns !== 'null')
-      found.push(['warn', 'Private DNS is on in Android settings, so DNS bypasses Unbound. Set it to Off.']);
+    if (status.redirect_active && status.private_dns === 'hostname') found.push(['bad', PRIVATE_DNS]);
     if (status.redirect_active && status.ipv6 === 'unsupported')
       found.push(['warn', 'This kernel cannot redirect IPv6 DNS, so IPv6 DNS servers are used directly.']);
     if (status.redirect_active && status.ipv6 === 'blocked')
@@ -163,9 +167,7 @@
       notes.append(el('p', { class: level ? `notice ${level}` : 'muted small' }, text));
     };
     if (network.captive) note('warn', 'This network wants you to sign in (a captive portal). DNS may fail until you do.');
-    if (answer.private_dns && !['off', 'null', ''].includes(answer.private_dns)) {
-      note('warn', 'Private DNS is on in Android\'s settings. Apps\' DNS goes around Unbound, so nothing is blocked.');
-    }
+    if (answer.private_dns === 'hostname' && ['own', 'network'].includes(upstream.now)) note('bad', PRIVATE_DNS);
     if (answer.spoof_last && Date.now() / 1000 - answer.spoof_last < 86400) {
       note('warn', `At ${clockTime(answer.spoof_last)}, Unbound got a flood of forged replies, a sign that someone tried to poison its cache. It emptied the cache (and the saved copy) to be safe. If this keeps happening on one network, avoid it or use an encrypted resolver.`);
     }
