@@ -1,8 +1,7 @@
 # Remembering networks that block encrypted DNS by the server's name (design)
 
-**A proposal; nothing of it is built yet.** The owner picked the idea on 2026-12-31. It
-builds on `2026-12-26-hide-name-automatically-design.md` (item 70 in
-`docs/HISTORY.md`).
+Approved by the owner on 2026-12-31 ("Yes to all"). It builds on
+`2026-12-26-hide-name-automatically-design.md` (item 70 in `docs/HISTORY.md`).
 
 ## Intent
 

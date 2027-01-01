@@ -178,27 +178,38 @@ ctl stop >/dev/null; wait_for 10 daemon_gone
 
 # --- the storage full: a list is changed whole, or left as it is ---------------------------
 SMALL="$TMP/small"; mkdir "$SMALL"
+# wanted COMMAND ARGUMENT: what the list has to be after that, from what it $was.
+wanted() {
+    case "$1" in
+        list-add) printf '%s\n%s\t1\t%s\t%s\n' "$was" "$(printf %s "$2" | md5sum | cut -c1-12)" new.example "$2" ;;
+        list-remove) echo "$was" | grep -v "^$2" ;;
+        list-enable) echo "$was" | sed "s/^\($2.\)1/\10/" ;;
+        *add) printf '%s\n%s\n' "$was" "$2" | sort ;;
+        *) echo "$was" | grep -vxF "$2" ;;
+    esac
+}
 if mount -t tmpfs -o size=8m none "$SMALL" 2>/dev/null; then
     printf '%s\n' com.bank.app com.game.fun > "$LIST"
     printf '%s\n' a.example.org b.example.org > "$DATA/lists/allow.list"; cp "$DATA/lists/allow.list" "$DATA/lists/block.list"
+    for n in 1 2 3; do printf 'aaaaaaaaaa0%d\t1\tList %d\thttps://example.com/%d.txt\n' $n $n $n; done > "$DATA/lists/sources.list"
     wrong=""; refused=0; accepted=0
     for free in 4 8 12 16 24 48 96 400; do
-        for command in "app-add com.android.browser apps com.android.browser" "app-remove com.bank.app apps com.bank.app" \
-                "allow-add new.example.org allow new.example.org" "block-remove a.example.org block a.example.org"; do
+        for command in "apps app-add com.android.browser" "apps app-remove com.bank.app" "allow allow-add new.example.org" \
+                "block block-remove a.example.org" "sources list-add https://new.example/l.txt" "sources list-remove aaaaaaaaaa01" \
+                "sources list-enable aaaaaaaaaa02 0"; do
             # shellcheck disable=SC2086
-            set -- $command
-            rm -rf "${SMALL:?}"/*; cp -a "$DATA/." "$SMALL/"; was="$(cat "$SMALL/lists/$3.list")"
-            case "$1" in *add) want="$(printf '%s\n%s\n' "$was" "$4" | sort)" ;; *) want="$(echo "$was" | grep -vxF "$4")" ;; esac
+            set -- $command; list="$SMALL/lists/$1.list"; shift
+            rm -rf "${SMALL:?}"/*; cp -a "$DATA/." "$SMALL/"; was="$(cat "$list")"; want="$(wanted "$1" "$2")"
             available="$(df -k "$SMALL" | awk 'END { print $(NF - 2) }')"
             dd if=/dev/zero of="$SMALL/filler" bs=1024 count=$((available - free)) 2>/dev/null
-            said="$(UNBOUND_DATA="$SMALL" sh "$MOD/ctl.sh" "$1" "$2" 2>&1)"; status=$?; is_now="$(cat "$SMALL/lists/$3.list")"
+            said="$(UNBOUND_DATA="$SMALL" sh "$MOD/ctl.sh" "$@" 2>&1)"; status=$?; is_now="$(cat "$list")"
             if [ "$status" = 0 ]; then
                 accepted=$((accepted + 1)); [ "$is_now" = "$want" ] || wrong="$wrong [$free KB, $1: said yes: $is_now]"
             else
                 refused=$((refused + 1)); [ "$is_now" = "$was" ] || wrong="$wrong [$free KB, $1: said no ($said): $is_now]"
                 case "$said" in *"storage is full"*|*busy*) ;; *) wrong="$wrong [$free KB, $1: did not say why: $said]" ;; esac
             fi
-            [ ! -e "$SMALL/lists/$3.list.tmp" ] || wrong="$wrong [$free KB, $1: left its temporary file]"
+            [ ! -e "$list.tmp" ] || wrong="$wrong [$free KB, $1: left its temporary file]"
         done
     done
     umount "$SMALL"

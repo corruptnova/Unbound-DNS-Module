@@ -1,9 +1,9 @@
 # Blocklist updates: mirrors, nothing fetched twice, compressed (design)
 
-**A proposal; nothing of it is built yet,** except HaGeZi's built-in mirrors (item
-90 in `docs/HISTORY.md`). The owner picked "skip blocklists that have not changed" on
-2026-12-31, and raised mirrors in the WebUI the same day, when GitHub had suspended
-HaGeZi's account.
+Approved by the owner on 2026-12-31 ("Yes to all"). They had picked "skip blocklists
+that have not changed" that day, and raised mirrors in the WebUI when GitHub had
+suspended HaGeZi's account. HaGeZi's built-in mirrors came first, in r9 (item 90 in
+`docs/HISTORY.md`).
 
 ## Intent
 

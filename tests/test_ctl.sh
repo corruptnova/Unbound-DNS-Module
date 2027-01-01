@@ -144,7 +144,7 @@ rm -f "$STUB_STATE/curl.exit"
 github=https://raw.githubusercontent.com/hagezi/dns-blocklists/main
 mirror=https://hagezi-mirror.dnsbunker.org
 gitlab=https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists
-asked() { tail -n "+$((mark + 1))" "$STUB_STATE/calls.log" | sed -n 's/^curl //p' | grep hagezi | tr '\n' ' '; }
+asked() { tail -n "+$((mark + 1))" "$STUB_STATE/calls.log" | sed -n 's/^curl //p' | grep "${1:-hagezi}" | tr '\n' ' '; }
 update_all() { mark="$(wc -l < "$STUB_STATE/calls.log")"; ctl update-lists --force; }
 printf '*.on-github.example\n' > "$STUB_STATE/www/pro.txt"
 idh="$(ctl list-add "$github/wildcard/pro.txt" "HaGeZi Pro")"
@@ -182,16 +182,139 @@ assert_eq "no mirror asked for it" "$github/wildcard/pro.txt " "$(asked)"
 rm -f "$STUB_STATE/curl.exit"
 ctl list-remove "$idh" >/dev/null; rm -f "$STUB_STATE/www/pro.txt"
 # Which addresses are his.
-addresses() { ( LIB_DIR="$MOD/lib"; . "$MOD/lib/common.sh"; . "$MOD/lib/lists.sh"; list_addresses "$1" | tr '\n' ' ' ); }
+addresses() { ( LIB_DIR="$MOD/lib"; . "$MOD/lib/common.sh"; . "$MOD/lib/lists.sh"; list_addresses "${2:-0123456789ab}" "$1" | tr '\n' ' ' ); }
 for form in "$github" https://raw.githubusercontent.com/hagezi/dns-blocklists/refs/heads/main \
     https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@main; do
     assert_eq "his: $form" "$form/adblock/pro.plus.txt $mirror/adblock/pro.plus.txt $gitlab/adblock/pro.plus.txt " \
         "$(addresses "$form/adblock/pro.plus.txt")"
 done
-for other in https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts https://raw.githubusercontent.com/hagezi/nrd/main/x.txt \
+stevenblack=https://raw.githubusercontent.com/StevenBlack/hosts
+assert_eq "StevenBlack's: on jsDelivr, too" "$stevenblack/master/alternates/fakenews/hosts https://cdn.jsdelivr.net/gh/StevenBlack/hosts@master/alternates/fakenews/hosts " \
+    "$(addresses "$stevenblack/master/alternates/fakenews/hosts")"
+for other in https://raw.githubusercontent.com/StevenBlack/other/master/hosts https://raw.githubusercontent.com/hagezi/nrd/main/x.txt \
     https://small.oisd.nl/ "$mirror/wildcard/pro.txt" "$github/" "$github/../../x/main/y.txt" "$github/wildcard/pro.txt?x=1"; do
     assert_eq "no mirror for $other" "$other " "$(addresses "$other")"
 done
+
+# Mirrors of the user's own: asked in turn when the list's own address fails,
+# before the built-in ones.
+list1() { ctl lists | tr '{' '\n' | grep '"name":"Test hosts"'; }
+first=https://one.example/hosts.txt; second=https://two.example/copy/hosts.txt
+assert_contains "no mirrors at first" '"mirrors":[],"built_in":[]' "$(list1)"
+assert_ok "a mirror for a list" ctl list-mirror-add "$id1" "$first"
+assert_ok "a second one" ctl list-mirror-add "$id1" "$second"
+assert_contains "lists json: in the order they were added" "\"mirrors\":[\"$first\",\"$second\"],\"built_in\":[]" "$(list1)"
+assert_json "lists json with mirrors of one's own" "$(ctl lists)"
+assert_fails "none twice" ctl list-mirror-add "$id1" "$first"
+assert_fails "not the list's own address" ctl list-mirror-add "$id1" https://lists.example/hosts.txt
+assert_fails "not for a list that is not there" ctl list-mirror-add 0123456789ab "$first"
+for bad in "http://one.example/x" 'https://x.example/$(id)' "https://x.example/a b" "one.example/x" ""; do
+    assert_fails "refused as a mirror: $bad" ctl list-mirror-add "$id1" "$bad"
+done
+assert_ok "lists without a problem: the mirrors are not asked" update_all
+assert_eq "its own address alone" "https://lists.example/hosts.txt " "$(asked /hosts.txt)"
+echo "https://lists.example/hosts.txt" > "$STUB_STATE/curl.gone"
+assert_ok "its own address fails" update_all
+assert_eq "the first mirror is asked" "https://lists.example/hosts.txt $first " "$(asked /hosts.txt)"
+assert_contains "and named" '"from":"one.example"' "$(list1)"
+echo "$first" >> "$STUB_STATE/curl.gone"
+assert_ok "the first mirror fails, too" update_all
+assert_eq "the second is asked" "https://lists.example/hosts.txt $first $second " "$(asked /hosts.txt)"
+assert_ok "a mirror removed" ctl list-mirror-remove "$id1" "$first"
+assert_contains "the other stays" "\"mirrors\":[\"$second\"]" "$(list1)"
+assert_fails "one that is not there" ctl list-mirror-remove "$id1" "$first"
+for n in 3 4 5 6; do ctl list-mirror-add "$id1" "https://m$n.example/hosts.txt" >/dev/null; done
+assert_contains "five at most: says so" "5 mirrors" "$(ctl list-mirror-add "$id1" https://m7.example/hosts.txt 2>&1)"
+assert_eq "and no more are kept" 5 "$(grep -c "^$id1" "$DATA/lists/mirrors.list")"
+# One of the user's own goes before the built-in ones, and one that is both is
+# asked once.
+printf '%s\t%s\n' aaaaaaaaaaaa https://mine.example/pro.txt aaaaaaaaaaaa "$gitlab/wildcard/pro.txt" >> "$DATA/lists/mirrors.list"
+assert_eq "own mirrors first, none twice" "$github/wildcard/pro.txt https://mine.example/pro.txt $gitlab/wildcard/pro.txt $mirror/wildcard/pro.txt " \
+    "$(UNBOUND_DATA="$DATA" addresses "$github/wildcard/pro.txt" aaaaaaaaaaaa)"
+# A list that fails gets its update as soon as it has another address.
+for n in 3 4 5 6; do ctl list-mirror-remove "$id1" "https://m$n.example/hosts.txt" >/dev/null; done
+ctl list-mirror-remove "$id1" "$second" >/dev/null
+assert_fails "no address left that works" update_all
+assert_contains "it fails" '"status":"error"' "$(list1)"
+assert_ok "another address for it" ctl list-mirror-add "$id1" "$second"
+wait_for 15 eval 'list1 | grep -q "\"from\":\"two.example\""' && pass || fail "fetched from there at once: $(list1)"
+rm -f "$STUB_STATE/curl.gone"
+wait_for 10 eval '! [ -d "$DATA/run/update.lock" ]'
+# A list that goes takes its mirrors along.
+idg="$(ctl list-add https://gone.example/abp.txt)"; ctl list-mirror-add "$idg" https://one.example/abp.txt >/dev/null
+ctl list-remove "$idg" >/dev/null
+assert_eq "none left of a removed list" "" "$(grep "^$idg" "$DATA/lists/mirrors.list")"
+assert_eq "and the other list's stay" "$second" "$(sed -n "s/^$id1	//p" "$DATA/lists/mirrors.list")"
+rm -f "$DATA/lists/mirrors.list"
+
+# Only what has changed is fetched, and only then is there a new blocklist.
+# asked_with: the conditions sent, each with the server it went to.
+asked_with() {
+    tail -n "+$((mark + 1))" "$STUB_STATE/calls.log" \
+        | awk '/^curl -H /{ sent = substr($0, 9) } /^curl https/ { if (sent != "") { split($2, part, "/"); printf "%s: %s|", part[3], sent }; sent = "" }'
+}
+reloads() { tail -n "+$((mark + 1))" "$STUB_STATE/calls.log" | grep -c '^unbound-control reload'; }
+meta1() { sed -n "s/^$1=//p" "$DATA/lists/cache/$id1.meta"; }
+echo '"v1"' > "$STUB_STATE/www/hosts.txt.etag"; echo 'Thu, 31 Dec 2026 08:09:35 GMT' > "$STUB_STATE/www/abp.txt.modified"
+assert_ok "fetched whole at first" update_all
+assert_eq "with no condition" "" "$(asked_with)"
+assert_eq "compressed, each" 2 "$(tail -n "+$((mark + 1))" "$STUB_STATE/calls.log" | grep -c '^curl --compressed')"
+made="$(stat -c '%i %Y' "$DATA/blocklist.conf")"
+sed -i 's/^updated=.*/updated=1000/' "$DATA/lists/cache/$id1.meta"
+assert_ok "again, nothing has changed" update_all
+by_date='lists.example: If-Modified-Since: Thu, 31 Dec 2026 08:09:35 GMT|'
+assert_eq "each asked for only if it has: by its ETag, or by its date" "lists.example: If-None-Match: \"v1\"|$by_date" "$(asked_with)"
+assert_contains "the log says so" "lists: https://lists.example/hosts.txt has not changed" "$(tail -n 8 "$DATA/log/module.log")"
+assert_contains "their copies stay" '"ads.example.com." always_nxdomain' "$(cat "$DATA/blocklist.conf")"
+assert_eq "no new blocklist" "$made" "$(stat -c '%i %Y' "$DATA/blocklist.conf")"
+assert_eq "and Unbound left alone" 0 "$(reloads)"
+assert_eq "it counts as an update all the same" "ok 3" "$(meta1 status) $(meta1 count)"
+[ "$(meta1 updated)" -gt 1000 ] && pass || fail "up to date as of now: $(meta1 updated)"
+# One of them changes.
+printf '0.0.0.0 ads.example.com\n0.0.0.0 newcomer.example.com\n' > "$STUB_STATE/www/hosts.txt"; echo '"v2"' > "$STUB_STATE/www/hosts.txt.etag"
+assert_ok "one has changed" update_all
+assert_contains "it is in the new blocklist" '"newcomer.example.com." always_nxdomain' "$(cat "$DATA/blocklist.conf")"
+assert_eq "its new ETag is kept" '"v2"' "$(meta1 etag)"
+# What makes the copy unfit: another parser, a week gone by, another address, no
+# copy, a download that failed is none.
+echo '# a new version' >> "$MOD/lib/blocklist.awk"
+update_all >/dev/null; assert_eq "a new version of the parser: whole" "" "$(asked_with)"
+update_all >/dev/null; assert_contains "and with it, by the ETag again" 'If-None-Match: "v2"' "$(asked_with)"
+sed -i "s/^whole=.*/whole=$(( $(date +%s) - 604801 ))/" "$DATA/lists/cache/$id1.meta"
+update_all >/dev/null; assert_not_contains "a week gone by: whole" 'If-None-Match' "$(asked_with)"
+touch "$STUB_STATE/curl.fail"; update_all >/dev/null 2>&1; rm -f "$STUB_STATE/curl.fail"
+update_all >/dev/null; assert_contains "after one that failed: still by the ETag" 'If-None-Match: "v2"' "$(asked_with)"
+assert_eq "and it is not failing any more" "ok " "$(meta1 status) $(meta1 failing)"
+rm -f "$DATA/lists/cache/$id1.parsed"
+update_all >/dev/null; assert_not_contains "no copy: whole" 'If-None-Match' "$(asked_with)"
+assert_contains "and it is in use" '"newcomer.example.com." always_nxdomain' "$(cat "$DATA/blocklist.conf")"
+ctl list-mirror-add "$id1" "$first" >/dev/null; echo "https://lists.example/hosts.txt" > "$STUB_STATE/curl.gone"
+update_all >/dev/null; assert_eq "from a mirror: its own address's ETag is not for that" "lists.example: If-None-Match: \"v2\"|$by_date" "$(asked_with)"
+update_all >/dev/null; assert_eq "the mirror's own is" "one.example: If-None-Match: \"v2\"|$by_date" "$(asked_with)"
+assert_contains "and it is still said to be from there" '"from":"one.example"' "$(list1)"
+rm -f "$STUB_STATE/curl.gone"; ctl list-mirror-remove "$id1" "$first" >/dev/null
+# What a server says is not taken for what it is not.
+printf '"odd\001 \\n"\n' > "$STUB_STATE/www/hosts.txt.etag"
+update_all >/dev/null; assert_eq "an odd ETag is not kept" "" "$(meta1 etag)"
+awk 'BEGIN { for (i = 0; i < 300; i++) printf "x" }' > "$STUB_STATE/www/hosts.txt.etag"
+update_all >/dev/null; assert_eq "nor a very long one" "" "$(meta1 etag)"
+# Something else that goes into the blocklist has changed: a new one, though no
+# list has.
+echo '"v3"' > "$STUB_STATE/www/hosts.txt.etag"; update_all >/dev/null
+mkdir -p "$DATA/lists/local"; echo by-hand.example > "$DATA/lists/local/by-hand"
+assert_ok "a local list put there by hand" update_all
+assert_contains "is in it after the next update" '"by-hand.example." always_nxdomain' "$(cat "$DATA/blocklist.conf")"
+rm -f "$DATA/lists/local/by-hand"; update_all >/dev/null
+assert_not_contains "and gone with it" 'by-hand.example' "$(cat "$DATA/blocklist.conf")"
+printf 'server:\n' > "$DATA/blocklist.conf"
+update_all >/dev/null; assert_contains "a blocklist.conf that is not the one made: made again" '"ads.example.com."' "$(cat "$DATA/blocklist.conf")"
+mark="$(wc -l < "$STUB_STATE/calls.log")"; made="$(stat -c '%i' "$DATA/blocklist.conf")"
+ctl rebuild >/dev/null; [ "$(stat -c '%i' "$DATA/blocklist.conf")" != "$made" ] && pass || fail "rebuild makes it anew whatever has changed"
+# As it was, for what follows.
+rm -f "$STUB_STATE"/www/*.etag "$STUB_STATE"/www/*.modified
+printf '0.0.0.0 ads.example.com\n0.0.0.0 track.example.com\n0.0.0.0 cdn.ok.example.org\n' > "$STUB_STATE/www/hosts.txt"; update_all >/dev/null
+# What follows starts from an update that failed, as before this.
+touch "$STUB_STATE/curl.fail"; update_all >/dev/null 2>&1; rm -f "$STUB_STATE/curl.fail"
 
 assert_ok "allow-add" ctl allow-add Track.Example.com
 assert_not_contains "allowlisted name unblocked" '"track.example.com."' "$(cat "$DATA/blocklist.conf")"
@@ -638,6 +761,11 @@ assert_contains "new blocklist kept across that restart" '"restarted.example."' 
 assert_contains "no report for that restart" '"blocklist_error":""' "$(ctl status)"
 wait_for 10 jump_present && pass || fail "redirect back after that restart"
 ctl block-remove restarted.example >/dev/null
+# The same lists again: Unbound, which runs here, is left alone.
+ctl rebuild >/dev/null; last_ok="$(sed -n 's/^LAST_UPDATE_OK=//p' "$DATA/settings.conf")"
+assert_ok "an update that brings nothing new" update_all
+assert_eq "no reload for it" 0 "$(reloads)"
+sed -i "s/^LAST_UPDATE_OK=.*/LAST_UPDATE_OK=$last_ok/" "$DATA/settings.conf"      # as it was
 # The same from a list update: the update fails, but its downloads were
 # fine, so it is not tried again within the hour with the very blocklist
 # Unbound could not load.

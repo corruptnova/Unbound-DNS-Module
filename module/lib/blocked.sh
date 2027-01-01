@@ -118,7 +118,9 @@ blocked_json() {
 # ublog_filter: stdin to stdout without the local-action lines that
 # log-local-actions writes (the blocked lookups live in the tally; the other
 # answers for local zones are not Unbound's own messages either). The inform
-# types stay: a user adds those to custom.conf on purpose. Always succeeds.
+# types stay: a user adds those to custom.conf on purpose. Nor what Android's C
+# library prints there when Unbound first asks it for UTC: locked into its folder,
+# it cannot open the time zone files, and takes UTC for what it is. Always succeeds.
 ublog_filter() {
-    grep -v -E ' info: [^ ]+ (always_[a-z]+|static|transparent|typetransparent|redirect|refuse|deny|nodata|noview|block_a|block_aaaa) [^ ]+@[0-9]+ ' || :
+    grep -v -E ' info: [^ ]+ (always_[a-z]+|static|transparent|typetransparent|redirect|refuse|deny|nodata|noview|block_a|block_aaaa) [^ ]+@[0-9]+ |^__bionic_open_tzdata: .* when looking for (Etc/UTC|posixrules)!' || :
 }

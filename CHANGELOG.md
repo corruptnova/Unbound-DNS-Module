@@ -4,6 +4,14 @@ Notes for module revisions. Releases list the bundled versions on top of
 these notes. Keep each entry to a line or two about what changed for the
 user; the how and why belong in the commit message.
 
+## Unreleased
+
+- New: give any blocklist mirrors of your own (Blocking, tap a list). They are asked, in your order, when the list's own address does not have it, before the mirrors the module knows for HaGeZi's lists and StevenBlack's. Backups keep them.
+- New: a blocklist that has not changed is not downloaded again, and what is downloaded is compressed: about a third of the size. When no list has changed, Unbound is left alone, too.
+- New: the module remembers networks that block encrypted DNS by the server's name, and hides the name there from the start, without lookups failing for a minute or two first. It checks each time whether that is still needed, and "This network" has a button to forget one.
+- Fix: removing a blocklist while the phone's storage was full could lose all of your blocklists.
+- Unbound's log no longer shows two harmless lines about missing time zone data.
+
 ## v1.26.3-r9
 
 - Fix: HaGeZi's blocklists download again. GitHub has suspended his account, so the module takes them from the mirrors he names whenever GitHub does not have them. Your lists stay as you set them.

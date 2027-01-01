@@ -9,7 +9,13 @@
 # $STUB_STATE/domains: its Domains (default "null", as Android prints none);
 # $STUB_STATE/caps: its Capabilities (default NOT_METERED); $STUB_STATE/nat64:
 # a NAT64 prefix to list; $STUB_STATE/no-default-line: the default network's
-# own line is left out (named as default, but not listed).
+# own line is left out (named as default, but not listed). $STUB_STATE/wifi-name: the
+# Wi-Fi's name as Android 12 and later list it, after its capabilities; .../apn: the
+# access point of mobile data; .../other-wifi: the name of another Wi-Fi, connected
+# but not the default network; .../other-apn: mobile data's access point while it is not
+# the default network, but connected in the background.
+# $STUB_STATE/after-NET: a script run once, right after the answer that NET is the
+# default network.
 # The other networks list other transports and domains, which must not be read.
 echo "dumpsys $*" >> "$STUB_STATE/calls.log"
 [ "$1" = connectivity ] || exit 1
@@ -19,18 +25,25 @@ echo "Active default network: $net"
 echo "Current Networks:"
 case "$net" in ''|*[!0-9]*) exit 0 ;; esac
 lp() { printf '{InterfaceName: %s LinkAddresses: [ 10.0.2.16/24 ] DnsAddresses: [%s] Domains: %s MTU: 0 TcpBufferSizes: 1,2,3,4,5,6 Routes: [ 0.0.0.0/0 -> 10.0.2.2 wlan0 ] ValidatedPrivateDnsAddresses: [ /192.0.2.98 ] Stacked: [ {InterfaceName: v4-%s DnsAddresses: [ ] } ]}' "$1" "$2" "${3:-null}" "$1"; }
-echo "  NetworkAgentInfo{network{${net}0}  handle{1}  ni{WIFI CONNECTED extra: }  lp{$(lp wlan1 ' /192.0.2.99 ' decoy.example)}  nc{[ Transports: WIFI ]}}"
+# name FILE: as Android lists it.
+name() { [ ! -f "$STUB_STATE/$1" ] || printf ' TransportInfo: <SSID: "%s", BSSID: 02:15:b2:00:00:01, IsPrimary: 1> SignalStrength: -50 SSID: "%s" UnderlyingNetworks: Null' "$(cat "$STUB_STATE/$1")" "$(cat "$STUB_STATE/$1")"; }
+echo "  NetworkAgentInfo{network{${net}0}  handle{1}  ni{WIFI CONNECTED extra: }  lp{$(lp wlan1 ' /192.0.2.99 ' decoy.example)}  nc{[ Transports: WIFI Capabilities: NOT_METERED$(name other-wifi) ]}}"
 tr="$(cat "$STUB_STATE/transport" 2>/dev/null || echo WIFI)"
 dom="$(cat "$STUB_STATE/domains" 2>/dev/null || echo null)"
 caps="$(cat "$STUB_STATE/caps" 2>/dev/null || echo NOT_METERED)"
 ssid=""; [ -f "$STUB_STATE/ssid" ] && ssid="\"$(cat "$STUB_STATE/ssid")\""
+[ -f "$STUB_STATE/apn" ] && ssid="$(cat "$STUB_STATE/apn")"
 if [ -f "$STUB_STATE/no-default-line" ]; then
     :
 elif [ -f "$STUB_STATE/dns-servers" ]; then
-    echo "  NetworkAgentInfo{network{$net}  handle{2}  ni{WIFI CONNECTED extra: $ssid}  lp{$(lp wlan0 "$(cat "$STUB_STATE/dns-servers")" "$dom")}  nc{[ Transports: $tr Capabilities: $caps ]}}"
+    echo "  NetworkAgentInfo{network{$net}  handle{2}  ni{WIFI CONNECTED extra: $ssid}  lp{$(lp wlan0 "$(cat "$STUB_STATE/dns-servers")" "$dom")}  nc{[ Transports: $tr Capabilities: $caps$(name wifi-name) ]}}"
 else
-    echo "  NetworkAgentInfo{network{$net}  handle{2}  ni{WIFI CONNECTED extra: $ssid}  lp{{InterfaceName: wlan0 LinkAddresses: [ ] Domains: $dom}}  nc{[ Transports: $tr Capabilities: $caps ]}}"
+    echo "  NetworkAgentInfo{network{$net}  handle{2}  ni{WIFI CONNECTED extra: $ssid}  lp{{InterfaceName: wlan0 LinkAddresses: [ ] Domains: $dom}}  nc{[ Transports: $tr Capabilities: $caps$(name wifi-name) ]}}"
 fi
-echo "  NetworkAgentInfo{network{$((net + 1))}  handle{3}  ni{MOBILE CONNECTED extra: }  lp{$(lp rmnet0 ' /192.0.2.99 ')}  nc{[ Transports: CELLULAR ]}}"
+# $STUB_STATE/vpn: a VPN is on, over the default network.
+[ -f "$STUB_STATE/vpn" ] && echo "  NetworkAgentInfo{network{$((net + 2))}  handle{4}  ni{VPN CONNECTED extra: }  lp{$(lp tun0 ' /192.0.2.99 ')}  nc{[ Transports: WIFI|VPN Capabilities: NOT_METERED ]}}"
+echo "  NetworkAgentInfo{network{$((net + 1))}  handle{3}  ni{MOBILE CONNECTED extra: $(cat "$STUB_STATE/other-apn" 2>/dev/null)}  lp{$(lp rmnet0 ' /192.0.2.99 ')}  nc{[ Transports: CELLULAR ]}}"
 [ -f "$STUB_STATE/nat64" ] && echo "  Nat64Prefix: $(cat "$STUB_STATE/nat64")"
+# What happens right after Android has answered that NET is the default network.
+[ ! -f "$STUB_STATE/after-$net" ] || { mv -f "$STUB_STATE/after-$net" "$STUB_STATE/after"; . "$STUB_STATE/after"; }
 exit 0

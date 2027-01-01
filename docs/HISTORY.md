@@ -20,7 +20,8 @@ same titles in [internals/](internals/).
 | 54 to 65 | [v1.26.3-r6 (2026-12-23)](#v1263-r6-2026-12-23) | apps' own encrypted DNS, apps without blocking, backups, Wi-Fi login pages |
 | 66 to 71 | [v1.26.3-r7 (2026-12-26, pulled)](#v1263-r7-2026-12-26-pulled) | the WebUI with tabs, hotspot devices, Android 17, the server's name hidden by itself |
 | 72 to 83 | [v1.26.3-r8 (2026-12-30), and right after it](#v1263-r8-2026-12-30-and-right-after-it) | the fix for r7's crash, login pages, exceptions from rebind protection, readable code |
-| 84 to 90 | [v1.26.3-r9 (merged 2026-12-31)](#v1263-r9-merged-2026-12-31) | servers at home on Android 17 again, dead spots, networks that swallow DNS, Recursive without IPv6, HaGeZi's mirrors |
+| 84 to 90 | [v1.26.3-r9 (2026-12-31)](#v1263-r9-2026-12-31) | servers at home on Android 17 again, dead spots, networks that swallow DNS, Recursive without IPv6, HaGeZi's mirrors |
+| 91 to 96 | [For v1.26.3-r10 (PR #60, not released)](#for-v1263-r10-pr-60-not-released) | mirrors for any blocklist, updates of only what has changed, networks remembered |
 
 After the items: [phones and releases](#on-the-owners-phone-and-the-releases),
 [what was looked at and left alone](#looked-at-and-left-alone),
@@ -811,7 +812,7 @@ and [older notes](#older-notes).
     date. Not for the libraries: it cannot read `versions.env` nor check
     signatures; `check-updates` does both.
 
-### v1.26.3-r9 (merged 2026-12-31)
+### v1.26.3-r9 (2026-12-31)
 
 84. **A DNS server at home on Android 17 again** (2026-12-30; the owner: "Is
     there a way to get a home dns to work like it was suppose to in Android 17
@@ -1018,17 +1019,82 @@ and [older notes](#older-notes).
     - The build mirror goes first: it is the newest, and the only one that also sends
       compressed files (1.7 MB for pro, not 5.4). GitLab turned away some of a dozen
       requests in a row as too many (429). Codeberg turned away all, so it is not asked.
+    - It works with the module's own curl on Android 14, 16 and 17 (the emulators). The
+      first run there also showed that Home could say "Network DNS fallback" while the
+      switch to the network's servers was only being tried: it waits for that now
+      (`ecdc182`, the last commit of r9).
+
+### For v1.26.3-r10 (PR #60, not released)
+
+91. **Mirrors for any blocklist** (2026-12-31; the owner's idea: "adding mirrors for the
+    blocklists in the WebUI"). Up to five a list, asked in their order after the list's
+    own address and before the ones built in. Tap a list in the WebUI to add or remove
+    them; one added to a list that fails is tried at once. They are in backups. See
+    "Blocklists" in `docs/internals/data.md`; design in
+    `docs/superpowers/specs/2026-12-31-blocklist-updates-design.md`.
+92. **Blocklists: only what has changed, and compressed** (2026-12-31; asked for by the
+    owner). Every update fetched every list whole and reloaded Unbound. Now a server is
+    told which version the phone has, and downloads are compressed. If no list has
+    changed, the blocklist is not made again, and Unbound is not reloaded.
+    - Sizes that day, in MB, whole and compressed: OISD small 1.6 and 0.6, OISD big 5.0
+      and 1.7, HaGeZi Pro 5.4 and 1.7, StevenBlack 2.6 and 0.6.
+    - With the real servers: four lists were fetched in four seconds, and the second
+      update took one and fetched nothing (all four answered "not modified").
+    - OISD's and HaGeZi's lists change several times a day, so with the usual daily
+      update it is the compression that saves the most.
+    - curl's configure leaves zlib out without a word if it does not find it, so
+      `scripts/build.sh` looks for `libz.so` in the finished program.
+93. **Networks that block by the server's name are remembered** (2026-12-31; asked for by
+    the owner, who kept Hide server name on for good because of one such network, with
+    which NextDNS answers nowhere). See "Networks remembered" in
+    `docs/internals/networks.md`; design in
+    `docs/superpowers/specs/2026-12-31-remember-networks-design.md`.
+    - The emulators leave such a Wi-Fi and come back (Android 14, 16 and 17, run
+      52990666713): the name is hidden 2 to 3 seconds after Android uses it again, and no
+      lookup has to fail first. Connections must be cut on the Wi-Fi alone for that. In
+      the first run they were cut on mobile data too, and as Android's own check of a
+      Wi-Fi asks Unbound, it took Android over a minute to use the Wi-Fi again.
+    - Found in the review before the pull request: on a remembered network the module
+      looked at the network on every pass, and after the last one was forgotten it could
+      go on every 2 seconds. Tests count both now (`looked`, `went` in
+      `tests/test_ctl_known.sh`). With that gone the emulators showed that the check
+      after the return had only come so promptly because of it: now the supervisor gets
+      up when it is due, and its end wakes it.
+    - And an old gap (since r7): when it hid the name, the module took the phone's
+      addresses at that moment for the ones it had looked at. If the phone had just moved
+      on, the name stayed hidden there for up to five minutes.
+    - Found while testing: with a DNS server at home, watching `rt_tables` on every
+      Android left a `run/localnet.look` behind that only Android 17 picks up, and woke
+      the supervisor each time.
+94. **Two lines about time zones out of the log view** (2026-12-31; asked about by the
+    owner): `__bionic_open_tzdata: couldn't find any tzdata when looking for Etc/UTC!`,
+    and the same for `posixrules!`. Unbound is locked into its folder, where Android's C
+    library finds no time zone files; it takes UTC for what it is then, which is right.
+    They are at least as old as r6. A zone other than these two is still shown.
+
+95. **Blocklists lost with the storage full** (2026-12-31; found by reading; there since
+    the beginning). Removing one list wrote the new `sources.list` and moved it into
+    place whether it could be written or not: with the storage full all lists were gone,
+    and the command said it had worked. Every change of a list the user keeps goes
+    through `put_file` now, which leaves the old file if the new one is not whole. The
+    test tries each command with 4 to 400 KB of free space.
+
+96. **Unbound's pid file comes back** (2027-01-01; found through a test that failed now and
+    then). If `run/unbound.pid` was gone or empty once the supervisor had read it (the
+    storage was full as Unbound started, say), nothing wrote it again: `ctl.sh` and the
+    WebUI took Unbound for not running until its next start. Now each pass looks.
 
 ## On the owner's phone, and the releases
 
-As it stood on 2026-12-31, before r9 was published.
+As it stood on 2026-12-31, after r9 was published.
 
-- **v1.26.3-r9** holds items 84 to 89 (PR #59, asked for by the owner after
-  their test of item 84, and merged by them on 2026-12-31): DNS servers at home
-  on Android 17 again; lookups back within seconds after a dead spot; networks
-  that swallow DNS noticed within some two minutes; and Recursive on networks
-  without working IPv6. Whether it is out: see the releases; the `release`
-  workflow publishes it once all tests pass.
+- **v1.26.3-r9** (2026-12-31, at the owner's word: "publish r9 once CI is green")
+  holds items 84 to 89 (PR #59, asked for by the owner after their test of item 84,
+  and merged by them) and 90: DNS servers at home on Android 17 again; lookups back
+  within seconds after a dead spot; networks that swallow DNS noticed within some two
+  minutes; Recursive on networks without working IPv6; and HaGeZi's lists from his
+  mirrors. The owner had it as a test zip before, which calls itself r9 as well: only
+  the wording on Home differs (item 90).
 - **v1.26.3-r8**, released 2026-12-30, was the urgent release for item 81, asked
   for by the owner, as r7 crashes Android 17 whenever an app is removed. It also
   holds items 72 to 75 (PR #55) and 76 to 80 (PR #56). Nobody has said yet how
@@ -1087,10 +1153,11 @@ As it stood on 2026-12-31, before r9 was published.
   day. With the rule (2026-12-17): one radio wake-up in a couple of hours.
 - **Hot install** works on the owner's phone with r4 (2026-12-16): the
   update went in without a reboot and the supervisor is idle (item 50).
-- The latest published release is **v1.26.3-r8** (2026-12-30, the
-  `release` workflow, run 52727009211; checked afterwards: the zip holds
-  `module/` as on `main`, and the attestations of the zip and `update.json`
-  verify). Before that: **v1.26.3-r7** (2026-12-26, run 51924326776; pulled),
+- The latest published release is **v1.26.3-r9** (2026-12-31, the `release`
+  workflow, run 52980062189, from `ecdc182`; checked afterwards: the zip holds
+  `module/` as on `main`, `update.json` names it, and the attestations of both
+  verify). Before that: **v1.26.3-r8** (2026-12-30, run 52727009211),
+  **v1.26.3-r7** (2026-12-26, run 51924326776; pulled),
   **v1.26.3-r6** (2026-12-23, run 51264702982),
   **v1.26.3-r5**
   (2026-12-17, run 50048414080: the wake-ups from closed DNS-over-TLS

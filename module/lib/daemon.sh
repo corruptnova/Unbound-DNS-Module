@@ -767,10 +767,10 @@ health_forget() {
 # health_probe: health_ask, once Unbound has forgotten all that and dropped the
 # lookups it is working on: one from a dead spot can go on for minutes after it,
 # and new questions for that name wait for it. The apps ask again.
-health_probe() {
+health_probe() { health_drop; health_ask; }
+health_drop() {
     health_forget
     ubctl flush_requestlist >/dev/null 2>&1
-    health_ask
 }
 
 # health_ask_network: in $network_answers, 1 when one of the network's own DNS
@@ -927,6 +927,7 @@ _health_tick_up() {
     [ "$uptime" -ge "$health_next" ] || return 0
     health_next=$((uptime + ${UNBOUND_HEALTH:-60}))
     health_suspect || return 0
+    if hidename_suspect; then ub_counters && health_mark; return 0; fi
     _health_confirm; confirmed=$?
     stopping && return 0                # cut short: stopping
     # The questions asked here are lookups too, but no app's.
@@ -1471,8 +1472,8 @@ nap() {
 # something happens to one of so many of these ($watch_count):
 #   1. the module folder: a file is created ("n") or renamed into it ("y");
 #   2. ip_forward: Android writes it ("c") as a hotspot starts or ends;
-#   3. rt_tables: netd writes it ("w") as a network comes up or goes. Only
-#      where that matters (localnet.sh).
+#   3. rt_tables: netd writes it ("w") as a network comes up or goes (for
+#      localnet.sh, and networks remembered in hidename.sh).
 # One that cannot watch them all ends (_watch_check).
 # The masks start with a spare letter because toybox 0.8.9 skips the first
 # one after ":".
@@ -1573,7 +1574,7 @@ _supervisor_start() {
     problem_timed=""; problem_since=0; problem_posted=0; late_lists=""
     tab_checked=0; tab_failure_said=""          # see logintab_tick
     watch_restarted=0               # 1: look soon whether the new one stays
-    watch_count=2; [ "$localnet_limited" = 0 ] || [ ! -e "$RT_TABLES" ] || watch_count=3
+    watch_count=2; [ ! -e "$RT_TABLES" ] || watch_count=3
     watch_start
     uptime_now; next_maintenance="$uptime"
     # The next save of the cache, and how many answers the last one held.
@@ -1697,6 +1698,9 @@ _pass_unbound_down() {
 # and the settings say. Fails when the supervisor was stopped meanwhile: no
 # redirect for an Unbound about to go.
 _pass_unbound_up() {
+    # Its pid, by which ctl.sh knows that it runs: the file can have been removed, or
+    # be empty since /data was full.
+    [ -s "$RUN/unbound.pid" ] || echo "$child_pid" > "$RUN/unbound.pid"
     hidename_tick
     setting_var REDIRECT 1
     if [ "$setting_value" = 1 ]; then
@@ -1750,8 +1754,17 @@ _supervisor_sleep() {
     [ -f "$RUN/wake" ] && return 0
     pause="$poll_every"
     # A hotspot or a network just appeared: Android sets them up in steps.
-    if { [ "$redirect_applied" = 1 ] && [ "${hot_looks_left:-0}" -gt 0 ]; } || [ "$localnet_looks_left" -gt 0 ]; then
+    if { [ "$redirect_applied" = 1 ] && [ "${hot_looks_left:-0}" -gt 0 ]; } || [ "$localnet_looks_left" -gt 0 ] \
+            || [ "$hidename_looks_left" -gt 0 ]; then
         [ "$pause" -le 2 ] || pause=2
+    elif [ "$hidename_near" = 1 ] && [ "$uptime" -lt "$hidename_near_until" ]; then
+        [ "$pause" -le 10 ] || pause=10
+    fi
+    # The network is to be checked before that.
+    if [ "$hidename_check" != 0 ] && [ "$cannot_resolve" != 1 ]; then
+        uptime_now
+        [ $((hidename_check - uptime)) -ge "$pause" ] || pause=$((hidename_check - uptime))
+        [ "$pause" -ge 1 ] || pause=1
     fi
     if ! child_alive; then
         uptime_now

@@ -14,13 +14,15 @@
 # lookups without a reply, as it does with the real one (ub.health). With
 # $STUB_STATE/name-cut, the network cuts what names its server: an Unbound
 # asking its own servers answers only while it hides the name (ub.nosni, see
-# the fake unbound); with name-cut-main, the main one does not even then.
+# the fake unbound); with name-cut-main, the main one does not even then. With
+# name-needed it is the other way round: the servers (NextDNS, say) answer only
+# those who name them.
 # "prove" prints $STUB_STATE/prove.NAME (NAME, the
 # 5th word after "prove") if that file exists, else "3 0"; with
 # $STUB_STATE/prove-dies, Unbound exits meanwhile and there is no answer
 # (once). "local" prints the address in $STUB_STATE/home/HOST; without that
 # file, HOST is on the internet.
-echo "dropexec $*" >> "$STUB_STATE/calls.log"
+printf '%s\n' "dropexec $*" >> "$STUB_STATE/calls.log"
 mode="$1"; shift
 case "$mode" in
     run) shift 3; exec "$@" ;;
@@ -41,6 +43,7 @@ case "$mode" in
         if [ "$4" = 5336 ]; then
             tp="$(cat "$STUB_STATE/unbound-test.pid" 2>/dev/null)"
             [ ! -f "$STUB_STATE/name-cut" ] || { [ -f "$STUB_STATE/ub-test.nosni" ] && r=3 || r=none; }
+            [ ! -f "$STUB_STATE/name-needed" ] || [ ! -f "$STUB_STATE/ub-test.nosni" ] || r=none
             [ -n "$tp" ] && kill -0 "$tp" 2>/dev/null || r=none
         elif [ -n "${7:-}" ]; then
             r="$(cat "$STUB_STATE/probe-network" 2>/dev/null || echo 3)"
@@ -53,7 +56,8 @@ case "$mode" in
             case "$(cat "$STUB_STATE/ub.forward" 2>/dev/null)" in
                 "+i "*) r="$(cat "$STUB_STATE/probe-network" 2>/dev/null || echo 3)" ;;
                 *) [ ! -f "$STUB_STATE/name-cut" ] || { [ -f "$STUB_STATE/ub.nosni" ] \
-                        && [ ! -f "$STUB_STATE/name-cut-main" ] && r=3 || r=none; } ;;
+                        && [ ! -f "$STUB_STATE/name-cut-main" ] && r=3 || r=none; }
+                    [ ! -f "$STUB_STATE/name-needed" ] || [ ! -f "$STUB_STATE/ub.nosni" ] || r=none ;;
             esac
         fi
         if [ "$r" = none ]; then

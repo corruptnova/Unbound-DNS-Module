@@ -8,7 +8,8 @@ What happens when Unbound cannot resolve, and how the module tells why.
   `unbound.conf`
 - [Name servers' IPv6 addresses, where IPv6 does not work](#name-servers-ipv6-addresses-where-ipv6-does-not-work):
   two more
-- [Hide server name](#hide-server-name), and [hiding it by itself](#hiding-the-name-by-itself)
+- [Hide server name](#hide-server-name), [hiding it by itself](#hiding-the-name-by-itself), and
+  [networks remembered](#networks-remembered)
 - [Network page](#network-page), and the check behind it
 
 ## Health check and network DNS fallback
@@ -50,7 +51,8 @@ supervisor makes it again (`netdns_reloaded`, `netdns_reapply`).
 - `dumpsys` runs every 30 s while Unbound cannot resolve (and in a dead spot, held
   off, a question to the network's DNS servers with it), and, with local names on
   (the default), at every maintenance pass (5 min) and on each pass for 30 s after
-  each change of the phone's addresses.
+  each change of the phone's addresses. Every 30 s too while a
+  [remembered](#networks-remembered) Wi-Fi is connected but not in use.
 
 ## A network that swallows DNS, a slow one, and a dead spot
 
@@ -200,8 +202,8 @@ the module finds that out, and hides it on that network (`lib/hidename.sh`).
 
 It is a guess that is proven, not a setting. It ends on another network
 (`hidename_tick`, noticed as local names notice one), when Unbound cannot resolve
-with it either (`hidename_failed`), at a new supervisor, and when the user hides
-the name or chooses Recursive.
+with it either (`hidename_failed`), when a check reaches a server with its name, at a
+new supervisor, and when the user hides the name or chooses Recursive.
 
 **Where hiding does not help,** or nothing connects (`port`), the file holds `NET
 blocked`: the network blocks encrypted DNS. That is only said where something else
@@ -216,6 +218,53 @@ its own, so they cannot chase each other.
 Tests: `tests/test_ctl_hidename.sh`; `tests/test_unbound_live.sh` puts a real
 Unbound behind `tests/snicut.py`, which cuts TLS by the name; the emulator does it
 with `iptables -m string`.
+
+### Networks remembered
+
+Finding that out takes a minute or two, in which lookups fail. So a network where
+hiding the name helped is noted in `hidename.known`, and the next time the name is
+hidden there at once (`_hidename_recall`), by a reload that keeps the cache.
+
+- **Told apart by name** (`$net_name`, from the default network's line in `dumpsys
+  connectivity`), as Android numbers networks anew at each connection: a Wi-Fi's name
+  (`SSID: "..."`; on Android 8 `extra: "..."`), or mobile data's access point (`extra:
+  ...`). Ethernet, VPNs and a Wi-Fi whose name Android does not print are not
+  remembered.
+- **Noticed fast.** netd rewrites `rt_tables` as a network comes up. inotifyd watches
+  it, and `notify.sh` wakes the supervisor if any network is remembered (or a DNS server
+  may be [at home](home-network.md#local-networks-on-android-17)). It then looks every 2
+  seconds, five times, and on each pass for 30 s after the phone's addresses changed.
+- **A Wi-Fi that waits for a sign-in** is connected, but Android goes on using mobile
+  data. Nothing tells when that changes, so while a remembered Wi-Fi is among the other
+  networks (`$net_others`) it is looked at every 10 s for five minutes, then on each
+  pass. If lookups look like trouble before that, `hidename_suspect` looks at once.
+  Mobile data among them does not count: Android can keep it in the background all day.
+- **Otherwise it does not look.** Each look is a `dumpsys connectivity`, so on a
+  remembered network in use, or far from any, there is none between two changes but on
+  maintenance passes.
+- **Is it still so?** Ten seconds later the network is checked, once for each
+  connection, and not before a sign-in. The supervisor gets up for that, and the end of
+  the check wakes it. If a server is reached with its name, the name is sent again and the
+  network forgotten; not forgotten while a VPN is on, as the check may have gone through
+  that. The user's own "Check now" counts as well.
+- **Forgotten** also when hiding the name does not help there any more, and by the
+  button on "This network" (`ctl.sh network-forget`: the supervisor does it on its next
+  pass). At most 20 are kept, and none that was not met for a year.
+
+**Where the names are.** They tell where someone has been: only root can read the file,
+and they are in no log, no diagnostics (which say how many there are) and no backup.
+Keep it that way.
+
+**Limits**
+
+- Anyone can give a Wi-Fi the same name. What that brings about is a hidden name, as
+  any network can today by cutting connections; the certificate is still checked.
+- A Wi-Fi's name that itself contains ` SSID: "` is known by what follows it.
+- With Hide server name on, nothing is learned, as nothing fails.
+- Networks that block port 853 altogether are not remembered: to begin there with the
+  network's own DNS would give up encryption without having tried.
+
+Tests: `tests/test_ctl_known.sh`; the emulators leave such a Wi-Fi and come back.
 
 ## Network page
 

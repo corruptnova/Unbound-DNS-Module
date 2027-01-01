@@ -171,7 +171,9 @@
     }
     if (answer.name_hidden) {
       note('', 'This network blocks encrypted DNS by the server\'s name, so the name is hidden here and your lookups stay encrypted. Servers that need it, such as NextDNS and ControlD, don\'t answer until you are on another network.');
+      if (answer.remembered) note('', 'The module remembers that, and hides the name from the start when you are back here.');
     }
+    $('net-forget').hidden = !answer.remembered;
     if (answer.dot_blocked) {
       note('warn', `This network blocks encrypted DNS, and hiding the server's name did not help. ${{
         network: 'The network\'s own DNS answers for now: your blocklists still work, but the network can see your lookups.',
@@ -247,6 +249,8 @@
     await check().catch((error) => toast(error.message, true));
     await live.network.refresh();
   });
+  $('net-forget-btn').addEventListener('click', () => act(
+    () => ctl('network-forget'), 'Network forgotten. The server\'s name is sent again.'));
   $('net-fix-btn').addEventListener('click', () => act(async () => {
     await setNow('HIDE_SNI', 1);
     await check();

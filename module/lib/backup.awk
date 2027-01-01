@@ -12,6 +12,7 @@ BEGIN {
     # The most lines a section of choices may have keeps the checks that follow
     # quick, whatever the file. 0: any number.
     max["settings"] = 200; max["servers"] = 100; max["lists"] = 2000; max["apps"] = 5000
+    max["mirrors"] = 10000
     max["custom.conf"] = 100000; max["head"] = 100
     max["allow"] = max["block"] = max["local"] = 0
     kind = out = "head"         # the section's kind, and the file its lines go to

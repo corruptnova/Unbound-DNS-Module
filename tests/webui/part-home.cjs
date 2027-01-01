@@ -92,7 +92,20 @@ require('./harness.cjs')(async (t) => {
   await page.click('#net-check-btn');
   check('hidden here: explained', await t.has('#net-notes', 'so the name is hidden here') && await t.has('#net-verdict', 'the module hides the name here', 20000), await t.text('#net-notes'));
   check('hidden here: the fix not offered', await page.isHidden('#net-fix-btn'));
+  check('hidden here: no name to remember it by, so nothing to forget', await page.isHidden('#net-forget-btn'));
   await t.shot('network-name-hidden');
+  // Remembered by its name, which can be anything (hidename.known).
+  t.setState('wifi-name', 'Office <b>"Wi-Fi"</b>\n');
+  const known = path.join(t.data, 'hidename.known');
+  const now = Math.floor(Date.now() / 1000);
+  fs.writeFileSync(known, `${now}\twifi Office <b>"Wi-Fi"</b>\n${now}\twifi Library\n`);
+  check('remembered: said', await t.has('#net-notes', 'The module remembers that, and hides the name from the start when you are back here.', 15000), await t.text('#net-notes'));
+  check('remembered: can be forgotten', await page.isVisible('#net-forget-btn'));
+  await t.shot('network-remembered', '[aria-label="Connection"]');
+  await page.click('#net-forget-btn');
+  check('forgotten: the name is sent again', await t.until(() => document.getElementById('net-forget').hidden) && !fs.existsSync(path.join(t.data, 'run/hidename')), await t.text('#net-notes'));
+  check('forgotten: that one alone', fs.readFileSync(known, 'utf8') === `${now}\twifi Library\n`, fs.readFileSync(known, 'utf8'));
+  fs.rmSync(known); t.dropState('wifi-name');
   hidename('blocked');
   await t.tab('home'); await network();
   check('did not help: a warning', await t.has('#net-notes .warn', "hiding the server's name did not help"), await t.text('#net-notes'));

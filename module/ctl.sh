@@ -71,6 +71,8 @@ usage: ctl.sh <command> [args]
   list-add URL [NAME]        add an https blocklist URL
   list-remove ID             remove a blocklist
   list-enable ID 0|1         disable / enable a blocklist
+  list-mirror-add ID URL     another address of that list, for when its own fails
+  list-mirror-remove ID URL
   allow-add DOMAIN           never block DOMAIN (and its subdomains)
   allow-remove DOMAIN
   block-add DOMAIN           always block DOMAIN and its subdomains (*.DOMAIN works too)
@@ -212,10 +214,13 @@ lists_json() {
             printf '{"id":"%s","enabled":%s,"name":"%s","url":"%s",' \
                 "$(json_esc "$id")" "$(json_bool "$enabled")" "$(json_esc "$name")" "$(json_esc "$url")"
             # "from": the host of the mirror the copy in use came from, if one did.
-            printf '"updated":%s,"status":"%s","message":"%s","count":%s,"from":"%s"}' \
+            printf '"updated":%s,"status":"%s","message":"%s","count":%s,"from":"%s",' \
                 "$(json_num "$(meta_get "$id" updated)")" "$(json_esc "$(meta_get "$id" status)")" \
                 "$(json_esc "$(meta_get "$id" message)")" "$(json_num "$(meta_get "$id" count)")" \
                 "$(json_esc "$(meta_get "$id" from)")"
+            printf '"mirrors":'; list_mirrors "$id" | json_items
+            printf ',"built_in":'; builtin_mirrors "$url" | json_items
+            printf '}'
         done < "$SOURCES"
     fi
     printf '],"local":['
@@ -639,7 +644,7 @@ remove_and_rebuild() { source_remove "$1" && lists_rebuild; }
 # list_edit FILE LABEL add|remove DOMAIN, then rebuild (caller holds the
 # update lock). Used for the allowlist and the own blocklist.
 list_edit() {
-    line_edit "$1" "$3" "$4" || { echo "error: the phone's storage is full; nothing has changed" >&2; return 1; }
+    line_edit "$1" "$3" "$4" || { storage_full; return 1; }
     log "$2: $3 $4"
     # The DNS-over-HTTPS zones in options.conf follow both lists too
     # (doh_zones): written before the rebuild reloads Unbound.
@@ -981,8 +986,7 @@ cmd_list_add() {
     [ -n "$name" ] || name="$(printf '%s' "$1" | sed 's|^https://||; s|[/:].*||' | cut -c1-48)"
     valid_name "$name" || die "invalid name (letters, digits, spaces and ._()+- only)"
     source_exists "$(url_id "$1")" && die "that list is already added"
-    run_locked update 300 source_add "$1" "$name"
-    echo
+    run_locked update 300 source_add "$1" "$name" && echo
 }
 
 cmd_list_remove() {
@@ -996,12 +1000,31 @@ cmd_list_remove() {
 cmd_list_enable() {
     valid_id "$1" || die "invalid list id"
     case "$2" in 0|1) ;; *) die "usage: list-enable ID 0|1" ;; esac
-    run_locked update 300 source_enable "$1" "$2"
+    run_locked update 300 source_enable "$1" "$2" || return 1
     if [ "$2" = 1 ] && [ ! -f "$CACHE/$1.parsed" ]; then
         nohup sh "$MODDIR/ctl.sh" update-lists >/dev/null 2>&1 &
     else
         run_locked update 300 lists_rebuild
     fi
+}
+
+# cmd_list_mirror_add ID URL: another address of a list, asked when those before it
+# fail. A list that does fail now is fetched at once.
+cmd_list_mirror_add() {
+    valid_id "$1" || die "invalid list id"
+    source_exists "$1" || die "no such list"
+    valid_url "$2" || die "invalid URL (https only, no spaces or quotes)"
+    [ "$(url_id "$2")" != "$1" ] || die "that is the list's own address"
+    ! list_mirrors "$1" | grep -qxF -- "$2" || die "that mirror is already added"
+    [ "$(list_mirrors "$1" | grep -c .)" -lt "$MIRRORS_MAX" ] || die "that list has $MIRRORS_MAX mirrors already; remove one first"
+    run_locked update 300 mirror_add "$1" "$2" || return 1
+    [ "$(meta_get "$1" status)" != error ] || nohup sh "$MODDIR/ctl.sh" update-lists --force >/dev/null 2>&1 &
+}
+
+cmd_list_mirror_remove() {
+    valid_id "$1" || die "invalid list id"
+    list_mirrors "$1" | grep -qxF -- "$2" || die "no such mirror"
+    run_locked update 300 mirror_remove "$1" "$2"
 }
 
 # cmd_allow_edit add|remove DOMAIN, cmd_block_edit add|remove DOMAIN: the user's
@@ -1094,9 +1117,19 @@ cmd_log() {
 cmd_netcheck() {
     lock_wait netcheck 60 || die "a network check is still running"
     netcheck_run "$1"; unlock netcheck
-    # Unbound cannot resolve: the supervisor acts on it (hidename.sh).
-    [ -f "$RUN/health.error" ] && wake_daemon
+    # Where Unbound cannot resolve, or the server's name is hidden, the supervisor
+    # acts on it (hidename.sh).
+    if [ -f "$RUN/health.error" ] || hidename_is on; then wake_daemon; fi
     netcheck_json; echo
+}
+
+# cmd_network_forget: the network the phone is on is not remembered any more, and
+# the server's name sent on it again. The supervisor does it (hidename.sh).
+cmd_network_forget() {
+    daemon_running || die "the module is not running"
+    true > "$RUN/hidename.forget"
+    pass_wait 30 || true
+    [ ! -e "$RUN/hidename.forget" ] || echo "it will be forgotten in a moment"
 }
 
 # --- the commands ---------------------------------------------------------------
@@ -1119,6 +1152,8 @@ case "$cmd" in
     list-add) cmd_list_add "${1:-}" "${2:-}" ;;
     list-remove) cmd_list_remove "${1:-}" ;;
     list-enable) cmd_list_enable "${1:-}" "${2:-}" ;;
+    list-mirror-add) cmd_list_mirror_add "${1:-}" "${2:-}" ;;
+    list-mirror-remove) cmd_list_mirror_remove "${1:-}" "${2:-}" ;;
     allow-add|allow-remove) cmd_allow_edit "${cmd#allow-}" "${1:-}" ;;
     block-add|block-remove) cmd_block_edit "${cmd#block-}" "${1:-}" ;;
     apps) apps_json ;;
@@ -1133,6 +1168,7 @@ case "$cmd" in
         private_dns_restore ;;
     diag) cmd_diag ;;
     network) network_json ;;
+    network-forget) cmd_network_forget ;;
     netcheck) cmd_netcheck "${1:-}" ;;
     localnet-allow) localnet_allow ;;
     stats-reset) stats_reset && printf '{"ok":true}\n' ;;

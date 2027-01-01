@@ -111,8 +111,9 @@ All under `/data/adb/unbound`:
 
 | File | What |
 | --- | --- |
-| `settings.conf`, `custom.conf`, `forwarders.list`, `lists/` | what the user configured |
-| `unbound.conf`, `options.conf`, `runtime.conf`, `blocklist.conf` | generated |
+| `settings.conf`, `custom.conf`, `forwarders.list`, `lists/` | what the user configured (`lists/mirrors.list`: each list's mirrors) |
+| `unbound.conf`, `options.conf`, `runtime.conf`, `blocklist.conf` | generated (`blocklist.made`: what the last was made from) |
+| `hidename.known` | [networks remembered](networks.md#networks-remembered) for blocking encrypted DNS by the server's name; for root only |
 | `var/root.key` | the trust anchor, the only file the Unbound user writes |
 | `run/` | root only: pids, locks, flags, the control socket, the saved cache (below) |
 | `log/` | the module's and Unbound's logs, and `blocked`, the record of looked-up blocked names |
@@ -135,7 +136,7 @@ short-lived working files.
 | Saved cache | `cache.dump`: the first line is `# unbound VERSION saved EPOCH`; `cache.loaded`: the pid that loaded it, the only one that saves; `cache.max`: the most the cache may grow to |
 | Reading Unbound's log | `blocked.pos`, `unwanted.pos`: how far it was read for the blocked lookups and for signs of spoofing; `unwanted.last`: when there was one |
 | Health and fallback | `health.error`: what is wrong, as shown; `bypass`: the redirect is held off; `recheck`: look again at once; `netdns`: `PID ADDR...` while Unbound asks the network's DNS servers; `reloaded`: a reload dropped that; `test-unbound.pid`, `test-unbound.log` |
-| The network | `netcheck`: the last check, as `key=value` lines and one `server=` line per server; `netcheck.new`: one has just ended; `hidename`: `NET on` or `NET blocked`; `localnames`: what is forwarded to the network's DNS, or why nothing is; `localnames.want`: the setting as last applied; `localnames.reload`: all of it is to be made again |
+| The network | `netcheck`: the last check, as `key=value` lines and one `server=` line per server; `netcheck.new`: one has just ended; `hidename`: `NET on` or `NET blocked`; `hidename.look`: a network has just come up; `hidename.forget`: this one is not to be remembered; `localnames`: what is forwarded to the network's DNS, or why nothing is; `localnames.want`: the setting as last applied; `localnames.reload`: all of it is to be made again |
 | Firewall and routing | `redirect.v6`: how IPv6 DNS is handled (`blocked`, `unsupported`, ...); `redirect.asked`, `redirect.seen`: `ctl.sh` waits for a pass; `exempt.uids`: whom the rules let past; `nat64.iptables`, `dot.iptables` (and `.ip6tables`): how that rule went; `hotspot`: the interfaces that have rules; `apps.rules`, `login.rules`, `linklocal`: there may be rules of ours; `apps.changed`; `apps.kernel`, `apps.old`: whether this kernel can tell apps apart |
 | Android 17 | `localnet`: something is open; `localnet.servers`: which servers may be at home; `localnet.look`: the network has just changed; `localnet.download`: open for a list's download |
 | Certificates | `ca.pem`: the bundle; `ca.stamp`: what it was made from; `ca.info`: the counts shown; `ca.unmatched`: removed ones that are not in the system's store; `ca.started`: checksum of the one Unbound started with |

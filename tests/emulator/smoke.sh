@@ -658,6 +658,13 @@ ctl allow-add doubleclick.net >/dev/null
 wait_until 15 "allowlisted domain resolves again" resolves doubleclick.net
 wait_until 15 "unlisted domain still resolves" resolves www.wikipedia.org
 
+# Compressed, with Android's own zlib; and only what has changed.
+sh_dev "$MOD/bin/curl -V" | has '^Features:.* libz' && ok "curl can take compressed downloads" \
+    || bad "curl without zlib: $(sh_dev "$MOD/bin/curl -V 2>&1")"
+ctl update-lists --force >/dev/null 2>&1
+sh_dev "tail -n 3 /data/adb/unbound/log/module.log" | has 'StevenBlack/hosts/master/hosts has not changed' \
+    && ok "a second update fetches nothing that is the same" || bad "a second update: $(sh_dev "tail -n 5 /data/adb/unbound/log/module.log")"
+
 # HaGeZi's lists: from GitHub, or from the mirrors he names while GitHub does not
 # have them. Where none of them has it, that is not the module: a note.
 hagezi_id="$(ctl list-add https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/light.txt HaGeZi)"
@@ -672,7 +679,8 @@ ctl list-remove "$hagezi_id" >/dev/null
 say "a certificate authority turned off in Android settings"
 # The root of the chain raw.githubusercontent.com sends: its store file, as
 # Android keeps it when a user turns the certificate off (DER, in
-# /data/misc/user/<n>/cacerts-removed/). Downloads must then fail.
+# /data/misc/user/<n>/cacerts-removed/). Downloads must then fail: of a list that has
+# no mirror, as StevenBlack's then comes from another server.
 root_pem="$(mktemp)"
 echo | openssl s_client -connect raw.githubusercontent.com:443 -servername raw.githubusercontent.com -showcerts 2>/dev/null \
     | awk '/BEGIN CERTIFICATE/ { c = "" } { c = c $0 "\n" } /END CERTIFICATE/ { last = c } END { printf "%s", last }' > "$root_pem"
@@ -682,13 +690,18 @@ for d in /apex/com.android.conscrypt/cacerts /system/etc/security/cacerts; do
     if [ -n "$root_hash" ] && [ -n "$(sh_dev "ls $d/$root_hash.0 2>/dev/null")" ]; then store_file="$d/$root_hash.0"; break; fi
 done
 if [ -n "$store_file" ]; then
+    adaway_id="$(ctl list-add https://raw.githubusercontent.com/AdAway/adaway.github.io/master/hosts.txt AdAway)"
+    ctl update-lists >/dev/null 2>&1 && ok "a list without a mirror downloads" || bad "AdAway's list: $(ctl lists)"
     sh_dev "cat $store_file" | openssl x509 -outform DER > "$root_pem.der"
     sh_dev "mkdir -p /data/misc/user/0/cacerts-removed"
     adb push "$root_pem.der" "/data/misc/user/0/cacerts-removed/$root_hash.0" >/dev/null
     ctl update-lists --force >/dev/null 2>&1 && bad "list download still works with its root turned off" || ok "list download fails with its root turned off"
     ctl lists | has -i certificate && ok "the lists page names the certificate" || bad "no message about the certificate in: $(ctl lists)"
+    ctl lists | has '"status":"ok".*"from":"cdn.jsdelivr.net"' && ok "StevenBlack's list comes from its mirror meanwhile" \
+        || echo "note: StevenBlack's mirror does not have it now, or has the same root: $(ctl lists)"
     sh_dev "rm -f /data/misc/user/0/cacerts-removed/$root_hash.0"
     ctl update-lists --force >/dev/null 2>&1 && ok "list download works again once it is turned on" || bad "update-lists still fails after turning it on"
+    ctl list-remove "$adaway_id" >/dev/null
 else
     bad "the store file for the root ($root_hash) was not found on the device"
 fi
@@ -1276,10 +1289,13 @@ wait_until 30 "resolves recursively again" resolves www.kernel.org
 
 say "the server's name hidden by itself where the network cuts connections by it, and a warning where that does not help"
 # cut_name -I|-D: Unbound's connections to port 853 with Quad9's name in the
-# TLS hello are reset, as some firewalls do.
+# TLS hello are reset, as some firewalls do. On the Wi-Fi alone, if the phone is on
+# it: mobile data is another network, which Android goes on using until it has
+# checked the Wi-Fi, with lookups that Unbound answers.
+cut_on=""; ! android_wifi || cut_on="-o wlan0"
 cut_name() {
     for tables in iptables ip6tables; do
-        sh_dev "$tables -w $1 OUTPUT -m owner --uid-owner 3003 -p tcp --dport 853 -m string --string quad9.net --algo kmp \
+        sh_dev "$tables -w $1 OUTPUT $cut_on -m owner --uid-owner 3003 -p tcp --dport 853 -m string --string quad9.net --algo kmp \
             -j REJECT --reject-with tcp-reset 2>&1 && echo done"
     done
 }
@@ -1303,6 +1319,33 @@ notified_blocked() {
 # Android lets no script take a notification back, and the stage before cuts
 # all of port 853: long enough for the module to say so, sometimes.
 said_blocked() { sh_dev "grep -cE \"notify: This network blocks|hiding the server's name did not help\" /data/adb/unbound/log/module.log"; }
+# Networks remembered (hidename.known), and how often the name was hidden from
+# memory and because lookups had failed.
+known_networks() { sh_dev "cut -f2- /data/adb/unbound/hidename.known 2>/dev/null; true"; }
+remembered() { [ -n "$known" ] && known_networks | has -xF -- "$known"; }
+logged_times() { sh_dev "grep -c \"$1\" /data/adb/unbound/log/module.log"; }
+from_memory() { logged_times "before, so the name is hidden from the start"; }
+found_out() { logged_times "with the name hidden, Unbound resolves again"; }
+recalled() { [ "$(from_memory)" -gt "$recalled_before" ]; }
+no_longer() { [ "$(logged_times "no longer blocks encrypted DNS by the server's name")" -gt "$no_longer_before" ]; }
+checked_again() { [ "$(logged_times "network check: ")" -gt "$checks_before" ]; }
+# wifi_again WHAT [COMMAND]: the phone leaves the Wi-Fi and comes back: a new
+# connection, with an id of its own. Meanwhile it is on mobile data, if this emulator
+# has any, and COMMAND is run on it.
+wifi_again() {
+    local since
+    recalled_before="$(from_memory)"; found_before="$(found_out)"; checks_before="$(logged_times "network check: ")"
+    no_longer_before="$(logged_times "no longer blocks encrypted DNS by the server's name")"
+    sh_dev "svc wifi disable"
+    ! wait_quietly 30 android_mobile || wait_until 40 "$1: elsewhere the name is sent" network_has '"name_hidden":false'
+    [ -z "${2:-}" ] || sh_dev "$2"
+    sh_dev "svc wifi enable"
+    wait_quietly 90 android_wifi || { echo "note: $1: Wi-Fi did not come back"; net_diag; }
+    since=$SECONDS
+    wait_until 35 "$1: hidden from the start" recalled || { known_networks; net_diag; }
+    echo "     $((SECONDS - since)) s after Android used that Wi-Fi"
+    [ "$(found_out)" = "$found_before" ] && ok "$1: no lookup had to fail for it" || bad "$1: found out anew"
+}
 out="$(cut_name -I)"
 case "$out" in
     done*) ok "this kernel can cut connections by the server's name" ;;
@@ -1318,8 +1361,23 @@ wait_until 10 "cut by name: Unbound itself answers, nothing reported" nothing_re
 wait_until 10 "cut by name: module list says running" desc_has "[Running · Quad9"
 said1="$(said_blocked)"
 [ "${said1:-0}" -le "${said0:-0}" ] && ok "cut by name: no warning" || bad "cut by name: a warning, though hiding helped ($said0 -> $said1 in the log)"
+known="$(known_networks)"
+echo "     remembered: $known"
+if ! android_wifi; then
+    echo "note: not on Wi-Fi; skipped leaving a remembered network and coming back"
+elif [ "${known#wifi }" = "$known" ]; then
+    bad "cut by name: the Wi-Fi is not remembered"; net_diag
+else
+    ok "cut by name: the Wi-Fi is remembered by its name"
+    ctl diag | has -F "${known#wifi }" && bad "the diagnostics name the Wi-Fi" || ok "the diagnostics do not name it"
+    wifi_again "back on a Wi-Fi that cuts by name"
+    wait_until 30 "back on it: resolves over DNS-over-TLS" resolves www.debian.org
+    wait_until 60 "back on it: the network is checked" checked_again
+    sleep 3; network_has '"name_hidden":true' && ok "back on it: still so, still hidden" || bad "back on it: $(ctl network)"
+fi
 cut_dot -I
 wait_until $noticed "port 853 blocked too: said to block encrypted DNS" dot_blocked
+remembered && bad "port 853 blocked: still remembered" || ok "port 853 blocked: the network is forgotten"
 wait_until 10 "port 853 blocked: module list says so" desc_has "[⚠ Network DNS fallback · This network blocks encrypted DNS · "
 status_has "hiding the server's name did not help, so the network's DNS servers answer" && ok "port 853 blocked: status says why" \
     || bad "port 853 blocked: status: $(ctl status)"
@@ -1330,7 +1388,16 @@ cut_name -D >/dev/null
 ctl redirect on >/dev/null
 wait_until 60 "nothing cut: back to DNS-over-TLS" status_has '"network_dns":""'
 wait_until 10 "nothing cut: the name is sent again, nothing said" network_has '"name_hidden":false,"dot_blocked":false' || ctl network
-sh_dev "grep -E 'health:|network check:|notify:' /data/adb/unbound/log/module.log | tail -n 14" || true
+# A Wi-Fi that is remembered, but blocks nothing any more.
+if [ "${known#wifi }" != "$known" ] && android_wifi; then
+    wifi_again "back on a Wi-Fi that no longer cuts" \
+        "printf '%s\t%s\n' \"\$(date +%s)\" '$known' > /data/adb/unbound/hidename.known"
+    checked_since=$SECONDS
+    wait_until 60 "no longer cut: the name is sent again" no_longer
+    echo "     $((SECONDS - checked_since)) s later"
+    network_has '"name_hidden":false' && ! remembered && ok "no longer cut: forgotten" || bad "no longer cut: $(known_networks); $(ctl network)"
+fi
+sh_dev "grep -E 'health:|network check:|notify:' /data/adb/unbound/log/module.log | tail -n 24" || true
 out="$(ctl settings-apply RESOLVER=recursive)"
 echo "$out" | has '"applied":true' && ok "back to recursive" || bad "back to recursive: $out"
 wait_until 30 "resolves recursively again" resolves www.kernel.org

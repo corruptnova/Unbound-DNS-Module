@@ -504,7 +504,14 @@ for log_blocked in 1 0; do
     blocked_line v3.example v3.example transparent
     blocked_line localhost localhost static
     blocked_line v4.example v4.example inform
+    # Android's C library, in Unbound's folder without its time zone files: UTC
+    # needs none; the phone's own zone does.
+    for _zone in Etc/UTC posixrules America/New_York; do
+        echo "__bionic_open_tzdata: couldn't find any tzdata when looking for $_zone!" >> "$DATA/log/unbound.log"
+    done
     shown="$(ctl log unbound 200)"
+    assert_eq "log view: a time zone that is missing, but for UTC's (LOG_BLOCKED=$log_blocked)" \
+        "__bionic_open_tzdata: couldn't find any tzdata when looking for America/New_York!" "$(printf '%s\n' "$shown" | grep bionic)"
     assert_contains "blocked: log view keeps errors (LOG_BLOCKED=$log_blocked)" 'error: x' "$shown"
     assert_not_contains "blocked: log view without blocked lines (LOG_BLOCKED=$log_blocked)" 'always_' "$shown"
     assert_not_contains "blocked: log view without transparent lines (LOG_BLOCKED=$log_blocked)" ' transparent ' "$shown"

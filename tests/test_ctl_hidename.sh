@@ -10,35 +10,14 @@ ctl_fixture
 # from the check's end alone. $STUB_STATE/name-cut: Unbound and the test
 # Unbound resolve only without the name; tls/HOST: what the check sees.
 export UNBOUND_HEALTH=1 UNBOUND_HEALTH_RETRY=30
-OPTIONS="$DATA/options.conf"
-tls() { mkdir -p "$STUB_STATE/tls"; echo "$2" > "$STUB_STATE/tls/$1"; }
-hidden() { [ "$(cat "$DATA/run/hidename" 2>/dev/null)" = "${1:-100} on" ] && grep -q 'tls-use-sni: no' "$OPTIONS" && [ -f "$STUB_STATE/ub.nosni" ]; }
-sent() { [ ! -f "$DATA/run/hidename" ] && ! grep -q tls-use-sni "$OPTIONS" && [ ! -f "$STUB_STATE/ub.nosni" ]; }
-blocked() { [ "$(cat "$DATA/run/hidename" 2>/dev/null)" = "${1:-100} blocked" ] && ! grep -q tls-use-sni "$OPTIONS"; }
 posts() { grep -c '^cmd \[notification\] \[post\]' "$STUB_STATE/calls.log"; }
 last_post() { grep '^cmd \[notification\] \[post\]' "$STUB_STATE/calls.log" | tail -n 1; }
 # says WHAT TEXT: the status says TEXT, once the look that found it is over.
 says() { _expected_text="$2"; wait_for 20 said && pass || fail "$1: missing '$2' in: $(health_error)"; }
 said() { case "$(health_error)" in *"$_expected_text"*) ;; *) return 1 ;; esac; }
 health_error() { ctl status | sed -n 's/.*"health_error":"\([^"]*\)".*/\1/p'; }
-# by_name: a network that cuts connections by the server's name, on Quad9.
-by_name() { open_net; tls dns.quad9.net cut; : > "$STUB_STATE/name-cut"; }
 # no_way: one that lets encrypted DNS through neither with it nor without.
 no_way() { open_net; tls dns.quad9.net port; tls 9.9.9.9 port; tls cloudflare-dns.com port; echo none > "$STUB_STATE/probe"; }
-# open_net: one that blocks nothing, with DNS servers of its own.
-open_net() {
-    rm -rf "$STUB_STATE/tls"
-    rm -f "$STUB_STATE/name-cut" "$STUB_STATE/name-cut-main" "$STUB_STATE/http-date" "$STUB_STATE/caps" "$STUB_STATE/default-network"
-    echo 3 > "$STUB_STATE/probe"; echo 3 > "$STUB_STATE/probe-network"
-    printf ' /10.0.2.3,/10.0.2.4 ' > "$STUB_STATE/dns-servers"
-}
-# fails: what the supervisor looks for, failing lookups. Set once, so it has to
-# be done with the look before: that ends with a count of what failed so far.
-fails() { _hid="$(times_hidden)"; counts 10 10; }
-times_hidden() { grep -c 'with the name hidden, Unbound resolves again' "$DATA/log/module.log"; }
-# hides [NET]: hidden on that network since "fails", and done with it.
-hides() { wait_for 20 hidden "${1:-100}" && wait_for 10 done_hiding; }
-done_hiding() { [ "$(times_hidden)" -gt "$_hid" ]; }
 open_net
 ctl settings-apply RESOLVER=quad9 >/dev/null
 
