@@ -438,8 +438,8 @@ _network_all_good() {
     # Private DNS, turned on by hand (the module sets it to Off after each boot). With
     # a server's name Android asks no other, and the redirect refuses port 853 to all
     # but Unbound: lookups fail. On Automatic ("opportunistic") they fall back to
-    # Unbound. But Android reaches some servers over HTTP/3 (Google's and Cloudflare's,
-    # by their name or if the network hands out their address): then they go around it.
+    # Unbound. But where Android reaches the server over HTTP/3, they go around it: see
+    # "Private DNS" in docs/internals/redirect.md.
     case "$network_private_dns" in
         ''|off|null) ;;
         *)  network_level=warn; [ "$network_private_dns" != hostname ] || network_level=bad

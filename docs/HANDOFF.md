@@ -72,6 +72,10 @@ because of one network, so NextDNS never answers. With item 93 they can turn it 
 
 **Ideas, not started**
 
+- Private DNS turned on by hand while the module runs: on Android 17 lookups then go
+  around Unbound if the server offers DNS over HTTP/3 (97). The WebUI warns. The module
+  could also turn it off again, or have Unbound hide the name by which Android finds that
+  address (`_dns.SERVER`).
 - Look at Unbound's health on every pass (30 s), not on every other: a network that
   blocks DNS would be noticed in about half the time (89).
 - Larger: settings per network, the names looked up most, a view of the hotspot's

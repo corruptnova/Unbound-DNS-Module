@@ -42,18 +42,21 @@ The supervisor sets it to Off once after each boot, keeps the value it had
 removed. If it is turned on meanwhile it stays on, and the WebUI says to set it
 to Off (`_network_all_good` in `netcheck.sh`, `PRIVATE_DNS` in `home.js`).
 
-- **With a server's name** Android asks no other server. It is refused port 853,
-  so lookups fail, and Android reports a problem with the connection.
+- **With a server's name** Android asks no other server. It is refused port 853, so
+  lookups fail (Android 14 and 16), and Android reports a problem with the connection.
 - **On Automatic** Android tries port 853 of the network's own servers, is
   refused, and goes back to ordinary lookups, which Unbound gets.
 - **Around Unbound** they go where Android's resolver uses DNS over HTTP/3 (UDP
-  port 443), which it does for Google's servers and some of Cloudflare's. By
-  their names, `dns.google` and `cloudflare-dns.com`, which do not exist while
-  apps' own encrypted DNS is stopped; and on Automatic if the network hands out
-  one of their addresses, such as 8.8.8.8. It can also find other servers' by DDR
-  (RFC 9462), which Android 16 and 17 have, but off unless Google turns it on.
-  This is from Android's source (`PrivateDnsConfiguration.h` in DnsResolver,
-  `DdrTracker.java` in NetworkStack), not tried.
+  port 443):
+  - Android 17 asks for the server's address for that (DDR, RFC 9462: the name
+    `_dns.` and the server's). So there lookups go around Unbound with every
+    server that has one and whose name Unbound answers. Seen on the emulator with
+    `one.one.one.one`; `dumpsys dnsresolver` then lists `1.1.1.1:443`.
+  - Every version knows Google's addresses and some of Cloudflare's. Their names,
+    `dns.google` and `cloudflare-dns.com`, do not exist while apps' own encrypted
+    DNS is stopped. But on Automatic it is enough that the network hands out one of
+    these addresses, such as 8.8.8.8 (from Android's source,
+    `PrivateDnsConfiguration.h` in DnsResolver; not tried).
 
 Android's resolver looks into its own cache before any of that: a name looked up
 a moment ago resolves all the same.

@@ -1087,11 +1087,12 @@ and [older notes](#older-notes).
 97. **What the WebUI says about Private DNS** (2027-01-01; the owner had set it on the
     phone itself, and Android reported a problem with the connection). The module sets it
     to Off after each boot. If it is turned on after that, three places in the WebUI said
-    that DNS goes around Unbound. Mostly it does not: with a server's name Android asks
-    nobody else, and the redirect refuses port 853 to all but Unbound, so lookups fail. The
-    WebUI names both now, and says what to do. See "Private DNS" in
-    `docs/internals/redirect.md`. The emulators check it; the first try of that check
-    fooled itself on Android 17, as Android's resolver answers from its own cache first.
+    that DNS goes around Unbound. That depends: with a server's name Android asks nobody
+    else, and the redirect refuses port 853 to all but Unbound, so on Android 14 and 16
+    lookups fail. Android 17 goes around Unbound by DNS over HTTP/3, if the server has
+    that; the emulator showed it, after the texts had first said that lookups always
+    fail. The WebUI names both now, and says what to do. See "Private DNS" in
+    `docs/internals/redirect.md`.
 
 ## On the owner's phone, and the releases
 
