@@ -17,7 +17,7 @@ next item.
   Android 17 again, lookups back soon after a dead spot, networks that swallow DNS
   noticed, Recursive on networks without working IPv6, and HaGeZi's lists from his
   mirrors while GitHub does not have them.
-- **In PR #60, not released** (items 91 to 95, for r10): mirrors for any blocklist, set
+- **In PR #60, not released** (items 91 to 96, for r10): mirrors for any blocklist, set
   in the WebUI; updates that fetch only what has changed, compressed; networks that block
   encrypted DNS by the server's name remembered; blocklists no longer lost when the
   storage is full; and two needless lines out of the log view.

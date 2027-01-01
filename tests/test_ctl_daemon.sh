@@ -613,6 +613,14 @@ for how in gone empty; do
     kill "$_thief" 2>/dev/null; wait "$_thief" 2>/dev/null
     assert_eq "pid file $how during a start: one Unbound" 1 "$(unbounds)"
 done
+# Nor does it stay away when that happens once the supervisor has read it.
+pid_there() { [ "$(cat "$DATA/run/unbound.pid" 2>/dev/null)" = "$(cat "$STUB_STATE/unbound.pid")" ]; }
+for how in gone empty; do
+    _ub0="$(cat "$STUB_STATE/unbound.pid")"
+    if [ "$how" = gone ]; then rm -f "$DATA/run/unbound.pid"; else true > "$DATA/run/unbound.pid"; fi
+    wait_for 10 pid_there && pass || fail "pid file $how while Unbound runs: written again"
+    assert_eq "pid file $how while Unbound runs: that one goes on" "$_ub0" "$(cat "$STUB_STATE/unbound.pid")"
+done
 ctl stop >/dev/null
 
 # --- a wake just as the supervisor goes to sleep ------------------------------------------

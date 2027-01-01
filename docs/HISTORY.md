@@ -21,7 +21,7 @@ same titles in [internals/](internals/).
 | 66 to 71 | [v1.26.3-r7 (2026-12-26, pulled)](#v1263-r7-2026-12-26-pulled) | the WebUI with tabs, hotspot devices, Android 17, the server's name hidden by itself |
 | 72 to 83 | [v1.26.3-r8 (2026-12-30), and right after it](#v1263-r8-2026-12-30-and-right-after-it) | the fix for r7's crash, login pages, exceptions from rebind protection, readable code |
 | 84 to 90 | [v1.26.3-r9 (2026-12-31)](#v1263-r9-2026-12-31) | servers at home on Android 17 again, dead spots, networks that swallow DNS, Recursive without IPv6, HaGeZi's mirrors |
-| 91 to 95 | [For v1.26.3-r10 (PR #60, not released)](#for-v1263-r10-pr-60-not-released) | mirrors for any blocklist, updates of only what has changed, networks remembered |
+| 91 to 96 | [For v1.26.3-r10 (PR #60, not released)](#for-v1263-r10-pr-60-not-released) | mirrors for any blocklist, updates of only what has changed, networks remembered |
 
 After the items: [phones and releases](#on-the-owners-phone-and-the-releases),
 [what was looked at and left alone](#looked-at-and-left-alone),
@@ -1073,6 +1073,11 @@ and [older notes](#older-notes).
     and the command said it had worked. Every change of a list the user keeps goes
     through `put_file` now, which leaves the old file if the new one is not whole. The
     test tries each command with 4 to 400 KB of free space.
+
+96. **Unbound's pid file comes back** (2027-01-01; found through a test that failed now and
+    then). If `run/unbound.pid` was gone or empty once the supervisor had read it (the
+    storage was full as Unbound started, say), nothing wrote it again: `ctl.sh` and the
+    WebUI took Unbound for not running until its next start. Now each pass looks.
 
 ## On the owner's phone, and the releases
 

@@ -1698,6 +1698,9 @@ _pass_unbound_down() {
 # and the settings say. Fails when the supervisor was stopped meanwhile: no
 # redirect for an Unbound about to go.
 _pass_unbound_up() {
+    # Its pid, by which ctl.sh knows that it runs: the file can have been removed, or
+    # be empty since /data was full.
+    [ -s "$RUN/unbound.pid" ] || echo "$child_pid" > "$RUN/unbound.pid"
     hidename_tick
     setting_var REDIRECT 1
     if [ "$setting_value" = 1 ]; then
