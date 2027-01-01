@@ -17,17 +17,15 @@ next item.
   Android 17 again, lookups back soon after a dead spot, networks that swallow DNS
   noticed, Recursive on networks without working IPv6, and HaGeZi's lists from his
   mirrors while GitHub does not have them.
-- **In PR #60, not released** (items 91 to 96, for r10): mirrors for any blocklist, set
-  in the WebUI; updates that fetch only what has changed, compressed; networks that block
-  encrypted DNS by the server's name remembered; blocklists no longer lost when the
-  storage is full; and two needless lines out of the log view.
-  - `CHANGELOG.md` has it under "Unreleased", and `MODULE_REVISION` is still 9, on
-    purpose ([below](#how-to-work-here)). Once the owner has merged and says "publish
-    r10": raise it on the working branch, name that section `## v1.26.3-r10`, and when CI
-    is green there, move `main` up and start the release.
-  - The owner has a test zip (2026-12-31, `056e1eb`). It calls itself r9, so the manager
-    will offer them the real r10. On a remembered network it looks at the network far too
-    often, which the last commits fix.
+- **Ready: v1.26.3-r10** (items 91 to 97): mirrors for any blocklist, set in the WebUI;
+  updates that fetch only what has changed, compressed; networks that block encrypted DNS
+  by the server's name remembered; blocklists no longer lost when the storage is full.
+  PR #60 (merged 2027-01-01) has all but item 97, which came after it on the working
+  branch, where the version is raised, too. It waits for the owner's "publish r10"; until
+  then `main` stays at r9. Then `main` moves up to the last commit of that branch, and the
+  release is started.
+  - The owner has a test zip (`f204a3c`). It calls itself r9, so the manager will offer
+    them the real r10.
 - **r7 is pulled** (it crashed Android 17 whenever an app was removed, item 81): a
   pre-release with a warning and no zip. It may be deleted.
 - **Branches:** `main`, and the working branch
@@ -42,7 +40,8 @@ because of one network, so NextDNS never answers. With item 93 they can turn it 
 **Works there** (the numbers are items in `HISTORY.md`)
 
 - Hot install, with an idle supervisor after it (50).
-- Hotspot devices: IPv4 over UDP and TCP, IPv6 over UDP (67 to 69).
+- Hotspot devices: IPv4 over UDP and TCP, IPv6 over UDP (67 to 69), also after the
+  hotspot was off and on, and a PC's own encrypted DNS.
 - Removing an app while the hotspot's exception is there (84). r7 crashed there.
 - The server's name hidden by itself on a real network, and sent again elsewhere
   (70).
@@ -57,7 +56,7 @@ because of one network, so NextDNS never answers. With item 93 they can turn it 
 - Dead spots, networks that swallow DNS, and Recursive without IPv6 (85, 86, 89).
   Those were measured in network namespaces only.
 - The notification that a network blocks encrypted DNS (70).
-- The hotspot: a device with Private DNS, turning it off and on, a VPN on the phone.
+- The hotspot: a device with Private DNS (port 853), a VPN on the phone.
 - The tabs: Back in the root manager, the keyboard, the bar next to the gesture bar
   (66).
 - A router with an `fe80::` DNS server (65).
@@ -66,7 +65,7 @@ because of one network, so NextDNS never answers. With item 93 they can turn it 
 
 **For the owner to decide**
 
-- Merging PR #60, and "publish r10".
+- "Publish r10".
 - Whether to tell Unbound's authors what was found: a new question joins a connection
   that is still being set up (85), packets that cannot be sent are not held against
   an address, and 200 packets a lookup are too few where IPv6 gets nowhere (89).

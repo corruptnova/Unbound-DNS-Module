@@ -21,7 +21,7 @@ same titles in [internals/](internals/).
 | 66 to 71 | [v1.26.3-r7 (2026-12-26, pulled)](#v1263-r7-2026-12-26-pulled) | the WebUI with tabs, hotspot devices, Android 17, the server's name hidden by itself |
 | 72 to 83 | [v1.26.3-r8 (2026-12-30), and right after it](#v1263-r8-2026-12-30-and-right-after-it) | the fix for r7's crash, login pages, exceptions from rebind protection, readable code |
 | 84 to 90 | [v1.26.3-r9 (2026-12-31)](#v1263-r9-2026-12-31) | servers at home on Android 17 again, dead spots, networks that swallow DNS, Recursive without IPv6, HaGeZi's mirrors |
-| 91 to 96 | [For v1.26.3-r10 (PR #60, not released)](#for-v1263-r10-pr-60-not-released) | mirrors for any blocklist, updates of only what has changed, networks remembered |
+| 91 to 97 | [v1.26.3-r10 (merged 2027-01-01)](#v1263-r10-merged-2027-01-01) | mirrors for any blocklist, updates of only what has changed, networks remembered |
 
 After the items: [phones and releases](#on-the-owners-phone-and-the-releases),
 [what was looked at and left alone](#looked-at-and-left-alone),
@@ -1024,7 +1024,7 @@ and [older notes](#older-notes).
       switch to the network's servers was only being tried: it waits for that now
       (`ecdc182`, the last commit of r9).
 
-### For v1.26.3-r10 (PR #60, not released)
+### v1.26.3-r10 (merged 2027-01-01)
 
 91. **Mirrors for any blocklist** (2026-12-31; the owner's idea: "adding mirrors for the
     blocklists in the WebUI"). Up to five a list, asked in their order after the list's
@@ -1084,6 +1084,14 @@ and [older notes](#older-notes).
     storage was full as Unbound started, say), nothing wrote it again: `ctl.sh` and the
     WebUI took Unbound for not running until its next start. Now each pass looks.
 
+97. **What the WebUI says about Private DNS** (2027-01-01; the owner had set it on the
+    phone itself, and Android reported a problem with the connection). The module sets it
+    to Off after each boot. If it is turned on after that, three places in the WebUI said
+    that DNS goes around Unbound. In fact Android asks nobody but that server then, and
+    the redirect refuses port 853 to all but Unbound, so lookups fail; the WebUI says so
+    now. On "Automatic" Android goes back to ordinary lookups, which Unbound gets, so
+    there is nothing to say. The emulators check both.
+
 ## On the owner's phone, and the releases
 
 As it stood on 2026-12-31, after r9 was published.
@@ -1137,8 +1145,9 @@ As it stood on 2026-12-31, after r9 was published.
     bar next to the gesture bar.
   - The hotspot, on their Pixel 10: a PC that asks 8.8.8.8 or
     2001:4860:4860::8888 for a blocked name gets NXDOMAIN; with r6 it got the
-    real addresses. Not heard about: a device with Private DNS, the hotspot
-    off and on again, a VPN on the phone.
+    real addresses. On 2027-01-01 the same again, with the hotspot off and on
+    before, and the PC's own encrypted DNS works. Not heard about: a device with
+    Private DNS (port 853), a VPN on the phone.
 - **Tried on the owner's phone** (2026-12-23, PR #51's build, Pixel 10 with
   FinaSU): "It all works". They had been asked to try a hot install over
   their version, Chrome and Firefox with item 60, apps without blocking on

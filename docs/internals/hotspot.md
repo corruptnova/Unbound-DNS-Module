@@ -54,10 +54,12 @@ fast path) and `test_ctl_hotspot.sh` (the supervisor) test it.
 ## Not confirmed on a phone
 
 Lookups over IPv4 are confirmed on a real hotspot, over UDP and TCP, and over
-IPv6 with UDP (Pixel 10, Android 17, 2026-12-23 and 24). So the tethering rule's
-priority and the tc rule before Android's fast path (seen at priority 2) hold
-there. Known only from Android's sources:
+IPv6 with UDP (Pixel 10, Android 17, 2026-12-23 and 24), and so is a PC's own
+encrypted DNS (2027-01-01). So the tethering rule's priority and the tc rule
+before Android's fast path (seen at priority 2) hold there. Known only from
+Android's sources, or from tests:
 
+- A device's Private DNS (port 853; the test on a real kernel lets it through).
 - The priority on older versions, a VPN on the phone, and dnsmasq's uid 1052
   (Android 10 or 11 on; before, it may run as another user, and then its lookups
   go to 5335 like any app's: filtered, but known encrypted DNS servers don't
