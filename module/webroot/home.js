@@ -28,17 +28,20 @@
       : 'Unbound is running, but apps use the network\'s DNS. Turn it back on after signing in to Wi-Fi.'];
   }
 
-  // Private DNS with a server's name, turned on while the module runs: Android asks
-  // no other server then, and the module lets nothing but Unbound reach port 853. On
-  // Automatic it goes back to ordinary lookups, which are Unbound's: no matter.
-  const PRIVATE_DNS = 'Private DNS is on in Android\'s settings. The module blocks it, so apps can\'t look up any names. Set it to Off.';
+  // Private DNS, turned on while the module runs: see _network_all_good in
+  // netcheck.sh. privateDnsOn MODE: how bad that is; '' when it is off.
+  const PRIVATE_DNS = 'Private DNS is on in Android\'s settings. It doesn\'t work together with this module: lookups can fail, or go around Unbound. Set it to Off.';
+  function privateDnsOn(mode) {
+    if (!mode || mode === 'off' || mode === 'null') return '';
+    return mode === 'hostname' ? 'bad' : 'warn';
+  }
 
   // warnings: what the owner should know, each [level, text] and, where one
   // press does something about it, [label, action, what to say once done].
   function warnings(status) {
     const found = [];
     if (status.error && !status.running) found.push(['bad', `Unbound failed to start: ${status.error}`]);
-    if (status.redirect_active && status.private_dns === 'hostname') found.push(['bad', PRIVATE_DNS]);
+    if (status.redirect_active && privateDnsOn(status.private_dns)) found.push([privateDnsOn(status.private_dns), PRIVATE_DNS]);
     if (status.redirect_active && status.ipv6 === 'unsupported')
       found.push(['warn', 'This kernel cannot redirect IPv6 DNS, so IPv6 DNS servers are used directly.']);
     if (status.redirect_active && status.ipv6 === 'blocked')
@@ -167,7 +170,7 @@
       notes.append(el('p', { class: level ? `notice ${level}` : 'muted small' }, text));
     };
     if (network.captive) note('warn', 'This network wants you to sign in (a captive portal). DNS may fail until you do.');
-    if (answer.private_dns === 'hostname' && ['own', 'network'].includes(upstream.now)) note('bad', PRIVATE_DNS);
+    if (privateDnsOn(answer.private_dns) && ['own', 'network'].includes(upstream.now)) note(privateDnsOn(answer.private_dns), PRIVATE_DNS);
     if (answer.spoof_last && Date.now() / 1000 - answer.spoof_last < 86400) {
       note('warn', `At ${clockTime(answer.spoof_last)}, Unbound got a flood of forged replies, a sign that someone tried to poison its cache. It emptied the cache (and the saved copy) to be safe. If this keeps happening on one network, avoid it or use an encrypted resolver.`);
     }

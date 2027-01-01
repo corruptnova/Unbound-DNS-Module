@@ -428,11 +428,6 @@ _network_problem() {
     elif [ -f "$RUN/health.error" ]; then
         network_level=bad; network_message="lookups fail: Unbound cannot resolve here"
         [ "$network_name_state" = blocked ] && network_message="lookups fail: encrypted DNS blocked"
-    elif [ "$network_private_dns" = hostname ]; then
-        # A server of Android's own: it asks no other, and the redirect lets nothing
-        # but Unbound reach port 853. On "opportunistic" (Automatic) it goes back to
-        # ordinary lookups, which are Unbound's.
-        network_level=bad; network_message="Private DNS is on: lookups fail"
     else return 1
     fi
     return 0
@@ -440,6 +435,17 @@ _network_problem() {
 
 # _network_all_good: the same where DNS works, with what is still worth saying.
 _network_all_good() {
+    # Private DNS, turned on by hand (the module sets it to Off after each boot). With
+    # a server's name Android asks no other, and the redirect refuses port 853 to all
+    # but Unbound: lookups fail. On Automatic ("opportunistic") they fall back to
+    # Unbound. But Android reaches some servers over HTTP/3 (Google's and Cloudflare's,
+    # by their name or if the network hands out their address): then they go around it.
+    case "$network_private_dns" in
+        ''|off|null) ;;
+        *)  network_level=warn; [ "$network_private_dns" != hostname ] || network_level=bad
+            network_message="Private DNS is on: set it to Off"
+            return 0 ;;
+    esac
     if [ "$network_spoofed_at" -gt $(( $(now) - 86400 )) ]; then
         network_level=warn; network_message="possible cache poisoning attempt: cache emptied"
     elif [ "$network_name_state" = on ]; then

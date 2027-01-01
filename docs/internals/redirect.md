@@ -1,6 +1,6 @@
 # How the phone's DNS reaches Unbound
 
-- [Redirect](#redirect): the firewall rules
+- [Redirect](#redirect): the firewall rules, and [Private DNS](#private-dns)
 - [DNS servers with a link-local IPv6 address](#dns-servers-with-a-link-local-ipv6-address)
 - [Fail closed](#fail-closed): what happens while Unbound is down
 
@@ -34,6 +34,29 @@ exists only while Unbound answers.
   unlock, while the names in `/data/data` and `/data/user/N` are still
   encrypted. A maintenance pass rebuilds the rules when the exempt uids change
   (`exempt_changed`, against `run/exempt.uids`).
+
+### Private DNS
+
+The supervisor sets it to Off once after each boot, keeps the value it had
+(`PRIVATE_DNS_SAVED`), and puts that back when the module is disabled or
+removed. If it is turned on meanwhile it stays on, and the WebUI says to set it
+to Off (`_network_all_good` in `netcheck.sh`, `PRIVATE_DNS` in `home.js`).
+
+- **With a server's name** Android asks no other server. It is refused port 853,
+  so lookups fail, and Android reports a problem with the connection.
+- **On Automatic** Android tries port 853 of the network's own servers, is
+  refused, and goes back to ordinary lookups, which Unbound gets.
+- **Around Unbound** they go where Android's resolver uses DNS over HTTP/3 (UDP
+  port 443), which it does for Google's servers and some of Cloudflare's. By
+  their names, `dns.google` and `cloudflare-dns.com`, which do not exist while
+  apps' own encrypted DNS is stopped; and on Automatic if the network hands out
+  one of their addresses, such as 8.8.8.8. It can also find other servers' by DDR
+  (RFC 9462), which Android 16 and 17 have, but off unless Google turns it on.
+  This is from Android's source (`PrivateDnsConfiguration.h` in DnsResolver,
+  `DdrTracker.java` in NetworkStack), not tried.
+
+Android's resolver looks into its own cache before any of that: a name looked up
+a moment ago resolves all the same.
 
 ## DNS servers with a link-local IPv6 address
 

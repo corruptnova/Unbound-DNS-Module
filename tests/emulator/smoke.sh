@@ -1539,19 +1539,29 @@ ctl start >/dev/null
 wait_until 60 "running again after the hot install stage" redirect_active
 
 say "Private DNS turned on by hand while the module runs"
-# With a server's name Android asks no other, and the module lets nothing but Unbound
-# reach port 853. This name resolves (dns.google would not), so that rule is what counts.
+# With a server's name Android asks no other, and the module refuses port 853 to all
+# but Unbound. Android's resolver looks into its own cache before all that: so each
+# lookup is of another name.
 private_dns() { sh_dev "settings put global private_dns_specifier one.one.one.one; settings put global private_dns_mode $1"; }
-fails_thrice() { for n in 1 2 3; do ! resolves "$1" || return 1; done; }
+fresh="www.w3.org www.gnome.org www.kde.org www.perl.org www.php.net www.ruby-lang.org www.rust-lang.org www.haskell.org www.lua.org
+www.nginx.org www.sqlite.org www.gimp.org www.blender.org www.videolan.org www.libreoffice.org www.eff.org"
+looks_up() { local name; read -r name fresh <<<"$(echo $fresh)"; resolves "${name:-www.eff.org}"; }
+all_fail() { for n in 1 2 3; do ! looks_up || return 1; done; }
+dot_refused() { sh_dev "for t in iptables ip6tables; do \$t -w -L UNBOUND_DOT -v -n -x 2>/dev/null; done" | awk '/dpt:853/ { n += $1 } END { print n + 0 }'; }
+refused_more() { [ "$(dot_refused)" -gt "$refused_before" ]; }
+home_says() { ctl network | has 'Private DNS is on: set it to Off'; }
 on_wifi_before=0; ! android_wifi || on_wifi_before=1
+refused_before="$(dot_refused)"
 private_dns hostname
-wait_until 90 "a server's name: lookups fail" fails_thrice www.w3.org
-ctl network | has 'Private DNS is on: lookups fail' && ok "a server's name: Home says so" || bad "a server's name: $(ctl network)"
+wait_until 30 "a server's name: Android is refused port 853" refused_more
+wait_until 60 "a server's name: lookups fail" all_fail || sh_dev "settings get global private_dns_mode; dumpsys dnsresolver | grep -iE 'private|doh|valid' | head -n 30"
+home_says && ok "a server's name: Home says to set it to Off" || bad "a server's name: $(ctl network)"
 private_dns opportunistic
-wait_until 60 "Automatic: names resolve" resolves www.w3.org
-wait_until 20 "Automatic: and Unbound is asked (dns.google does not exist)" unresolvable dns.google
+wait_until 60 "Automatic: names resolve" looks_up
+wait_until 20 "Automatic: Unbound is asked (dns.google does not exist)" unresolvable dns.google
+home_says && ok "Automatic: Home says to set it to Off" || bad "Automatic: $(ctl network)"
 private_dns off
-wait_until 60 "off again: names resolve" resolves www.eff.org
+wait_until 60 "off again: names resolve" looks_up
 sh_dev "settings delete global private_dns_specifier" >/dev/null
 [ "$on_wifi_before" = 0 ] || wait_quietly 60 android_wifi || { echo "note: Android does not use the Wi-Fi again"; net_diag; }
 

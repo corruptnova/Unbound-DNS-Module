@@ -10,7 +10,7 @@ user; the how and why belong in the commit message.
 - New: a blocklist that has not changed is not downloaded again, and what is downloaded is compressed: about a third of the size. When no list has changed, Unbound is left alone, too.
 - New: the module remembers networks that block encrypted DNS by the server's name, and hides the name there from the start, without lookups failing for a minute or two first. It checks each time whether that is still needed, and "This network" has a button to forget one.
 - Fix: removing a blocklist while the phone's storage was full could lose all of your blocklists.
-- Fix: with Private DNS set in Android's settings, the WebUI said that DNS goes around Unbound. In fact the module blocks Private DNS, so lookups fail until you set it to Off. It says so now.
+- With Private DNS turned on in Android's settings, the WebUI now also says that lookups can fail, as the module blocks most of it. Set it to Off.
 - Unbound's log no longer shows two harmless lines about missing time zone data.
 
 ## v1.26.3-r9
