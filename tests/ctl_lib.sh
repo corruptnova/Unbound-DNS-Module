@@ -301,7 +301,7 @@ by_name() { open_net; tls dns.quad9.net cut; : > "$STUB_STATE/name-cut"; }
 open_net() {
     rm -rf "$STUB_STATE/tls"
     rm -f "$STUB_STATE/name-cut" "$STUB_STATE/name-cut-main" "$STUB_STATE/http-date" "$STUB_STATE/caps" "$STUB_STATE/default-network" \
-        "$STUB_STATE/wifi-name" "$STUB_STATE/other-wifi" "$STUB_STATE/apn" "$STUB_STATE/transport" "$STUB_STATE/vpn" "$STUB_STATE/name-needed"
+        "$STUB_STATE/wifi-name" "$STUB_STATE/other-wifi" "$STUB_STATE/other-apn" "$STUB_STATE/apn" "$STUB_STATE/transport" "$STUB_STATE/vpn" "$STUB_STATE/name-needed"
     echo 3 > "$STUB_STATE/probe"; echo 3 > "$STUB_STATE/probe-network"
     printf ' /10.0.2.3,/10.0.2.4 ' > "$STUB_STATE/dns-servers"
 }

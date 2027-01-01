@@ -24,6 +24,9 @@ dead_here() {
 }
 since() { log_mark="$(wc -l < "$DATA/log/module.log")"; mark="$(calls_mark)"; }
 checks() { calls_after "$mark" | grep -c '^curl --no-alpn'; }
+# looked: how often Android was asked about the network; went: how many passes there were.
+looked() { calls_after "$mark" | grep -c '^dumpsys connectivity'; }
+went() { calls_after "$mark" | grep -c '^iptables-save -t nat'; }
 
 open_net
 ctl settings-apply RESOLVER=quad9 >/dev/null
@@ -54,6 +57,7 @@ wait_for 10 eval '[ "$(checks)" -gt 0 ]' && pass || fail "then the network is ch
 wait_for 10 eval '[ ! -e "$DATA/run/netcheck.new" ]' || fail "the check is over"
 passes 3; hidden 102 && knows "wifi Work" && pass || fail "it still cuts by name: hidden and remembered"
 checked="$(checks)"; passes 4; assert_eq "one check for a connection" "$checked" "$(checks)"
+since; passes 5; assert_eq "in use, and hidden: it is not looked at on every pass" 0 "$(looked)"
 
 # --- it no longer blocks ----------------------------------------------------------------
 since; on 103 "Home"; open_here; wait_for 10 sent || fail "elsewhere again"
@@ -118,8 +122,20 @@ wait_for 6 hidden 221 && pass || fail "a new supervisor on such a network: hidde
 since; on 230 "Home"; open_here; wait_for 10 sent || fail "elsewhere, before the sign-in"
 echo "Work" > "$STUB_STATE/other-wifi"; addresses
 sleep 4; sent && pass || fail "connected, not in use yet: the name is sent"
+since; passes 5; [ "$(looked)" -ge 4 ] && pass || fail "connected, not in use yet: looked at on every pass: $(looked)"
 since; rm -f "$STUB_STATE/other-wifi"; echo "Work" > "$STUB_STATE/wifi-name"; echo 231 > "$STUB_STATE/default-network"; cut_here
 wait_for 12 hidden 231 && pass || fail "signed in: hidden soon after"
+# Mobile data that is remembered, in the background while the phone is on Wi-Fi (as
+# Android can keep it for a quick change): nothing to look at again and again. When
+# the Wi-Fi goes, the phone's addresses change.
+printf '%s\twifi Work\n%s\tmobile epc.example.com\n' "$now" "$now" > "$KNOWN"
+since; on 241 "Home"; open_here; echo epc.example.com > "$STUB_STATE/other-apn"
+wait_for 10 sent && passes 4 || fail "elsewhere, before the look at mobile data"
+since; passes 5; assert_eq "mobile data in the background: not looked at on every pass" 0 "$(looked)"
+since; rm -f "$STUB_STATE/wifi-name" "$STUB_STATE/other-apn"; echo CELLULAR > "$STUB_STATE/transport"
+echo epc.example.com > "$STUB_STATE/apn"; echo 242 > "$STUB_STATE/default-network"; addresses; cut_here
+wait_for 6 hidden 242 && pass || fail "the Wi-Fi goes, mobile data is in use: hidden from the start"
+rm -f "$STUB_STATE/transport" "$STUB_STATE/apn"
 # A sign-in page on the network in use: no check until then, as it would tell nothing.
 since; on 232 "Home"; open_here; wait_for 10 sent || fail "elsewhere, before the page"
 since; echo 'NOT_METERED&INTERNET&CAPTIVE_PORTAL' > "$STUB_STATE/caps"; on 233 "Work"; cut_here
@@ -216,4 +232,26 @@ echo "Work" > "$STUB_STATE/wifi-name"
 sh "$MOD/lib/notify.sh" w /data/misc/net/rt_tables; sleep 3
 echo 261 > "$STUB_STATE/default-network"; cut_here
 wait_for 8 hidden 261 && pass || fail "rt_tables: hidden within seconds"
+# Forgotten while some of these looks are still to come: with no network left to
+# look for, it sleeps as long as ever.
+open_here; ctl network-forget >/dev/null; [ ! -s "$KNOWN" ] || fail "rt_tables: forgotten"
+sleep 3; since; sleep 7
+[ "$(went)" -le 1 ] && pass || fail "rt_tables: forgotten: $(went) passes in 7 seconds, one a minute wanted"
+
+# --- how each Android prints the names ---------------------------------------------------------------
+# called LINE: what the default network on that line of "dumpsys connectivity" is called.
+called() { ( . "$MOD/lib/common.sh"; . "$MOD/lib/fallback.sh"; net_id=100; net_name=""; net_others=""; _net_read_names "nai $1"; printf '%s\n' "$net_name" ); }
+link='lp{{InterfaceName: wlan0 LinkAddresses: [ 10.0.2.16/24 ] DnsAddresses: [ /10.0.2.3 ] Domains: null}}'
+old() { printf '  NetworkAgentInfo{ ni{[type: %s, state: CONNECTED/CONNECTED, reason: connected, extra: %s, failover: false, available: true, roaming: false]}  network{100}  nethandle{429516308494}  %s  nc{[ Transports: %s]}  Score{60}' "$1" "$2" "$link" "$3"; }
+new() { printf '  NetworkAgentInfo{network{100}  handle{429516308494}  ni{%s CONNECTED extra: %s}  created=1s Score(60)  %s  nc{[ Transports: %s]}}' "$1" "$2" "$link" "$3"; }
+rest='Capabilities: NOT_METERED&INTERNET&VALIDATED LinkUpBandwidth>=1048576Kbps SignalStrength: -50'
+assert_eq "Android 8: a Wi-Fi" 'wifi My "own", Wi-Fi' "$(called "$(old 'WIFI[]' '"My "own", Wi-Fi"' "WIFI $rest")")"
+assert_eq "Android 9 and 10: a Wi-Fi" 'wifi My "own", Wi-Fi' "$(called "$(old 'WIFI[]' '"My "own", Wi-Fi"' "WIFI $rest SSID: \"My \"own\", Wi-Fi\"")")"
+assert_eq "Android 11: a Wi-Fi" 'wifi My "own", Wi-Fi' "$(called "$(new WIFI '"My "own", Wi-Fi"' "WIFI $rest SSID: \"My \"own\", Wi-Fi\"")")"
+assert_eq "Android 12 and later: a Wi-Fi" 'wifi My "own", Wi-Fi' \
+    "$(called "$(new WIFI '' "WIFI $rest TransportInfo: <SSID: \"My \"own\", Wi-Fi\", BSSID: 02:00:00:00:00:00, IsPrimary: 1> SSID: \"My \"own\", Wi-Fi\" UnderlyingNetworks: Null")")"
+assert_eq "a Wi-Fi whose name is not to be had" "" "$(called "$(old 'WIFI[]' '<unknown ssid>' "WIFI $rest SSID: <unknown ssid>")")"
+assert_eq "Android 8: mobile data" "mobile epc.example.com" "$(called "$(old 'MOBILE[LTE]' epc.example.com "CELLULAR $rest")")"
+assert_eq "Android 12 and later: mobile data" "mobile epc.example.com" "$(called "$(new 'MOBILE[LTE]' epc.example.com "CELLULAR $rest")")"
+assert_eq "mobile data without an access point" "" "$(called "$(old 'MOBILE[LTE]' '(none)' "CELLULAR $rest")")"
 done_testing

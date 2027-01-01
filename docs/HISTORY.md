@@ -1054,6 +1054,10 @@ and [older notes](#older-notes).
       lookup has to fail first. Connections must be cut on the Wi-Fi alone for that. In
       the first run they were cut on mobile data too, and as Android's own check of a
       Wi-Fi asks Unbound, it took Android over a minute to use the Wi-Fi again.
+    - Found in the review before the pull request: on a remembered network the module
+      looked at the network on every pass, and after the last one was forgotten it could
+      go on every 2 seconds. Tests count both now (`looked`, `went` in
+      `tests/test_ctl_known.sh`).
     - Found while testing: with a DNS server at home, watching `rt_tables` on every
       Android left a `run/localnet.look` behind that only Android 17 picks up, and woke
       the supervisor each time.

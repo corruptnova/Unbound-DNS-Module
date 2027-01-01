@@ -87,10 +87,10 @@ EOT
 }
 
 # _net_read_names NETWORKS: $net_name, $net_others and $net_has_vpn. A Wi-Fi's name
-# stands after its capabilities, as SSID: "NAME" with little behind it, up to
-# Android 11 also after "extra:", before its link; mobile data's access point only
-# there. A Wi-Fi can be given a name that reads as another's here: it could as well
-# have that name.
+# stands after its capabilities, as SSID: "NAME" with little behind it (Android 9 and
+# later), up to Android 11 also after "extra:", before its link; mobile data's access
+# point only there. A Wi-Fi can be given a name that reads as another's here: it
+# could as well have that name.
 _net_read_names() {
     local line id transports name
     while IFS= read -r line; do
@@ -103,7 +103,7 @@ _net_read_names() {
             *WIFI*)
                 case "$line" in
                     *' SSID: "'*'"'*) name="${line##*' SSID: "'}"; name="wifi ${name%'"'*}" ;;
-                    *' extra: "'*'" lp{'*|*' extra: "'*'"}'*' lp{'*) name="${line%%" lp{"*}"; name="${name#*' extra: "'}"; name="wifi ${name%'"'*}" ;;
+                    *' extra: "'*'"'*' lp{'*) name="${line%%" lp{"*}"; name="${name#*' extra: "'}"; name="wifi ${name%'"'*}" ;;
                 esac ;;
             *CELLULAR*)
                 name="${line%%" lp{"*}"

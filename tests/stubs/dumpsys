@@ -12,7 +12,8 @@
 # own line is left out (named as default, but not listed). $STUB_STATE/wifi-name: the
 # Wi-Fi's name as Android 12 and later list it, after its capabilities; .../apn: the
 # access point of mobile data; .../other-wifi: the name of another Wi-Fi, connected
-# but not the default network.
+# but not the default network; .../other-apn: mobile data's access point while it is not
+# the default network, but connected in the background.
 # The other networks list other transports and domains, which must not be read.
 echo "dumpsys $*" >> "$STUB_STATE/calls.log"
 [ "$1" = connectivity ] || exit 1
@@ -39,6 +40,6 @@ else
 fi
 # $STUB_STATE/vpn: a VPN is on, over the default network.
 [ -f "$STUB_STATE/vpn" ] && echo "  NetworkAgentInfo{network{$((net + 2))}  handle{4}  ni{VPN CONNECTED extra: }  lp{$(lp tun0 ' /192.0.2.99 ')}  nc{[ Transports: WIFI|VPN Capabilities: NOT_METERED ]}}"
-echo "  NetworkAgentInfo{network{$((net + 1))}  handle{3}  ni{MOBILE CONNECTED extra: }  lp{$(lp rmnet0 ' /192.0.2.99 ')}  nc{[ Transports: CELLULAR ]}}"
+echo "  NetworkAgentInfo{network{$((net + 1))}  handle{3}  ni{MOBILE CONNECTED extra: $(cat "$STUB_STATE/other-apn" 2>/dev/null)}  lp{$(lp rmnet0 ' /192.0.2.99 ')}  nc{[ Transports: CELLULAR ]}}"
 [ -f "$STUB_STATE/nat64" ] && echo "  Nat64Prefix: $(cat "$STUB_STATE/nat64")"
 exit 0

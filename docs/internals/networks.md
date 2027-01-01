@@ -227,16 +227,21 @@ hidden there at once (`_hidename_recall`), by a reload that keeps the cache.
 
 - **Told apart by name** (`$net_name`, from the default network's line in `dumpsys
   connectivity`), as Android numbers networks anew at each connection: a Wi-Fi's name
-  (`SSID: "..."`), or mobile data's access point (`extra: ...`). Ethernet, VPNs and a
-  Wi-Fi whose name Android does not print are not remembered.
+  (`SSID: "..."`; on Android 8 `extra: "..."`), or mobile data's access point (`extra:
+  ...`). Ethernet, VPNs and a Wi-Fi whose name Android does not print are not
+  remembered.
 - **Noticed fast.** netd rewrites `rt_tables` as a network comes up. inotifyd watches
   it, and `notify.sh` wakes the supervisor if any network is remembered (or a DNS server
   may be [at home](home-network.md#local-networks-on-android-17)). It then looks every 2
   seconds, five times, and on each pass for 30 s after the phone's addresses changed.
 - **A Wi-Fi that waits for a sign-in** is connected, but Android goes on using mobile
-  data. Nothing tells when that changes, so while a remembered one is among the other
+  data. Nothing tells when that changes, so while a remembered Wi-Fi is among the other
   networks (`$net_others`) it is looked at every 10 s for five minutes, then on each
   pass. If lookups look like trouble before that, `hidename_suspect` looks at once.
+  Mobile data among them does not count: Android can keep it in the background all day.
+- **Otherwise it does not look.** Each look is a `dumpsys connectivity`, so on a
+  remembered network in use, or far from any, there is none between two changes but on
+  maintenance passes.
 - **Is it still so?** Ten seconds later the network is checked, once for each
   connection, and not before a sign-in. If a server is reached with its name, the name
   is sent again and the network forgotten; not forgotten while a VPN is on, as the

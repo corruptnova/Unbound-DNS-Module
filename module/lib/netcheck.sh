@@ -353,7 +353,7 @@ network_json() {
     printf '"name_hidden":%s,"dot_blocked":%s,' "$([ "$network_name_state" = on ] && echo true || echo false)" \
         "$([ "$network_name_state" = blocked ] && echo true || echo false)"
     printf '"hide_sni":%s,"remembered":%s,"private_dns":"%s","local_names":"%s",' "$(json_bool "$(opt HIDE_SNI)")" \
-        "$([ "$network_name_state" = on ] && hidename_known && echo true || echo false)" \
+        "$([ "$network_name_state" = on ] && hidename_known "$net_name" && echo true || echo false)" \
         "$(json_esc "$network_private_dns")" "$(json_esc "$(localnames_info | sed 's/^local names: //')")"
     printf '"check_running":%s,"check":' "$(locked netcheck && echo true || echo false)"
     netcheck_json

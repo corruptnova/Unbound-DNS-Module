@@ -39,7 +39,7 @@ hide_sni() { [ "$(opt HIDE_SNI)" = 1 ] || hidename_is on; }
 #                         perhaps another network)
 #   $hidename_look_until  until when it is looked at on each pass (0: not)
 #   $hidename_looks_left  so many looks more, soon after each other
-#   $hidename_near        1: a network remembered is connected, but not in use (it
+#   $hidename_near        1: a Wi-Fi remembered is connected, but not in use (it
 #                         waits for a sign-in, say); $hidename_near_until: until
 #                         when that is looked at more often than each pass
 #   $hidename_recalled    the network (its id) on which the name was hidden from
@@ -171,14 +171,10 @@ hidename_clear() {
 # Hidden by the setting now, or Recursive: options.conf is written already.
 hidename_tick() {
     hidename_read
-    if [ "$hidename_state" != on ] && [ ! -s "$HIDENAME_KNOWN" ]; then
-        rm -f "$RUN/hidename.look" "$RUN/hidename.forget"
-        return 0
-    fi
+    if [ "$hidename_state" != on ] && [ ! -s "$HIDENAME_KNOWN" ]; then _hidename_idle; return 0; fi
     if ! _hidename_by_itself; then
         [ "$hidename_state" != on ] || rm -f "$HIDENAME"
-        rm -f "$RUN/hidename.look" "$RUN/hidename.forget"
-        hidename_looks_left=0; hidename_near=0; hidename_check=0; hidename_recalled=""
+        _hidename_idle; hidename_check=0; hidename_recalled=""
         return 0
     fi
     if [ -e "$RUN/hidename.forget" ]; then _hidename_forget_this; return 0; fi
@@ -187,11 +183,20 @@ hidename_tick() {
     netdns_read
     [ -n "$net_id" ] || return 0        # between two networks nothing is known
     _hidename_look_near
-    if hidename_known && [ "$net_id" != "$hidename_recalled" ]; then _hidename_recall; return 0; fi
+    if hidename_known "$net_name" && [ "$net_id" != "$hidename_recalled" ]; then _hidename_recall; return 0; fi
     [ "$hidename_state" = on ] && [ "$net_id" != "$hidename_net" ] || return 0
     hidename_apply ""
     if [ $? = 3 ]; then hidename_look_until=$((uptime + poll_every)); return 0; fi
     log "health: another network; the server's name is sent again"
+}
+
+# _hidename_idle: there is no network to look for, so nothing keeps the supervisor
+# from sleeping as long as it can (_supervisor_sleep). Builtins only, but for what
+# was asked for meanwhile.
+_hidename_idle() {
+    hidename_looks_left=0; hidename_near=0
+    [ ! -e "$RUN/hidename.look" ] || rm -f "$RUN/hidename.look"
+    [ ! -e "$RUN/hidename.forget" ] || rm -f "$RUN/hidename.forget"
 }
 
 # _hidename_by_itself: whether the name is hidden is for the module to find out:
@@ -204,7 +209,7 @@ _hidename_by_itself() {
 # _hidename_look_due: is it time to look which network this is? When the phone's
 # addresses changed, on each pass until one would have come by itself (Android
 # makes a network the default one once it has checked it); a few times soon after
-# each other when a network has just come up; while one that is remembered is
+# each other when a network has just come up; while a Wi-Fi that is remembered is
 # connected but not in use; and on maintenance passes.
 _hidename_look_due() {
     if [ -e "$RUN/hidename.look" ]; then rm -f "$RUN/hidename.look"; hidename_looks_left=5; fi
@@ -227,13 +232,13 @@ _hidename_look_due() {
 # See docs/superpowers/specs/2026-12-31-remember-networks-design.md.
 HIDENAME_KNOWN="$DATA/hidename.known"
 
-# hidename_known [NAME]: that network, or the one just read, is remembered.
+# hidename_known NAME: the network of that name is remembered. One without a name
+# is not.
 hidename_known() {
-    local wanted _time name
-    wanted="${1:-$net_name}"
-    [ -n "$wanted" ] && [ -s "$HIDENAME_KNOWN" ] || return 1
+    local _time name
+    [ -n "$1" ] && [ -s "$HIDENAME_KNOWN" ] || return 1
     while IFS="$TAB" read -r _time name; do
-        [ "$name" != "$wanted" ] || return 0
+        [ "$name" != "$1" ] || return 0
     done < "$HIDENAME_KNOWN"
     return 1
 }
@@ -278,19 +283,23 @@ hidename_suspect() {
     hidename_read
     [ "$hidename_state" != on ] || return 1
     netdns_read
-    hidename_known && [ "$net_id" != "$hidename_recalled" ] || return 1
+    hidename_known "$net_name" && [ "$net_id" != "$hidename_recalled" ] || return 1
     _hidename_recall
     hidename_is on
 }
 
-# _hidename_look_near: a network that is remembered is connected, but not the one in
-# use: Android waits until it was signed in to, or checked. Which one it uses can
+# _hidename_look_near: a Wi-Fi that is remembered is connected, but not the network
+# in use: Android waits until it was signed in to, or checked. Which one it uses can
 # then change with nothing else, so it is looked at on every pass, and for the
-# first minutes more often (_supervisor_sleep).
+# first minutes more often (_supervisor_sleep). Not for mobile data, which Android
+# may keep in the background all the time: when that is used, the Wi-Fi's addresses
+# are gone.
 _hidename_look_near() {
     local name near
     near=0
-    while IFS= read -r name; do hidename_known "$name" && near=1; done <<EOF
+    while IFS= read -r name; do
+        case "$name" in "wifi "*) ! hidename_known "$name" || near=1 ;; esac
+    done <<EOF
 $net_others
 EOF
     [ "$near" = "$hidename_near" ] || hidename_near_until=$((uptime + 300))
@@ -326,7 +335,7 @@ _hidename_check_again() {
 # _hidename_blocks_no_more: a server was reached with its name, so the network just
 # read is forgotten. Not while a VPN is on: the check may have gone through that.
 _hidename_blocks_no_more() {
-    [ "$net_has_vpn" = 1 ] || ! hidename_known || hidename_forget
+    [ "$net_has_vpn" = 1 ] || ! hidename_known "$net_name" || hidename_forget
 }
 
 # _hidename_forget_this: asked for on the "This network" page (cmd_network_forget).
