@@ -243,9 +243,10 @@ hidden there at once (`_hidename_recall`), by a reload that keeps the cache.
   remembered network in use, or far from any, there is none between two changes but on
   maintenance passes.
 - **Is it still so?** Ten seconds later the network is checked, once for each
-  connection, and not before a sign-in. If a server is reached with its name, the name
-  is sent again and the network forgotten; not forgotten while a VPN is on, as the
-  check may have gone through that. The user's own "Check now" counts as well.
+  connection, and not before a sign-in. The supervisor gets up for that, and the end of
+  the check wakes it. If a server is reached with its name, the name is sent again and the
+  network forgotten; not forgotten while a VPN is on, as the check may have gone through
+  that. The user's own "Check now" counts as well.
 - **Forgotten** also when hiding the name does not help there any more, and by the
   button on "This network" (`ctl.sh network-forget`: the supervisor does it on its next
   pass). At most 20 are kept, and none that was not met for a year.

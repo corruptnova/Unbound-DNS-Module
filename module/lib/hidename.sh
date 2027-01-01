@@ -35,8 +35,9 @@ hide_sni() { [ "$(opt HIDE_SNI)" = 1 ] || hidename_is on; }
 # hidename_start: a new supervisor (a reboot, an update) knows nothing about
 # the network it is on: the name is sent, unless the setting hides it, or until the
 # network turns out to be one remembered. These last from pass to pass:
-#   $hidename_key         the addresses the phone had at the last look (others:
-#                         perhaps another network)
+#   $hidename_key         the addresses the phone had just before the last look
+#                         (others: perhaps another network). Set there alone: it may
+#                         move on at any moment
 #   $hidename_look_until  until when it is looked at on each pass (0: not)
 #   $hidename_looks_left  so many looks more, soon after each other
 #   $hidename_near        1: a Wi-Fi remembered is connected, but not in use (it
@@ -44,7 +45,8 @@ hide_sni() { [ "$(opt HIDE_SNI)" = 1 ] || hidename_is on; }
 #                         when that is looked at more often than each pass
 #   $hidename_recalled    the network (its id) on which the name was hidden from
 #                         memory, or found out: once for each connection
-#   $hidename_check       when the network is to be checked after that (0: not)
+#   $hidename_check       when the network is to be checked after that (0: not); the
+#                         supervisor is up by then (_supervisor_sleep)
 hidename_start() {
     rm -f "$HIDENAME" "$RUN/netcheck.new" "$RUN/hidename.look" "$RUN/hidename.forget"
     hidename_key=""; hidename_look_until=0; hidename_looks_left=0
@@ -64,7 +66,6 @@ hidename_apply() {
     fresh=""
     if [ -n "$1" ]; then
         echo "$1 on" > "$HIDENAME.tmp" && mv -f "$HIDENAME.tmp" "$HIDENAME"
-        net_key; hidename_key="$address_key"; hidename_look_until=0
         [ ! -f "$RUN/netdns" ] || fresh=fresh
         rm -f "$RUN/netdns"
     else
@@ -174,7 +175,7 @@ hidename_tick() {
     if [ "$hidename_state" != on ] && [ ! -s "$HIDENAME_KNOWN" ]; then _hidename_idle; return 0; fi
     if ! _hidename_by_itself; then
         [ "$hidename_state" != on ] || rm -f "$HIDENAME"
-        _hidename_idle; hidename_check=0; hidename_recalled=""
+        _hidename_idle; hidename_recalled=""
         return 0
     fi
     if [ -e "$RUN/hidename.forget" ]; then _hidename_forget_this; return 0; fi
@@ -194,7 +195,7 @@ hidename_tick() {
 # from sleeping as long as it can (_supervisor_sleep). Builtins only, but for what
 # was asked for meanwhile.
 _hidename_idle() {
-    hidename_looks_left=0; hidename_near=0
+    hidename_looks_left=0; hidename_near=0; hidename_check=0
     [ ! -e "$RUN/hidename.look" ] || rm -f "$RUN/hidename.look"
     [ ! -e "$RUN/hidename.forget" ] || rm -f "$RUN/hidename.forget"
 }
@@ -309,9 +310,11 @@ EOF
 # _hidename_check_again: does the network still block by the name? It is checked once
 # after the name was hidden from memory, though not while it waits for a sign-in.
 # Where a check, the user's own too, reached a server with its name, the name is
-# sent again. While Unbound cannot resolve, hidename_act acts on checks.
+# sent again. Its end wakes the supervisor (cmd_netcheck). While Unbound cannot
+# resolve, hidename_act acts on checks.
 _hidename_check_again() {
-    [ "$hidename_state" = on ] && [ "$cannot_resolve" != 1 ] || return 0
+    if [ "$hidename_state" != on ]; then hidename_check=0; return 0; fi
+    [ "$cannot_resolve" != 1 ] || return 0
     if [ -e "$RUN/netcheck.new" ]; then
         rm -f "$RUN/netcheck.new"
         netcheck_load; netdns_read

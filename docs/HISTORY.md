@@ -1057,7 +1057,12 @@ and [older notes](#older-notes).
     - Found in the review before the pull request: on a remembered network the module
       looked at the network on every pass, and after the last one was forgotten it could
       go on every 2 seconds. Tests count both now (`looked`, `went` in
-      `tests/test_ctl_known.sh`).
+      `tests/test_ctl_known.sh`). With that gone the emulators showed that the check
+      after the return had only come so promptly because of it: now the supervisor gets
+      up when it is due, and its end wakes it.
+    - And an old gap (since r7): when it hid the name, the module took the phone's
+      addresses at that moment for the ones it had looked at. If the phone had just moved
+      on, the name stayed hidden there for up to five minutes.
     - Found while testing: with a DNS server at home, watching `rt_tables` on every
       Android left a `run/localnet.look` behind that only Android 17 picks up, and woke
       the supervisor each time.

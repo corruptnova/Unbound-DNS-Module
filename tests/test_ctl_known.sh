@@ -116,6 +116,19 @@ assert_eq "without a reload in between" 0 "$(reloads_since "$mark")"
 ctl stop >/dev/null; health_daemon
 wait_for 6 hidden 221 && pass || fail "a new supervisor on such a network: hidden from the start"
 
+# --- the phone moves on just as the name is being hidden -----------------------------------------
+# The look said "Library"; by the time Unbound has loaded that, it is at home. From
+# its addresses alone that is not seen again, if they are taken for the ones looked at.
+since; on 222 "Home"; open_here; wait_for 10 sent && passes 4 || fail "elsewhere, before moving on"
+cat > "$STUB_STATE/after-223" <<X
+echo Home > "$STUB_STATE/wifi-name"; echo 224 > "$STUB_STATE/default-network"
+printf 'fe80000000000000021122fffe334999 0c 40 20 80    wlan0\n' >> "$TMP/if_inet6"
+X
+since; on 223 "Library"
+wait_for 10 new_log_has "so the name is hidden from the start" || fail "moving on: hidden on the network that was looked at"
+wait_for 10 sent && pass || fail "moving on: the name is sent where the phone is now: $(cat "$DATA/run/hidename")"
+on 225 "Library"; cut_here; wait_for 6 hidden 225 || fail "back, after moving on"
+
 # --- in use only once it is signed in to -----------------------------------------------------
 # Android stays on mobile data until then, and nothing changes but which network is
 # the default one.
@@ -227,7 +240,7 @@ sh "$MOD/lib/notify.sh" w /data/misc/net/rt_tables
 # A supervisor that sleeps for a minute is woken, and looks a few times more, as
 # Android makes the network the default one a moment later.
 printf '%s\twifi Work\n' "$now" > "$KNOWN"; open_net; on 260 "Home"
-UNBOUND_POLL=60; health_daemon; passes 2; UNBOUND_POLL=1
+UNBOUND_POLL=60 UNBOUND_HIDENAME_CHECK=14; health_daemon; passes 2; UNBOUND_POLL=1 UNBOUND_HIDENAME_CHECK=1
 echo "Work" > "$STUB_STATE/wifi-name"
 sh "$MOD/lib/notify.sh" w /data/misc/net/rt_tables; sleep 3
 echo 261 > "$STUB_STATE/default-network"; cut_here
@@ -237,6 +250,23 @@ wait_for 8 hidden 261 && pass || fail "rt_tables: hidden within seconds"
 open_here; ctl network-forget >/dev/null; [ ! -s "$KNOWN" ] || fail "rt_tables: forgotten"
 sleep 3; since; sleep 7
 [ "$(went)" -le 1 ] && pass || fail "rt_tables: forgotten: $(went) passes in 7 seconds, one a minute wanted"
+# The check is due 14 seconds after the name was hidden, once those looks are over.
+# It is made then, not with the next pass, and what it found acted on at once.
+printf '%s\twifi Work\n' "$now" > "$KNOWN"; echo 262 > "$STUB_STATE/default-network"
+sh "$MOD/lib/notify.sh" w /data/misc/net/rt_tables
+wait_for 8 hidden 262 || fail "the check on time: hidden first"
+since; wait_for 24 sent && pass || fail "the check on time: a server gets through with its name: it is sent again within seconds"
+sleep 3; since; sleep 7
+[ "$(went)" -le 1 ] && pass || fail "the check on time: then it sleeps again: $(went) passes in 7 seconds"
+# Left before the check: nothing is due any more.
+printf '%s\twifi Work\n' "$now" > "$KNOWN"; echo 263 > "$STUB_STATE/default-network"
+sh "$MOD/lib/notify.sh" w /data/misc/net/rt_tables
+wait_for 8 hidden 263 || fail "left before the check: hidden first"
+echo "Home" > "$STUB_STATE/wifi-name"; echo 264 > "$STUB_STATE/default-network"
+wait_for 8 sent || fail "left before the check: sent again"
+sleep 14; since; sleep 7
+[ "$(went)" -le 1 ] && pass || fail "left before the check: $(went) passes in 7 seconds"
+assert_eq "left before the check: none is made" 0 "$(checks)"
 
 # --- how each Android prints the names ---------------------------------------------------------------
 # called LINE: what the default network on that line of "dumpsys connectivity" is called.

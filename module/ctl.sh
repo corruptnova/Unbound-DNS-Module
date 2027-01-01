@@ -1117,8 +1117,9 @@ cmd_log() {
 cmd_netcheck() {
     lock_wait netcheck 60 || die "a network check is still running"
     netcheck_run "$1"; unlock netcheck
-    # Unbound cannot resolve: the supervisor acts on it (hidename.sh).
-    [ -f "$RUN/health.error" ] && wake_daemon
+    # Where Unbound cannot resolve, or the server's name is hidden, the supervisor
+    # acts on it (hidename.sh).
+    if [ -f "$RUN/health.error" ] || hidename_is on; then wake_daemon; fi
     netcheck_json; echo
 }
 

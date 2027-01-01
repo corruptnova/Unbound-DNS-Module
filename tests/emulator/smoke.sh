@@ -1392,7 +1392,9 @@ wait_until 10 "nothing cut: the name is sent again, nothing said" network_has '"
 if [ "${known#wifi }" != "$known" ] && android_wifi; then
     wifi_again "back on a Wi-Fi that no longer cuts" \
         "printf '%s\t%s\n' \"\$(date +%s)\" '$known' > /data/adb/unbound/hidename.known"
+    checked_since=$SECONDS
     wait_until 60 "no longer cut: the name is sent again" no_longer
+    echo "     $((SECONDS - checked_since)) s later"
     network_has '"name_hidden":false' && ! remembered && ok "no longer cut: forgotten" || bad "no longer cut: $(known_networks); $(ctl network)"
 fi
 sh_dev "grep -E 'health:|network check:|notify:' /data/adb/unbound/log/module.log | tail -n 24" || true

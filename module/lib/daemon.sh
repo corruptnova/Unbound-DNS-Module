@@ -1760,6 +1760,12 @@ _supervisor_sleep() {
     elif [ "$hidename_near" = 1 ] && [ "$uptime" -lt "$hidename_near_until" ]; then
         [ "$pause" -le 10 ] || pause=10
     fi
+    # The network is to be checked before that.
+    if [ "$hidename_check" != 0 ] && [ "$cannot_resolve" != 1 ]; then
+        uptime_now
+        [ $((hidename_check - uptime)) -ge "$pause" ] || pause=$((hidename_check - uptime))
+        [ "$pause" -ge 1 ] || pause=1
+    fi
     if ! child_alive; then
         uptime_now
         pause=$((next_start - uptime))
