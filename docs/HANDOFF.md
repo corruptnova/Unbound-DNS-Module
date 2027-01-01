@@ -1,6 +1,6 @@
 # Handoff: where the work stands, and what is left
 
-For whoever works on this repository next. Updated 2026-12-31.
+For whoever works on this repository next. Updated 2027-01-01.
 
 | To find out | Read |
 | --- | --- |
@@ -17,14 +17,17 @@ next item.
   Android 17 again, lookups back soon after a dead spot, networks that swallow DNS
   noticed, Recursive on networks without working IPv6, and HaGeZi's lists from his
   mirrors while GitHub does not have them.
-- **Built, not released** (items 91 to 95, for r10): mirrors for any blocklist, set in
-  the WebUI; updates that fetch only what has changed, compressed; networks that block
+- **In PR #60, not released** (items 91 to 95, for r10): mirrors for any blocklist, set
+  in the WebUI; updates that fetch only what has changed, compressed; networks that block
   encrypted DNS by the server's name remembered; blocklists no longer lost when the
-  storage is full; and two needless lines out of the log view. On the working branch,
-  `CHANGELOG.md` under "Unreleased". The owner approved the designs, but neither a pull
-  request nor the release yet; `MODULE_REVISION` is still 9. They have a test zip of it
-  (2026-12-31, `056e1eb`, all of CI green), which calls itself r9, so the manager will
-  offer them the real r10.
+  storage is full; and two needless lines out of the log view.
+  - `CHANGELOG.md` has it under "Unreleased", and `MODULE_REVISION` is still 9, on
+    purpose ([below](#how-to-work-here)). Once the owner has merged and says "publish
+    r10": raise it on the working branch, name that section `## v1.26.3-r10`, and when CI
+    is green there, move `main` up and start the release.
+  - The owner has a test zip (2026-12-31, `056e1eb`). It calls itself r9, so the manager
+    will offer them the real r10. On a remembered network it looks at the network far too
+    often, which the last commits fix.
 - **r7 is pulled** (it crashed Android 17 whenever an app was removed, item 81): a
   pre-release with a warning and no zip. It may be deleted.
 - **Branches:** `main`, and the working branch
@@ -63,7 +66,7 @@ because of one network, so NextDNS never answers. With item 93 they can turn it 
 
 **For the owner to decide**
 
-- A pull request for items 91 to 95, and the release of r10.
+- Merging PR #60, and "publish r10".
 - Whether to tell Unbound's authors what was found: a new question joins a connection
   that is still being set up (85), packets that cannot be sent are not held against
   an address, and 200 packets a lookup are too few where IPv6 gets nowhere (89).
