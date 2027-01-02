@@ -34,7 +34,7 @@ settings)
     pkill inotifyd; echo "the settings file put in place:"; grep settings_global seen.txt ;;
 apps)
     watch_files
-    (had=no; while [ ! -e stop ]; do has=no; [ -d $app ] && has=yes; [ $has = $had ] || echo "$(t) its folder is there: $has"; had=$has; sleep 0.05; done > apps.dir 2>/dev/null </dev/null) &
+    (had=no; while [ ! -e stop ]; do has=no; [ -d $app ] && has=yes; [ $has = $had ] || echo "$(t) its folder is there: $has"; had=$has; sleep 0.05; done) > apps.dir 2>/dev/null </dev/null &
     sleep 1 ;;
 apps-end)
     touch stop; sleep 1; rm -f stop; pkill inotifyd
