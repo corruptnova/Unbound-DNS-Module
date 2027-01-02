@@ -17,10 +17,11 @@ next item.
   in the WebUI; updates that fetch only what has changed, compressed; networks that block
   encrypted DNS by the server's name remembered; blocklists no longer lost when the
   storage is full. Nothing is waiting to be released.
-- **Being designed:** a listener, so that the module hears of changes instead of looking
-  for them every 30 seconds. The owner asked for the design on 2027-01-02, and for a
-  closer look at two timers with it: the one that checks whether Unbound can resolve, and
-  the one for apps added or removed. Nothing is built before they have read it.
+- **Designed, not approved yet:** a
+  [listener](superpowers/specs/2027-01-02-listener-design.md), so that the module hears of
+  changes instead of looking for them. It covers network changes, Private DNS turned on by
+  hand, whether Unbound can resolve, and apps added or removed. Nothing is built before the
+  owner has said yes.
 - **r7 is pulled** (it crashed Android 17 whenever an app was removed, item 81): a
   pre-release with a warning and no zip. It may be deleted.
 - **Branches:** `main`, and the working branch
@@ -61,6 +62,8 @@ because of one network, so NextDNS never answers. With item 93 they can turn it 
 
 **For the owner to decide**
 
+- The listener's design: a yes, and whether Private DNS turned on by hand is to be turned
+  off again (recommended) or only reported.
 - Whether to delete r7's release page. Nothing needs it any more.
 - Whether to tell Unbound's authors what was found: a new question joins a connection
   that is still being set up (85), packets that cannot be sent are not held against
@@ -72,7 +75,7 @@ because of one network, so NextDNS never answers. With item 93 they can turn it 
   around Unbound if the server offers DNS over HTTP/3 (97). The WebUI warns. That the
   module turns it off again is part of the listener's design.
 - A network that blocks DNS is noticed at the next look, once a minute. The listener's
-  design is to say how that can come sooner than by looking more often.
+  design brings that down to 10 to 30 seconds after joining it.
 - Larger: settings per network, the names looked up most, a view of the hotspot's
   devices one by one.
 - Declined: how many domains each list adds.
