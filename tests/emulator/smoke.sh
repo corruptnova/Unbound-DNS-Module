@@ -430,7 +430,7 @@ adb push "$(dirname "$0")/facts.sh" /data/local/tmp/facts.sh >/dev/null
 facts() { sh_dev "sh /data/local/tmp/facts.sh $1 2>&1" | sed 's/^/     /'; }
 eval "$(sed -n '/^android_wifi() {/,/^}/p' "$0")"
 wait_quietly 60 android_wifi || echo "note: not on Wi-Fi"
-for part in idle wifi settings audit servfail; do say "facts: $part"; facts $part; done
+for part in wifi settings servfail idle; do say "facts: $part"; facts $part; done
 say "facts: apps"
 facts apps
 for turn in 1 2; do
