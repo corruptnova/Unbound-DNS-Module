@@ -425,6 +425,21 @@ desc_has "] Private, DNSSEC-validating" && ok "the description follows the statu
 [ "$(sh_dev "grep -c -e '^id=unbound-dns\$' -e '^versionCode=[0-9]*\$' -e '^updateJson=https://' $MOD/module.prop")" = 3 ] \
     && ok "module.prop keeps id, versionCode and updateJson" || bad "module.prop: $(sh_dev "cat $MOD/module.prop")"
 
+# TEMPORARY: facts for the listener design; all the rest is left out.
+adb push "$(dirname "$0")/facts.sh" /data/local/tmp/facts.sh >/dev/null
+facts() { sh_dev "sh /data/local/tmp/facts.sh $1 2>&1" | sed 's/^/     /'; }
+eval "$(sed -n '/^android_wifi() {/,/^}/p' "$0")"
+wait_quietly 60 android_wifi || echo "note: not on Wi-Fi"
+for part in idle wifi settings audit servfail; do say "facts: $part"; facts $part; done
+say "facts: apps"
+facts apps
+for turn in 1 2; do
+    sh_dev "date +%H:%M:%S.%N" | cut -c1-12 | sed 's/$/ an app is being installed/; s/^/     /'; app_in; sleep 3
+    sh_dev "date +%H:%M:%S.%N" | cut -c1-12 | sed 's/$/ and removed/; s/^/     /'; app_gone; sleep 12
+done
+facts apps-end
+exit 0
+
 say "privileges"
 pid="$(ctl status | sed -n 's/.*"pid":\([0-9]*\).*/\1/p')"
 [ -n "$pid" ] && [ "$pid" != 0 ] || fatal
