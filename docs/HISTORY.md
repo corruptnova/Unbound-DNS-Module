@@ -21,7 +21,7 @@ same titles in [internals/](internals/).
 | 66 to 71 | [v1.26.3-r7 (2026-12-26, pulled)](#v1263-r7-2026-12-26-pulled) | the WebUI with tabs, hotspot devices, Android 17, the server's name hidden by itself |
 | 72 to 83 | [v1.26.3-r8 (2026-12-30), and right after it](#v1263-r8-2026-12-30-and-right-after-it) | the fix for r7's crash, login pages, exceptions from rebind protection, readable code |
 | 84 to 90 | [v1.26.3-r9 (2026-12-31)](#v1263-r9-2026-12-31) | servers at home on Android 17 again, dead spots, networks that swallow DNS, Recursive without IPv6, HaGeZi's mirrors |
-| 91 to 97 | [v1.26.3-r10 (merged 2027-01-01)](#v1263-r10-merged-2027-01-01) | mirrors for any blocklist, updates of only what has changed, networks remembered |
+| 91 to 97 | [v1.26.3-r10 (2027-01-02)](#v1263-r10-2027-01-02) | mirrors for any blocklist, updates of only what has changed, networks remembered |
 
 After the items: [phones and releases](#on-the-owners-phone-and-the-releases),
 [what was looked at and left alone](#looked-at-and-left-alone),
@@ -1024,7 +1024,7 @@ and [older notes](#older-notes).
       switch to the network's servers was only being tried: it waits for that now
       (`ecdc182`, the last commit of r9).
 
-### v1.26.3-r10 (merged 2027-01-01)
+### v1.26.3-r10 (2027-01-02)
 
 91. **Mirrors for any blocklist** (2026-12-31; the owner's idea: "adding mirrors for the
     blocklists in the WebUI"). Up to five a list, asked in their order after the list's
@@ -1096,8 +1096,12 @@ and [older notes](#older-notes).
 
 ## On the owner's phone, and the releases
 
-As it stood on 2026-12-31, after r9 was published.
+As it stood on 2027-01-02, after r10 was published.
 
+- **v1.26.3-r10** (2027-01-02, at the owner's word: "Yeah, publish r10") holds items 91
+  to 97: PR #60, merged by them on 2027-01-01, and the texts on Private DNS after it.
+  They had two test zips of it before (`056e1eb`, `f204a3c`), which call themselves r9,
+  so the manager offers them r10. Not heard yet how it runs on their phone.
 - **v1.26.3-r9** (2026-12-31, at the owner's word: "publish r9 once CI is green")
   holds items 84 to 89 (PR #59, asked for by the owner after their test of item 84,
   and merged by them) and 90: DNS servers at home on Android 17 again; lookups back
@@ -1164,10 +1168,11 @@ As it stood on 2026-12-31, after r9 was published.
   day. With the rule (2026-12-17): one radio wake-up in a couple of hours.
 - **Hot install** works on the owner's phone with r4 (2026-12-16): the
   update went in without a reboot and the supervisor is idle (item 50).
-- The latest published release is **v1.26.3-r9** (2026-12-31, the `release`
-  workflow, run 52980062189, from `ecdc182`; checked afterwards: the zip holds
+- The latest published release is **v1.26.3-r10** (2027-01-02, the `release`
+  workflow, run 53281559839, from `8eead0e`; checked afterwards: the zip holds
   `module/` as on `main`, `update.json` names it, and the attestations of both
-  verify). Before that: **v1.26.3-r8** (2026-12-30, run 52727009211),
+  verify). Before that: **v1.26.3-r9** (2026-12-31, run 52980062189, from
+  `ecdc182`), **v1.26.3-r8** (2026-12-30, run 52727009211),
   **v1.26.3-r7** (2026-12-26, run 51924326776; pulled),
   **v1.26.3-r6** (2026-12-23, run 51264702982),
   **v1.26.3-r5**
@@ -1387,14 +1392,9 @@ rest of this list was done in items 54, 77 and 78.
 
 ### Ideas suggested earlier, not started
 
-From the session's suggestion lists; none is in the code yet:
-- Offered to the owner on 2026-12-26 and 2026-12-31, none chosen yet:
-  - Skip blocklists that have not changed since the last update. Each is
-    downloaded whole every time, which costs mobile data and battery.
-  - Remember the networks that block encrypted DNS by the server's name (70):
-    each time the phone joins one, lookups fail for some seconds first.
-  - Larger: settings per network, the names looked up most, a view of the
-    hotspot's devices one by one.
+What is still open is in [HANDOFF.md](HANDOFF.md#what-is-left). Done since: blocklists
+that have not changed are skipped (92), and networks that block encrypted DNS by the
+server's name are remembered (93).
 - Blocklist merging already removes duplicates across lists and
   subdomains covered by a blocked parent. Per-list "adds N unique domains"
   was offered and declined.

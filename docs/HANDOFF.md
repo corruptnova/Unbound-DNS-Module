@@ -1,6 +1,6 @@
 # Handoff: where the work stands, and what is left
 
-For whoever works on this repository next. Updated 2027-01-01.
+For whoever works on this repository next. Updated 2027-01-02.
 
 | To find out | Read |
 | --- | --- |
@@ -13,19 +13,14 @@ next item.
 
 ## Where things stand
 
-- **Released:** v1.26.3-r9 (2026-12-31, items 84 to 90). DNS servers at home on
-  Android 17 again, lookups back soon after a dead spot, networks that swallow DNS
-  noticed, Recursive on networks without working IPv6, and HaGeZi's lists from his
-  mirrors while GitHub does not have them.
-- **Ready: v1.26.3-r10** (items 91 to 97): mirrors for any blocklist, set in the WebUI;
-  updates that fetch only what has changed, compressed; networks that block encrypted DNS
-  by the server's name remembered; blocklists no longer lost when the storage is full.
-  PR #60 (merged 2027-01-01) has all but item 97, which came after it on the working
-  branch, where the version is raised, too. It waits for the owner's "publish r10"; until
-  then `main` stays at r9. Then `main` moves up to the last commit of that branch, and the
-  release is started.
-  - The owner has a test zip (`f204a3c`). It calls itself r9, so the manager will offer
-    them the real r10.
+- **Released:** v1.26.3-r10 (2027-01-02, items 91 to 97). Mirrors for any blocklist, set
+  in the WebUI; updates that fetch only what has changed, compressed; networks that block
+  encrypted DNS by the server's name remembered; blocklists no longer lost when the
+  storage is full. Nothing is waiting to be released.
+- **Being designed:** a listener, so that the module hears of changes instead of looking
+  for them every 30 seconds. The owner asked for the design on 2027-01-02, and for a
+  closer look at two timers with it: the one that checks whether Unbound can resolve, and
+  the one for apps added or removed. Nothing is built before they have read it.
 - **r7 is pulled** (it crashed Android 17 whenever an app was removed, item 81): a
   pre-release with a warning and no zip. It may be deleted.
 - **Branches:** `main`, and the working branch
@@ -52,7 +47,8 @@ because of one network, so NextDNS never answers. With item 93 they can turn it 
 
 - A DNS server or a blocklist at home (84). They will set one up some day; don't ask
   before.
-- Items 91 to 93.
+- r10: the network that made them hide the server's name for good (93), mirrors, and
+  updates of what has changed (91, 92).
 - Dead spots, networks that swallow DNS, and Recursive without IPv6 (85, 86, 89).
   Those were measured in network namespaces only.
 - The notification that a network blocks encrypted DNS (70).
@@ -65,7 +61,7 @@ because of one network, so NextDNS never answers. With item 93 they can turn it 
 
 **For the owner to decide**
 
-- "Publish r10".
+- Whether to delete r7's release page. Nothing needs it any more.
 - Whether to tell Unbound's authors what was found: a new question joins a connection
   that is still being set up (85), packets that cannot be sent are not held against
   an address, and 200 packets a lookup are too few where IPv6 gets nowhere (89).
@@ -73,11 +69,10 @@ because of one network, so NextDNS never answers. With item 93 they can turn it 
 **Ideas, not started**
 
 - Private DNS turned on by hand while the module runs: on Android 17 lookups then go
-  around Unbound if the server offers DNS over HTTP/3 (97). The WebUI warns. The module
-  could also turn it off again, or have Unbound hide the name by which Android finds that
-  address (`_dns.SERVER`).
-- Look at Unbound's health on every pass (30 s), not on every other: a network that
-  blocks DNS would be noticed in about half the time (89).
+  around Unbound if the server offers DNS over HTTP/3 (97). The WebUI warns. That the
+  module turns it off again is part of the listener's design.
+- A network that blocks DNS is noticed at the next look, once a minute. The listener's
+  design is to say how that can come sooner than by looking more often.
 - Larger: settings per network, the names looked up most, a view of the hotspot's
   devices one by one.
 - Declined: how many domains each list adds.
