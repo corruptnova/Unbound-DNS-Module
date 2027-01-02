@@ -44,7 +44,7 @@ servfail)
     ask() { s="$(t)"; r="$($MOD/bin/dropexec probe 9999 9999 3003 5335 "x$(date +%N).com" 10 2>/dev/null)"; echo "$s asked Unbound: answer ${r:-none}, at $(t)"; }
     printf 'server:\n    log-servfail: yes\n' > /data/adb/unbound/custom.conf
     sh $MOD/ctl.sh settings-apply RESOLVER=quad9 >/dev/null 2>&1; sh $MOD/ctl.sh restart >/dev/null 2>&1; sleep 4
-    (tail -n 0 -f $log | stamp > sf.log 2>/dev/null </dev/null) & sleep 1
+    (tail -n 0 -f $log 2>/dev/null </dev/null | stamp > sf.log 2>/dev/null) & sleep 1
     for n in 1 2 3 4 5; do ping -c 1 -W 1 "www.ietf$n.org" >/dev/null 2>&1; done; ask
     echo "$(t) lookups that work: $(grep -c 'SERVFAIL <' sf.log) reports"
     for i in iptables ip6tables; do $i -w -I OUTPUT -m owner --uid-owner 3003 -p tcp --dport 853 -m string --string quad9.net --algo kmp -j REJECT --reject-with tcp-reset; done
